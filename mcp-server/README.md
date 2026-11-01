@@ -11,7 +11,10 @@ tools are always available. `MEANING_MODEL_ADDONS=storytelling` adds the fiction
 and human-author feedback workflows; `alien` adds mechanism search through invented worlds; `forecasting` adds
 branches per forecast answer, decision option or assumption. Enable several with
 `MEANING_MODEL_ADDONS=storytelling,alien`; they use the same core. Estimator and
-reading settings are independent of these add-ons.
+reading settings are independent of these add-ons. An add-on kept outside this
+package is named by the absolute path of its module, as in
+`MEANING_MODEL_ADDONS=storytelling,/absolute/path/my-addon.mjs`. The module
+exports `register(server, service, { toolResult, z })`, and is loaded only when named.
 
 The instructions the server gives the calling agent are the user's choice. Set
 `MEANING_MODEL_INSTRUCTIONS` to `full` (the default: the Meaning Model's own), `simple` (the

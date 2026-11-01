@@ -6,6 +6,7 @@ import { CAUSE_KINDS, CAUSE_ROLES, causeChange, causeReport } from './cause-reco
 import { readOpenQuestions, thinkInTheModelInstructions, VISIBLE_QUESTIONS, withOpenQuestions, flatStretches, questionModel } from './model-questions.mjs';
 import { seriesPlan } from './series-plan.mjs';
 import { scaffoldHint } from './scaffold-examples.mjs';
+import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
@@ -18,7 +19,7 @@ import { boundLists, cutLists } from './bounded-lists.mjs';
 import { describeTool } from './tool-guides.mjs';
 import { CONFIGURED_INSTRUCTIONS_URI, INSTRUCTIONS_URI, composeInstructions, configuredMustBeRead, configuredReadFirst, followsOurInstructions, resolveAgentInstructions } from './agent-instructions.mjs';
 
-import { parseEnabledAddons } from './addon-config.mjs';
+import { isAddonPath, parseEnabledAddons } from './addon-config.mjs';
 import { createEstimator, parseEstimatorConfig } from './estimator-config.mjs';
 import { registerEstimatorTools } from './estimator-tools.mjs';
 import { directionDrawSchema, drawDirection } from './direction-draw.mjs';
@@ -1413,6 +1414,12 @@ if (enabledAddons.includes('alien')) {
 if (enabledAddons.includes('forecasting')) {
   const { registerForecastingAddon } = await import('./futures.mjs');
   registerForecastingAddon(server, service, { toolResult });
+}
+// Add-ons kept outside this package, each named in MEANING_MODEL_ADDONS by the absolute path of its module.
+for (const path of enabledAddons.filter(isAddonPath)) {
+  const addon = await import(pathToFileURL(path).href);
+  if (typeof addon.register !== 'function') throw new Error(`The add-on ${path} exports no register function.`);
+  await addon.register(server, service, { toolResult, z });
 }
 
 // This server's instructions as configured, readable whole: clients that keep only the start of them can read the rest.
