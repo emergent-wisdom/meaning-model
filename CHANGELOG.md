@@ -4,7 +4,7 @@ User-facing changes to the Meaning Model engine, MCP package, and bundled
 artifacts. Released entries use package versions and UTC publication dates;
 unpublished work stays under Unreleased. This is not a development transcript.
 
-## Unreleased (0.18.1)
+## 0.18.1 — 2026-11-01
 
 **Add-ons kept outside the package**
 - `MEANING_MODEL_ADDONS` also takes the absolute path of an add-on module (`.mjs` or `.js`) that exports
