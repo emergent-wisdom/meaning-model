@@ -4,13 +4,19 @@ User-facing changes to the Meaning Model engine, MCP package, and bundled
 artifacts. Released entries use package versions and UTC publication dates;
 unpublished work stays under Unreleased. This is not a development transcript.
 
-## Unreleased
+## Unreleased (0.18.1)
 
+**Add-ons kept outside the package**
+- `MEANING_MODEL_ADDONS` also takes the absolute path of an add-on module (`.mjs` or `.js`) that exports
+  `register(server, service, { toolResult, z })`. It is loaded only when named, after the bundled add-ons. Nothing
+  changes when no path is named. The engine and stored formats are unchanged apart from the version number.
+
+**The paper**
 - The paper reports the separate October 28 World History continuation: places,
   checks of recorded values through explicit laws, corrections and unresolved gaps.
   It distinguishes this branch from the October 20 account and identifies the
   snapshot by commit and content hashes. None of the ten reviewed findings is a
-  discovery. The tool is unchanged.
+  discovery.
 - The alien-search comparison now states that its text-distance measure uses
   twenty content words per idea, matching the published analysis.
 
