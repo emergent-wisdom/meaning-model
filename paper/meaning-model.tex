@@ -2580,7 +2580,7 @@ world. Scenario planning, counterfactual history, and agent-based simulation
 explore the same
 ground~\cite{wack1985scenarios,tetlockBelkin1996counterfactual,epsteinAxtell1996growing}.
 
-From version 0.16.0 a world is not only written. A target-blind modeller writes
+A world is not only written. A target-blind modeller writes
 the world's laws as processes and laws of the Meaning Model, maps each law to the
 rule it expresses, and lists what the model leaves out; it may decline a world
 whose physics is not a quantity. The server runs the model in the engine and
@@ -2650,10 +2650,11 @@ comparison. The two searches also differ in the tool version and in one added
 instruction to every role, to say plainly where something does not work. So the
 comparison shows a difference, not its cause; a search with world modelling
 switched off on the same version would separate them. The search is recorded in
-\href{https://github.com/emergent-wisdom/meaning-model/tree/v0.16.1/examples/alien-search-loneliness}{\texttt{examples/alien-search-loneliness}}:
+\href{https://github.com/emergent-wisdom/meaning-model/tree/main/examples/alien-search-loneliness}{\texttt{examples/alien-search-loneliness}}:
 an atlas of its worlds, runs and mechanisms, the diagnoses, the jury's ratings, and
-the replay of every run. The graph, models and seeds are not included, so a reader
-can inspect the replay but not rerun the models.
+the replay of every run. Its construction file holds the search's Understanding
+Graph with the world models, the seeds and the records every run replays from, so
+a reader can import it and rerun the models.
 
 These records organize ideation. A world is a thought experiment, written and,
 by default, run as a model of its own laws; a transfer records an idea
@@ -2915,7 +2916,7 @@ categories to turn one allocation into the other. It ranges from .11 to .31
 across eight adjacent slow-outlook transitions and from .38 to .60 across four
 selected scene transitions. This is a descriptive authored pattern, not a fitted
 shock law or population result. The
-\href{https://github.com/emergent-wisdom/meaning-model/blob/v0.5.2/examples/book-of-conditions/NUMERICAL-STATISTICS.md}{numerical supplement archived with v0.5.2}
+\href{https://github.com/emergent-wisdom/meaning-model/blob/v0.5.2/examples/book-of-conditions/NUMERICAL-STATISTICS.md}{numerical supplement archived with an earlier release}
 retains the family, ledger, apparatus, and duration tables.
 
 Figures~\ref{fig:book-slow-outlook} and~\ref{fig:book-scene-simplex} make the
@@ -2967,8 +2968,8 @@ without changing the manuscript or model. This is automatic generation and
 revision within a commissioned task, not an uninterrupted run without human
 direction or a demonstration of autonomous concept induction.
 
-The tool ran on two development candidates, both preceding the 0.10.0 software
-release; Appendix~\ref{app:provenance} names them. The installed copy withheld
+The tool ran on two development candidates, which Appendix~\ref{app:provenance}
+names. The installed copy withheld
 the earlier Book's modeling example, the Meaning Model and Life Simulation
 papers, and a number-test guide that cited an earlier verification run. Generic
 Babbage and Lovelace scaffold examples still supplied dates and structure; they
@@ -2992,8 +2993,8 @@ The exported construction has 84 graph revisions and 85 model definitions.
 Its current world contains 571 Events, 202 processes, 540 Cuts, and 13 Concepts;
 six causal questions have 19 recorded assessments. Its twelve-chapter manuscript
 renders 23,441 whitespace-delimited words, including its title. These counts are inventory, not a
-quality score. All fourteen people meet the 0.10.0 tool's basic development check,
-but its coverage report remains incomplete: it asks for 6,817 scheduled
+quality score. All fourteen people meet the basic development check of the
+release that followed the run, but its coverage report remains incomplete: it asks for 6,817 scheduled
 readings, and 141 processes pass over their own Events without a value.
 The run has no telling processes, executable laws, or Realizations. Its
 fictional narrator persona is recorded as a note, without a separate author
@@ -3058,16 +3059,14 @@ identified.
 \label{sec:world-history}
 
 A construction of world history tests the method on an account of the real world
-rather than an invented one. Two earlier states, of 15 and 18 October, are
-published as an open repository
+rather than an invented one. Every state of it reported here is published as an
+open repository
 (\href{https://github.com/emergent-wisdom/world-history}{emergent-wisdom/world-history},
-CC BY 4.0) whose exported construction histories import into a fresh engine
-with the same hashes, the first on the released 0.13.1 and the second on
-0.15.0; the passes of 19 and 20 October reported below continue them and are
-not yet published. A separate continuation of the 18 October state, with places
-and laws, is reported below at its 28 October snapshot.
+CC BY 4.0), each as a construction history that imports into a fresh engine with
+the same hashes, and the 28 October state can be explored at
+\url{https://meaningmodel.ai/world-history/}.
 Appendix~\ref{app:world-history-passes} gives the tool versions and identifies
-that snapshot by its commit and content hashes. The
+the last two states by their content hashes. The
 account runs from about 300,000 years ago, as \emph{Homo sapiens} emerges, to
 2025, inside History, the lifecycle of the Universe, with the Earth and life on
 Earth as its setting.
@@ -3086,13 +3085,12 @@ found a home except behavior and personality, kept as the frontier alternative o
 inner life. A routing sample of 142 claims was frozen before the carve but
 written by the modeler knowing the defects it was meant to expose, so it is weak
 evidence. A first attempt that chose eras and series by convention and recorded
-values first was superseded. The structure's own construction history is not yet
-published.
+values first was superseded. The structure's own construction history is
+published as well.
 
 The account of history as numbers was then built and extended in passes through
 the tools, most of them by a fresh Claude Opus 5.5 agent on a prompt that named
-the pass's focus; the passes from 15 October on ran on a release candidate or a
-development build rather than a release. The first pass guessed 50 processes at
+the pass's focus. The first pass guessed 50 processes at
 34 dates. Later passes filled the time schedule, added Events and placed them in
 regions, weighed the causes of turning points, corrected errors found by blind
 readers, carved the divisions the tree was missing with their frames, climbs,
@@ -3115,7 +3113,6 @@ version, and counts.
 \toprule
  & 15 October & 18 October & 20 October & 28 October \\
 \midrule
-Tool & 0.13.1 & 0.14.0 candidate & 0.15.0 build & 0.15.0 \\
 Model definitions & 230 & 539 & 843 & 567 \\
 Graph revisions & 257 & 520 & 635 & 557 \\
 Processes & 152 & 239 & 539 & 543 \\
@@ -3152,7 +3149,9 @@ exploring, or sketched. Most values are recalled and tagged inferred or sketch;
 nothing is tagged as sourced until a source has been read, and a source named
 beside a recalled figure is where it is to be checked. Figures recalled from one
 training corpus share one foundation, so their agreement is not independent
-support. The carves are tagged exploring: a carve that passes its tests is the
+support. Some values for money and finance came from a second construction that
+is not published, so a reader cannot check them against the records they came
+from. The carves are tagged exploring: a carve that passes its tests is the
 best current hypothesis until the values test it. The construction therefore
 demonstrates that agents can build and extend a large account of the real world
 at progressive resolution, preserving identities and recording every change and
@@ -3165,8 +3164,18 @@ copy of its store read with the engine it was built on. From the third pass of
 19 and 20 October, the engine refused to rebind the Understanding Graph, whose
 stored data had reached its limit of 64 MiB for a session, so the graph stays
 bound to model revision 631 while the model runs on to 842, and the last two
-passes recorded their notes in the model instead. The 843 model revisions on the
-way to the head form one linear chain, with 109 more kept on abandoned branches.
+passes recorded their notes in the model instead. The tool had filled the limit
+itself: every rebind stored the identifiers of the whole graph again, and these
+copies made up 84\% of the graph's data. A later release stores only what a
+rebind adds. The 843 model revisions on the way to the head form one linear chain, and
+the construction history keeps what the head left behind. The third pass's own
+line is there: the fourth pass did not continue it but started again from
+revision 676, where the third had begun, so the four cities it built, Paris from
+1789 to 1795, Florence from 1338 to 1350, Tenochtitlan and Manchester, are in the
+record but not in the head or the counts of Table~\ref{tab:world-history-states}.
+So are three counterfactual branches forked with the forecasting tools, in which
+the Black Death is averted or delayed from 1346 and the July crisis of 1914 is
+settled by a conference, each with the modeler's reading of it.
 
 Table~\ref{tab:world-history-states} counts these three states and the separate
 28 October state, and
@@ -3194,7 +3203,11 @@ the other has begun. The tool compares a whole's dated values with its parts'
 only where a process declares that its parts sum or average to it, and then
 within one holder's account and at dates where every comparable part has a value; 45
 parents now declare a sum, and parts whose unit differs from the parent's, 12 in
-all, are named rather than compared. The tool's report on the 20 October state finds no
+all, are named rather than compared. The average is the plain mean of the parts,
+not one weighted by their people, so the tool cannot yet check a rate given by
+place, such as each continent's life expectancy against the world's; the account
+holds no such rates yet beyond output per person, which the continuation derives
+by law. The tool's report on the 20 October state finds no
 contradiction and no unexplained residual, and applying its rule across the
 chain, no revision holds a sum its parts contradict. At the head, all 5,333 dated
 comparisons fall well inside the parent's band: 98.4\% agree exactly and the rest
@@ -3685,10 +3698,11 @@ into a psychology or a dynamical law.
 A recorded conceptual decomposition makes each step of the method inspectable,
 but it does not verify that the step was carried out as stated: the record
 cannot show whether a routing sample was chosen before the carve or whether
-verdicts were reached independently. Agent runs on releases before 0.13.0 may
+verdicts were reached independently. Agent runs on earlier releases may
 also have received only part of the operational guidance, because Claude Code
 keeps the first 2,048 characters of a tool's description and saves long results
-to files the agent may not open. What those agents were told is therefore what
+to files the agent may not open; Appendix~\ref{app:tool-releases} names the
+release that fitted the guidance to these limits. What those agents were told is therefore what
 the tool sent, not necessarily what they read.
 
 The mixture law applies only where compatible Cut questions warrant it.
@@ -4371,6 +4385,20 @@ they do not recertify historical claims.
 The tool began at candidate \texttt{7e4f6b7} and moved to \texttt{76f18f1}
 before the run's third turn (Section~\ref{sec:book-rerun}), to use its corrected
 cause-recording behavior. Both preceded the 0.10.0 software release.
+Section~\ref{sec:book-rerun} applies that release's basic development check and
+coverage report.
+
+\subsection{Tool releases}
+\label{app:tool-releases}
+
+Worlds have been run as models since release 0.16.0. The search of
+Section~\ref{sec:mechanism-search} ran on code identical to that release, and
+the written-only search it is compared with ran on an earlier one. Since 0.16.0
+a rebind stores only what it adds; the passes of 19 and 20 October ran on a
+development build of 0.15.0, before that change. Release 0.13.0, of 15 October
+2026, fitted the operational guidance to the limits of Claude Code described in
+Section~\ref{sec:limitations}; the Book's rerun, on candidates before 0.10.0, ran
+before it.
 
 \subsection{Running the refinement example}
 
@@ -4432,7 +4460,24 @@ sources, and from the third it had to check every pattern it cited against the
 pattern's full hash. They took the tree to 539 processes under 13 roots and the
 construction to 843 model definitions, and the coverage report no longer finds
 the work complete: 36 processes still skip over Events that should move them,
-and 73 turns in the values have no recorded reason.
+and 73 turns in the values have no recorded reason. These passes are published in
+the repository as
+\texttt{construction/history-numbers-2026-10-20.construction.json}. For the
+export, the graph was rebound to model revision 842 with the released 0.18.1, a
+step that changed no model content, so the file holds 843 model definitions and
+636 graph revisions; it imports into a fresh engine of 0.18.1 with the same
+hashes. The lines the head does not include are published beside it as files of
+their own. The repository's README and manifest say how each file was exported
+and where its text was edited for publication.
+\begin{quote}
+\small
+Head model:\\
+\nolinkurl{14369a3cdb9d8daeedac26deba1a47c5b72c5f7c6f3131a01f82d61f8260c6e5}\\
+Head graph:\\
+\nolinkurl{a6d5f4c2445442e6e674f707f95a238f6414770d0f1854b79dabea3940f91ef0}\\
+Construction file SHA-256:\\
+\nolinkurl{279cebb8588e7caa34a4ad53509db5ef005d055242557b43e91171d315d40eda}
+\end{quote}
 
 The separate continuation of 25--28 October starts from 18 October and was
 exported with the released tool 0.15.0. Its 567 model definitions end at model

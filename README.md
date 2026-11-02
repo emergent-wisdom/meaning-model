@@ -340,7 +340,7 @@ serves. See the [forecasting add-on guide](profiles/FORECASTING_ADDON.md).
 
 ## Papers and worked example
 
-The paper was revised on October 30, 2026, and the grammar appendix on October 17, 2026.
+The paper was revised on November 2, 2026, and the grammar appendix on October 17, 2026.
 The [Zenodo series](https://doi.org/10.5281/zenodo.22313515) provides the
 archived versions.
 
@@ -365,7 +365,9 @@ archived versions.
   source-based corrections and the gaps still open after them. The paper pins
   this October 28 snapshot to model revision 566, its commit and its content
   hashes. The separate passes of October 19 and 20 that the paper reports are
-  not yet published.
+  there too, in a construction file of their own, which the paper identifies by
+  its content hashes. The October 28 snapshot can be explored at
+  [meaningmodel.ai/world-history](https://meaningmodel.ai/world-history/).
 
 The six world-record forms are Concept, Thing, Event, Binding, Cut, and
 Realization. A Cut divides one declared unit among exclusive sibling answers

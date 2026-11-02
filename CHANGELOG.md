@@ -4,6 +4,25 @@ User-facing changes to the Meaning Model engine, MCP package, and bundled
 artifacts. Released entries use package versions and UTC publication dates;
 unpublished work stays under Unreleased. This is not a development transcript.
 
+## Unreleased
+
+**The paper and its data**
+- Every World History state the paper reports is now published in the world-history repository: the passes of
+  October 19 and 20, exported with 0.18.1 after a rebind that changed no model content, beside the 15, 18 and 28
+  October states; the side lines those passes left, such as the third pass's own four cities and three
+  counterfactual branches; and the structure construction, in a redacted rebuild whose file links are repository
+  paths, whose author's notes are paraphrased as directions, and which does not use the author's name. The records of
+  October 20 cite the construction that supplied some values for money and finance by its working name; the published
+  files call it "the second construction" and were rebuilt with that wording. The world-history README and manifest
+  say so; the paper identifies the October 20 file by its content hashes and says that some values came from a
+  construction that is not published.
+- The paper gives the cause of the graph limit the October 20 passes reached, rebinds that stored every graph
+  identifier again, and its fix from 0.16.0.
+- The paper states that a declared average is the plain mean of the parts, so the tool cannot yet check a rate given
+  by place against the world's.
+- `examples/alien-search-loneliness/search.construction.json` adds the search's construction history: its graph,
+  with every world's model and the scenarios, seeds and draws each run replays from.
+
 ## 0.18.1 — 2026-11-01
 
 **Add-ons kept outside the package**

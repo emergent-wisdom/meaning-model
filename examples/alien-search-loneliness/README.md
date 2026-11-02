@@ -57,9 +57,12 @@ relay it met 0.52, and the compiler kept the relay.
   - Five perspectives on two Claude models rated every idea on one axis per call: `judgments.jsonl`.
   - The statistics are in `quality.json`.
 - `results/replay-check.json` — the results of replaying every run offline under its recorded seeds, with every draw matched.
-
-The executable construction graph, model definitions, run plans and seeds are not included. These files document
-the search and its replay results; they do not let a reader independently rerun the models.
+- `search.construction.json` — the search's construction history, added on 2 November 2026: its Understanding Graph
+  (217 revisions) with every world's model, the scenarios each run followed, their seeds and draws. It was exported
+  from the search's own store with the released 0.18.1, which also imports it with the same hashes:
+  head graph `969dd83a3745d9d60e0699460b12c849fca3cbab93a64a3e8f8bfcf7ef444996`, bundle
+  `eafc508d8b2b1e58c5d402075d5d4150d399add6d1fd0c22a696857e6722ac6b`. Load it with `life_construction_import`
+  (access scope `author`) to read the worlds and rerun their models.
 
 ## Limits
 
