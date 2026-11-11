@@ -177,6 +177,7 @@ impl OptionalModelProfile for ChangeArcScaffoldProfile {
 
         let mut meaning = empty_meaning_model();
         meaning.events.push(MeaningEventDefinition {
+            levels: Vec::new(),
             id: parent_event_id.clone(),
             boundary: self.description.clone(),
             description: None,
@@ -237,6 +238,7 @@ impl OptionalModelProfile for ChangeArcScaffoldProfile {
                 &provenance,
             ));
             meaning.events.push(MeaningEventDefinition {
+                levels: Vec::new(),
                 id: event_id.clone(),
                 boundary: phase.description.clone(),
                 description: None,

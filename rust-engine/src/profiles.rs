@@ -2134,6 +2134,7 @@ impl OptionalModelProfile for PersonScaffoldProfile {
             authority: None,
         });
         meaning.events.push(MeaningEventDefinition {
+            levels: Vec::new(),
             id: life_event_id.clone(),
             boundary: self.life_description.clone(),
             description: None,
@@ -2198,6 +2199,7 @@ impl OptionalModelProfile for PersonScaffoldProfile {
                     update_mode: ProcessUpdateMode::Observed,
                 });
                 meaning.events.push(MeaningEventDefinition {
+                    levels: Vec::new(),
                     id: event_id.clone(),
                     boundary: format!("{key} process for {}: {description}", self.subject_id),
                     description: None,
@@ -2280,6 +2282,7 @@ impl OptionalModelProfile for PersonScaffoldProfile {
                 update_mode: ProcessUpdateMode::Observed,
             });
             meaning.events.push(MeaningEventDefinition {
+                levels: Vec::new(),
                 id: event_id.clone(),
                 description: None,
                 boundary: format!(
@@ -2570,6 +2573,7 @@ impl OptionalModelProfile for PersonProfile {
             authority: None,
         });
         meaning.events.push(MeaningEventDefinition {
+            levels: Vec::new(),
             id: evidence_event_id.clone(),
             boundary: self.evidence_boundary.clone(),
             description: None,
@@ -2747,6 +2751,7 @@ impl OptionalModelProfile for PersonProfile {
                 view_process_ids.push(position_id);
             }
             meaning.events.push(MeaningEventDefinition {
+                levels: Vec::new(),
                 id: view_event_id.clone(),
                 description: None,
                 boundary: format!(
@@ -3232,6 +3237,7 @@ impl OptionalModelProfile for ContinuousEventEnvelopeProfile {
         }
         let mut meaning = empty_meaning_model();
         meaning.events.push(MeaningEventDefinition {
+            levels: Vec::new(),
             id: format!("event.profile.{}", self.id),
             boundary: self.boundary.clone(),
             description: None,

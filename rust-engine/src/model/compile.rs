@@ -491,64 +491,107 @@ fn validate_value_series(
                 )));
             }
             previous = Some(point.time);
-            if let Some(bounds) = bounds {
-                let value = point
-                    .value
-                    .ok_or_else(|| error(format!("{at}: a scalar process needs a value")))?;
-                if point.lower.is_some() != point.upper.is_some() {
-                    return Err(error(format!(
-                        "{at}: a band needs both lower and upper, or neither"
-                    )));
-                }
-                if point.state.is_some() {
-                    return Err(error(format!(
-                        "{at}: a scalar process takes a value, not a state"
-                    )));
-                }
-                validate_numeric(value, bounds, &at)?;
-                for (name, edge) in [("lower", point.lower), ("upper", point.upper)] {
-                    if let Some(edge) = edge {
-                        validate_numeric(edge, bounds, &format!("{at} {name}"))?;
-                    }
-                }
-                if point.lower.is_some_and(|lower| lower > value)
-                    || point.upper.is_some_and(|upper| upper < value)
-                {
-                    return Err(error(format!(
-                        "{at}: lower and upper must surround the value"
-                    )));
-                }
-            } else if let Some(states) = states {
-                let state = point.state.as_ref().ok_or_else(|| {
-                    error(format!("{at}: a process with defined states needs a state"))
-                })?;
-                if point.value.is_some() || point.lower.is_some() || point.upper.is_some() {
-                    return Err(error(format!(
-                        "{at}: a process with defined states takes a state, not a number"
-                    )));
-                }
-                if !states.contains(state) {
-                    return Err(error(format!(
-                        "{at}: {state} is not one of the process's states ({})",
-                        states.join(", ")
-                    )));
-                }
-            }
-            if !VALUE_TAGS.contains(&point.tag.as_str()) {
-                return Err(error(format!(
-                    "{at}: tag {} is not one of {}",
-                    point.tag,
-                    VALUE_TAGS.join(", ")
-                )));
-            }
-            if point
-                .note
-                .as_ref()
-                .is_some_and(|text| text.len() > MAX_VALUE_TEXT_BYTES)
-            {
-                return Err(error(format!("{at}: note is too long")));
+            validate_point_reading(
+                process,
+                PointReading {
+                    value: point.value,
+                    state: point.state.as_ref(),
+                    lower: point.lower,
+                    upper: point.upper,
+                    tag: &point.tag,
+                    note: point.note.as_ref(),
+                },
+                &at,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// One reading of a process: what a value series point and an event's level both hold.
+pub(super) struct PointReading<'a> {
+    pub value: Option<f64>,
+    pub state: Option<&'a String>,
+    pub lower: Option<f64>,
+    pub upper: Option<f64>,
+    pub tag: &'a str,
+    pub note: Option<&'a String>,
+}
+
+/// Checks a reading against its process: a scalar takes a value within its bounds and an optional band around it,
+/// a category or regime takes one of its states, and every reading has a known tag and a bounded note.
+pub(super) fn validate_point_reading(
+    process: &ProcessDefinition,
+    point: PointReading<'_>,
+    at: &str,
+) -> EngineResult<()> {
+    let bounds = process.value_type.scalar_bounds();
+    let states: Option<&Vec<String>> = match &process.value_type {
+        ProcessType::Category { variants } | ProcessType::Regime { variants } => Some(variants),
+        _ => None,
+    };
+    if bounds.is_none() && states.is_none() {
+        return Err(error(format!(
+            "{at}: needs a scalar, category or regime process; {} is {}",
+            process.id,
+            process.value_type.name()
+        )));
+    }
+    if let Some(bounds) = bounds {
+        let value = point
+            .value
+            .ok_or_else(|| error(format!("{at}: a scalar process needs a value")))?;
+        if point.lower.is_some() != point.upper.is_some() {
+            return Err(error(format!(
+                "{at}: a band needs both lower and upper, or neither"
+            )));
+        }
+        if point.state.is_some() {
+            return Err(error(format!(
+                "{at}: a scalar process takes a value, not a state"
+            )));
+        }
+        validate_numeric(value, bounds, &at)?;
+        for (name, edge) in [("lower", point.lower), ("upper", point.upper)] {
+            if let Some(edge) = edge {
+                validate_numeric(edge, bounds, &format!("{at} {name}"))?;
             }
         }
+        if point.lower.is_some_and(|lower| lower > value)
+            || point.upper.is_some_and(|upper| upper < value)
+        {
+            return Err(error(format!(
+                "{at}: lower and upper must surround the value"
+            )));
+        }
+    } else if let Some(states) = states {
+        let state = point
+            .state
+            .ok_or_else(|| error(format!("{at}: a process with defined states needs a state")))?;
+        if point.value.is_some() || point.lower.is_some() || point.upper.is_some() {
+            return Err(error(format!(
+                "{at}: a process with defined states takes a state, not a number"
+            )));
+        }
+        if !states.contains(state) {
+            return Err(error(format!(
+                "{at}: {state} is not one of the process's states ({})",
+                states.join(", ")
+            )));
+        }
+    }
+    if !VALUE_TAGS.contains(&point.tag) {
+        return Err(error(format!(
+            "{at}: tag {} is not one of {}",
+            point.tag,
+            VALUE_TAGS.join(", ")
+        )));
+    }
+    if point
+        .note
+        .is_some_and(|text| text.len() > MAX_VALUE_TEXT_BYTES)
+    {
+        return Err(error(format!("{at}: note is too long")));
     }
     Ok(())
 }

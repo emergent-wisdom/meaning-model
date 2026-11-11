@@ -157,6 +157,7 @@ impl OptionalModelProfile for RelationshipScaffoldProfile {
         };
 
         let event = MeaningEventDefinition {
+            levels: Vec::new(),
             id: event_id.clone(),
             boundary: self.description.clone(),
             description: None,

@@ -6,7 +6,7 @@
 //! It is validated when a model compiles and never executes: processes and laws remain the physical substrate. A model
 //! without the layer serializes without it, so its absence changes no hash.
 
-use super::{ClaimAuthority, ClaimUncertainty, ProcessDefinition};
+use super::{ClaimAuthority, ClaimUncertainty, ProcessDefinition, ProcessType};
 use crate::limits::{MAX_MODEL_IDENTIFIER_BYTES, MAX_QUERY_STRING_BYTES};
 use crate::{error, finite, EngineResult};
 use serde::{Deserialize, Serialize};
@@ -224,6 +224,44 @@ pub struct MeaningEventDefinition {
     #[serde(default)]
     pub region: Option<String>,
     pub provenance: Vec<String>,
+    /// Levels of processes held over this event's interval: a mean, a total, or a value or state that holds
+    /// throughout. Model data, not used by execution. Left out of the encoding when empty, so a model without levels
+    /// keeps its hash.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub levels: Vec<EventLevel>,
+}
+
+/// How a level reads its event's interval.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LevelKind {
+    /// A rate or a reading averaged over the interval.
+    Mean,
+    /// A count or an amount accrued over the interval.
+    Total,
+    /// A value or state that holds at every time in the interval.
+    Throughout,
+}
+
+/// One holder's reading of one process over the interval of the event that carries it. Its value, state, band, tag
+/// and note follow the rules of a value series point.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct EventLevel {
+    pub process_id: String,
+    pub holder: String,
+    pub level: LevelKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upper: Option<f64>,
+    pub tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 /// The semantic direction of one authored event-to-event relation. `contains`
@@ -1077,6 +1115,73 @@ fn validate_interval(interval: &EventInterval, label: &str) -> EngineResult<()> 
     finite(interval.end, &format!("{label} end"))?;
     if interval.end < interval.start {
         return Err(error(format!("{label} end precedes start")));
+    }
+    Ok(())
+}
+
+/// An event's levels: it has an interval that ends after it starts, each level reads a process the model has, by
+/// the rules of a value series point, a process with defined states holds its state throughout, and a process and
+/// holder have at most one level on one event.
+fn validate_event_levels(
+    event: &MeaningEventDefinition,
+    processes: &BTreeMap<String, ProcessDefinition>,
+) -> EngineResult<()> {
+    if event.levels.is_empty() {
+        return Ok(());
+    }
+    if event.levels.len() > MAX_MEANING_EVENT_PROCESSES {
+        return Err(error(format!(
+            "event {} levels exceed {MAX_MEANING_EVENT_PROCESSES}",
+            event.id
+        )));
+    }
+    if !event
+        .interval
+        .as_ref()
+        .is_some_and(|interval| interval.end > interval.start)
+    {
+        return Err(error(format!(
+            "event {} has levels, so it needs an interval that ends after it starts",
+            event.id
+        )));
+    }
+    let mut owners = BTreeSet::new();
+    for level in &event.levels {
+        let at = format!(
+            "event {} level of {} by {}",
+            event.id, level.process_id, level.holder
+        );
+        validate_identifier(&level.process_id, &format!("{at}: process id"))?;
+        validate_identifier(&level.holder, &format!("{at}: holder"))?;
+        let process = processes
+            .get(&level.process_id)
+            .ok_or_else(|| error(format!("{at}: names unknown process")))?;
+        if matches!(
+            process.value_type,
+            ProcessType::Category { .. } | ProcessType::Regime { .. }
+        ) && level.level != LevelKind::Throughout
+        {
+            return Err(error(format!(
+                "{at}: a process with defined states holds a state throughout; mean and total need a number"
+            )));
+        }
+        super::compile::validate_point_reading(
+            process,
+            super::compile::PointReading {
+                value: level.value,
+                state: level.state.as_ref(),
+                lower: level.lower,
+                upper: level.upper,
+                tag: &level.tag,
+                note: level.note.as_ref(),
+            },
+            &at,
+        )?;
+        if !owners.insert((level.process_id.as_str(), level.holder.as_str())) {
+            return Err(error(format!(
+                "{at}: one event holds at most one level for a process and holder"
+            )));
+        }
     }
     Ok(())
 }
@@ -2165,6 +2270,7 @@ pub(super) fn validate_meaning_model(
         if let Some(interval) = &event.interval {
             validate_interval(interval, &format!("event {} interval", event.id))?;
         }
+        validate_event_levels(event, processes)?;
         let mut grouped_processes = BTreeSet::new();
         for process_id in &event.process_ids {
             validate_identifier(process_id, &format!("event {} process id", event.id))?;
@@ -3024,6 +3130,7 @@ pub(crate) fn test_meaning_model_fixture() -> MeaningModelDefinition {
     }
     fn event(id: &str, boundary: &str, process_id: &str) -> MeaningEventDefinition {
         MeaningEventDefinition {
+            levels: Vec::new(),
             id: id.to_owned(),
             boundary: boundary.to_owned(),
             description: None,
@@ -4294,6 +4401,125 @@ mod tests {
             .referent_roles
             .insert("observed".to_owned(), "alice".to_owned());
         validate_meaning_model(&meaning_model, &test_processes()).unwrap();
+    }
+
+    fn level(process_id: &str, kind: LevelKind, value: Option<f64>) -> EventLevel {
+        EventLevel {
+            process_id: process_id.to_owned(),
+            holder: "modeler".to_owned(),
+            level: kind,
+            value,
+            state: None,
+            lower: None,
+            upper: None,
+            tag: "sketch".to_owned(),
+            note: None,
+        }
+    }
+
+    #[test]
+    fn an_event_holds_levels_of_processes_over_its_interval() {
+        // Without levels nothing is written, so an existing model keeps its hash.
+        let plain = test_meaning_model_fixture();
+        let encoded = serde_json::to_value(&plain.events[0]).unwrap();
+        assert!(encoded.get("levels").is_none());
+
+        let mut processes = test_processes();
+        let mut mood = test_process("person.mood");
+        mood.value_type = ProcessType::Category {
+            variants: vec!["calm".to_owned(), "tense".to_owned()],
+        };
+        processes.insert(mood.id.clone(), mood);
+        let with = |levels: Vec<EventLevel>| {
+            let mut model = test_meaning_model_fixture();
+            model.events[0].levels = levels;
+            model
+        };
+        let mut throughout = level("person.mood", LevelKind::Throughout, None);
+        throughout.state = Some("tense".to_owned());
+        let mut banded = level("person.stress", LevelKind::Mean, Some(4.0));
+        banded.lower = Some(3.0);
+        banded.upper = Some(5.0);
+        let good = with(vec![
+            banded,
+            level("family.pressure", LevelKind::Total, Some(7.0)),
+            throughout.clone(),
+        ]);
+        validate_meaning_model(&good, &processes).unwrap();
+        let encoded = serde_json::to_value(&good.events[0]).unwrap();
+        assert_eq!(encoded["levels"][0]["level"], "mean");
+        assert_eq!(encoded["levels"][2]["state"], "tense");
+
+        let refused = |model: MeaningModelDefinition, why: &str| {
+            let message = validate_meaning_model(&model, &processes).unwrap_err().0;
+            assert!(message.contains(why), "{why}: {message}");
+        };
+        // The event needs an interval that ends after it starts.
+        let mut no_interval = with(vec![level("person.stress", LevelKind::Mean, Some(1.0))]);
+        no_interval.events[0].interval = None;
+        refused(no_interval, "needs an interval that ends after it starts");
+        let mut instant = with(vec![level("person.stress", LevelKind::Mean, Some(1.0))]);
+        instant.events[0].interval = Some(EventInterval {
+            start: 2.0,
+            end: 2.0,
+        });
+        refused(instant, "needs an interval that ends after it starts");
+        // The process exists, and the value fits its type and bounds, as on a value series point.
+        refused(
+            with(vec![level("person.unknown", LevelKind::Mean, Some(1.0))]),
+            "names unknown process",
+        );
+        refused(
+            with(vec![level("person.stress", LevelKind::Mean, Some(11.0))]),
+            "person.stress by modeler",
+        );
+        refused(
+            with(vec![level("person.stress", LevelKind::Mean, None)]),
+            "a scalar process needs a value",
+        );
+        let mut half_band = level("person.stress", LevelKind::Mean, Some(1.0));
+        half_band.lower = Some(0.0);
+        refused(with(vec![half_band]), "both lower and upper");
+        let mut bad_tag = level("person.stress", LevelKind::Mean, Some(1.0));
+        bad_tag.tag = "guess".to_owned();
+        refused(with(vec![bad_tag]), "tag guess is not one of");
+        // A process with defined states takes a state, and only throughout.
+        let mut wrong_state = throughout.clone();
+        wrong_state.state = Some("angry".to_owned());
+        refused(
+            with(vec![wrong_state]),
+            "is not one of the process's states",
+        );
+        let mut mean_state = throughout.clone();
+        mean_state.level = LevelKind::Mean;
+        refused(with(vec![mean_state]), "holds a state throughout");
+        // One level per process and holder on one event; another holder may read the same process.
+        refused(
+            with(vec![
+                level("person.stress", LevelKind::Mean, Some(1.0)),
+                level("person.stress", LevelKind::Total, Some(2.0)),
+            ]),
+            "at most one level for a process and holder",
+        );
+        let mut other_holder = level("person.stress", LevelKind::Mean, Some(2.0));
+        other_holder.holder = "reader".to_owned();
+        validate_meaning_model(
+            &with(vec![
+                level("person.stress", LevelKind::Mean, Some(1.0)),
+                other_holder,
+            ]),
+            &processes,
+        )
+        .unwrap();
+        // The list is bounded like the event's other lists.
+        let many = (0..=MAX_MEANING_EVENT_PROCESSES)
+            .map(|i| {
+                let mut item = level("person.stress", LevelKind::Mean, Some(1.0));
+                item.holder = format!("holder-{i}");
+                item
+            })
+            .collect();
+        refused(with(many), "levels exceed");
     }
 
     #[test]

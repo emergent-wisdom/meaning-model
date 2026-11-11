@@ -139,6 +139,7 @@ impl OptionalModelProfile for ThingScaffoldProfile {
             authority: None,
         };
         let lifecycle = MeaningEventDefinition {
+            levels: Vec::new(),
             id: lifecycle_event_id.clone(),
             boundary: self.lifecycle_description.clone(),
             description: None,
