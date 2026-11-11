@@ -599,3 +599,25 @@ test('on the engine: one call records a dated value and a level, each where it b
   assert.deepEqual(after.meaning_model.events.find((e) => e.id === 'ev.1843').levels,
     [{ process_id: 'pop', holder: 'claude', level: 'total', value: 900, tag: 'inferred', note: 'above the bounds of 0 to 100' }]);
 });
+
+test('a process read only by a level is not empty, and a model with only levels is not told that nothing is followed', async () => {
+  const { questionModel } = await import('../src/model-questions.mjs');
+  let model = withEvents();
+  model.processes[1].value_type = { kind: 'scalar', bounds: { minimum: 0, maximum: 10 } }; // mood as a number here
+  model.processes[1].unit = 'points';
+  const before = valuesReport(model);
+  assert.deepEqual(before.stillEmpty, ['pop', 'mood']);
+  assert.match(before.next[0], /^Nothing is followed over time yet/);
+  model = applyModelChange(model, HASH, valuesChange(model, levelCall([{ eventId: 'ev.1843', level: 'mean', value: 4, tag: 'sketch' }]))).successor;
+  const after = valuesReport(model);
+  assert.deepEqual(after.stillEmpty, ['mood'], 'the levelled process is not empty');
+  assert.equal(after.valued, 0, 'a level is not a dated value');
+  assert.match(after.next[0], /^Only levels over Events are recorded so far/);
+  assert.ok(!after.next.some((line) => /Nothing is followed/.test(line)));
+  // A reader who cannot see the process does not see its levels.
+  model.processes[0].access_scopes = ['author'];
+  const hidden = questionModel(model, []);
+  assert.deepEqual(hidden.meaning_model.events.find((e) => e.id === 'ev.1843').levels, []);
+  assert.equal(questionModel(model, ['author']).meaning_model.events.find((e) => e.id === 'ev.1843').levels.length, 1);
+  assert.ok(!('levels' in hidden.meaning_model.events.find((e) => e.id === 'ev.open')), 'an Event without levels is passed on as it was');
+});

@@ -73,7 +73,9 @@ export function questionModel(model, accessScopes) {
     ...(mm ? { meaning_model: { ...mm,
       events: (mm.events ?? []).map((event) => ({ ...event,
         process_ids: (event.process_ids ?? []).filter((id) => processIds.has(id)),
-        observation_process_ids: (event.observation_process_ids ?? []).filter((id) => processIds.has(id)) })),
+        observation_process_ids: (event.observation_process_ids ?? []).filter((id) => processIds.has(id)),
+        // A level reads its process, so a reader who cannot see the process does not see its levels.
+        ...(event.levels ? { levels: event.levels.filter((level) => processIds.has(level.process_id)) } : {}) })),
       event_referent_bindings: (mm.event_referent_bindings ?? []).filter((binding) => binding.target?.kind !== 'process' || !hidden.has(binding.target.process_id)),
       // A carve's links to a hidden process, and a decision to keep a hidden process whole, are not read in this scope:
       // the carve keeps its other parts, and nothing reports the hidden one as missing.

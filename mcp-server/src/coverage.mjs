@@ -163,9 +163,12 @@ export function coverageReport(model, { stillEmpty = [], passedOver = [], contra
   // character's inner view stays a question of its own (stillFlat in life_series_record).
   const flat = flatStretches(model, null, 1_000, { world: true });
   if (!schedule || !tracks.length) {
+    const levels = (mm.events ?? []).some((event) => (event.levels ?? []).length);
     const status = tracks.length
       ? 'Every record so far sits at one moment, so there is no span to divide into a time schedule: record values or readings at other dates, or date the life or the Events they belong to.'
-      : 'Nothing is followed over time yet: give the processes dated values (life_values_record) and the shares that compete for a unit their series (life_series_record).';
+      : levels
+        ? 'Only levels over Events are recorded so far, and the time schedule is filled by dated values and the readings of series: give the processes dated values (life_values_record) and the shares that compete for a unit their series (life_series_record).'
+        : 'Nothing is followed over time yet: give the processes dated values (life_values_record) and the shares that compete for a unit their series (life_series_record).';
     return { done: false, tracks: tracks.length, holders, ...(schedule ? { schedule: { from: schedule.from, to: schedule.to, scale: schedule.scale, reached: 0 } } : {}), flatCount: flat.length, steadyCount: 0,
       ...(story ? { people: peopleResult() } : {}), status, next: [status, ...(people.incomplete.length ? [peopleNext()] : [])] };
   }

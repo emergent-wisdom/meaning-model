@@ -489,8 +489,13 @@ level: the tool writes it to that event's `levels` for the entry's process and t
 they had there, and leaves the rest of the event as it was. The event must exist and have an interval that ends after
 it starts.
 
-**Not yet built.** Writing levels through `life_series_record`, the readers that should show them (the values and
-coverage reports do not count them), and the recomposition check. The six-form export places an event's levels in that Event's state. Joining the two record types
+**Counted by the values report as a reading.** A process with a level is not reported as having no state, a model
+whose only readings are levels is not told that nothing is followed, and a reader who cannot see a process does not
+see its levels. Where the report speaks of dated values (turns, jumps, single dates, values at Events), levels are left
+out.
+
+**Not yet built.** Writing levels through `life_series_record`, counting them in the time schedule of the coverage
+report, the other readers that should show them, and the recomposition check. The six-form export places an event's levels in that Event's state. Joining the two record types
 is not part of it and stays last in the decided order.
 
 ## Future executable-conformance threshold

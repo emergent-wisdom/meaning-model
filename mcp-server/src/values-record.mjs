@@ -25,6 +25,8 @@ export const PROCESS_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u;
 const AGGREGATES = Object.freeze(['sum', 'mean']);
 // How a level reads the interval of the Event that holds it: averaged over it, accrued over it, or holding throughout.
 export const LEVEL_KINDS = Object.freeze(['mean', 'total', 'throughout']);
+// The processes some Event holds a level of, for any holder.
+export const levelledProcesses = (model) => new Set((model?.meaning_model?.events ?? []).flatMap((event) => (event.levels ?? []).map((level) => level.process_id)));
 // Where a point is: a value at a time, or a level on an Event.
 const where = (p) => (p.time !== undefined ? `at ${p.time}` : `on ${p.eventId}`);
 
@@ -316,7 +318,9 @@ function valuesAccount(model, { holder = null, focus = [], previousTop, previous
   // accounts, not through recorded points.
   const computed = new Set((model.dependencies ?? []).filter((d) => d.law_id).map((d) => d.target));
   const claimed = new Set((model.initial_claims ?? []).map((c) => c.subject));
-  const stillEmpty = stated.filter((p) => !accountTimes.has(p.id) && !computed.has(p.id) && !claimed.has(p.id)).map((p) => p.id);
+  // A level reads its process over an Event's interval, so a process with one is not empty, though it has no dated value.
+  const levelled = levelledProcesses(model);
+  const stillEmpty = stated.filter((p) => !accountTimes.has(p.id) && !computed.has(p.id) && !claimed.has(p.id) && !levelled.has(p.id)).map((p) => p.id);
   const children = new Map();
   for (const edge of model.decomposition ?? []) children.set(edge.parent, [...(children.get(edge.parent) ?? []), edge.child]);
   const contradictions = [], residuals = [], notCompared = [];
