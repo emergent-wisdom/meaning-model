@@ -11,8 +11,10 @@ unpublished work stays under Unreleased. This is not a development transcript.
   from them and reports whether the rebuild is identical; the Book and the November 9 World History both are.
 - A realization may name processes in `process_roles`, and `life_carve_record` writes one that pairs each part's
   concept with its process (and the divided process as `whole`), beside the provenance lines it already wrote.
-- The engine's conformance note proposes, without implementing it, how a value series point could hold a level over
-  an interval (`until` and `level`), so that a mean or a total over a span is told apart from a value on one day.
+  `life_values_record` completes that realization when it opens a part the carve names, and a carve that replaces
+  another removes the replaced carve's pairing.
+- The engine's conformance note proposes, without implementing it, how an event could hold a level of a process over
+  its interval (`levels`), so that a mean or a total over a span is told apart from a value on one day.
 - A process may carry an optional `interval` of its own, the span it is followed over; it must end after it starts,
   and a model without one keeps its hash.
 

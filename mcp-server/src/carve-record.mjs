@@ -19,7 +19,7 @@ import { resolveAppendHead } from './graph-head.mjs';
 import { boundLists } from './bounded-lists.mjs';
 import { stringifyJson } from './exact-json.mjs';
 import { PROCESS_ID, VALUE_TAGS, deepenOf } from './values-record.mjs';
-import { CARVE_MARK, DIVIDES_LINE, PART_LINE, KEPT_WHOLE_LINE, KEPT_SIGNALS_LINE } from './carve-index.mjs';
+import { CARVE_MARK, DIVIDES_LINE, PART_LINE, KEPT_WHOLE_LINE, KEPT_SIGNALS_LINE, pairingId, pairingRecord, pairingRoles } from './carve-index.mjs';
 
 export const CARVE_SCHEMA = 'meaning-model-carve/v1';
 export const CARVE_OUTCOMES = Object.freeze(['part', 'kind', 'frontier', 'merged', 'routed', 'dropped']);
@@ -306,17 +306,18 @@ export function carveChange(previous, input) {
   if (upsertConcepts.length) upsert.concepts = upsertConcepts;
   if (upsertRelations.length) upsert.abstract_relations = upsertRelations;
   if (upsertCuts.length) upsert.abstract_cuts = upsertCuts;
-  // The same pairing as a record: a Realization of the concept, under this carve, whose process roles name the process
-  // it divides (whole) and the process of each part, keyed by the part's concept. Only processes the model already has
-  // can be named; carving again under the same cutId, once the parts are open, names them too.
-  const processRoles = Object.fromEntries([
-    ...(input.form === 'processes' && input.concept.process && processes.has(input.concept.process) ? [['whole', input.concept.process]] : []),
-    ...parts.filter((part) => part.processId && processes.has(part.processId)).map((part) => [part.conceptId, part.processId])]);
-  if (cutRecorded && input.form === 'processes' && Object.keys(processRoles).length) {
-    upsert.realizations = [{ id: `pairing.${cutId}`, concept_id: wholeId, purpose: 'describe', abstract_cut_id: cutId,
-      process_roles: processRoles, degree: 1, provenance: [holderLine, ...linkLines], viewpoint: input.holder }];
+  // The same pairing as a record (pairingRecord in carve-index.mjs), for the processes the model already has;
+  // life_values_record completes it as the parts are opened. A pairing this carve no longer supports is removed: the
+  // one of a carve it replaces, and its own when no named process is left.
+  const processRoles = cutRecorded && input.form === 'processes' ? pairingRoles({ process: input.concept.process, parts }, processes) : {};
+  if (Object.keys(processRoles).length) {
+    upsert.realizations = [pairingRecord({ cutId, conceptId: wholeId, roles: processRoles, provenance: [holderLine, ...linkLines], viewpoint: input.holder })];
   }
-  const change = Object.keys(upsert).length ? { reason: input.reason, provenance: [CARVE_MARK, `holder:${input.holder}`], upsert } : null;
+  const held = new Set((mm.realizations ?? []).map((item) => item.id));
+  const stale = cutRecorded ? [...(upsert.realizations ? [] : [pairingId(cutId)]),
+    ...(input.supersedes && input.supersedes !== cutId ? [pairingId(input.supersedes)] : [])].filter((id) => held.has(id)) : [];
+  const change = Object.keys(upsert).length ? { reason: input.reason, provenance: [CARVE_MARK, `holder:${input.holder}`], upsert,
+    ...(stale.length ? { remove: { realizations: stale } } : {}) } : null;
   // Where each part stands as a process: to open, to file under the whole, or already in place.
   const placed = parts.map((part) => {
     if (!part.processId) return { ...part, process: null };

@@ -29,6 +29,17 @@ export function carvesOf(model) {
   return carves;
 }
 
+// A carve's pairing of its parts with their processes is also a record: a Realization of the carved concept under the
+// cut, whose process roles name the process it divides (whole) and the process of each part, keyed by the part's
+// concept. Only processes the model has can be named, so the record follows them as they are opened.
+export const pairingId = (cutId) => `pairing.${cutId}`;
+export function pairingRoles({ process, parts }, have) {
+  return Object.fromEntries([...(process && have.has(process) ? [['whole', process]] : []),
+    ...parts.filter((part) => part.processId && have.has(part.processId)).map((part) => [part.conceptId, part.processId])]);
+}
+export const pairingRecord = ({ cutId, conceptId, roles, provenance, viewpoint }) => ({ id: pairingId(cutId), concept_id: conceptId,
+  purpose: 'describe', abstract_cut_id: cutId, process_roles: roles, degree: 1, provenance, viewpoint });
+
 // The divisions the values report points to. Never a refusal and never part of whether a pass is done.
 // - uncarved: processes divided into two or more parts with no current carve naming them, highest first;
 // - unopened: parts of a carve whose process the model does not have yet;

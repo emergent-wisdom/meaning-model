@@ -441,38 +441,48 @@ as a duration-weighted mean for a rate or a reading and as a sum for a count or 
 second: a value series point has a `time`. So "her anger averaged 4 over 1843" cannot be told apart from "her anger
 was 4 on some day in 1843".
 
-**Smallest backward-compatible addition: two optional fields on a value series point.**
+**Proposed: the level is recorded on the Event that has the interval.** A semantic event gains an optional list,
+`levels`. Each entry reads one process over the event's own interval:
 
-- `until`: a time after `time`. With it, the point is a level over `[time, until]`, not a value at `time`.
-- `level`: how the level reads its span: `mean` (a rate or a reading averaged over the span), `total` (a count or an
-  amount accrued over it), or `throughout` (a value or state that holds at every time in it). Required with `until`
-  and refused without it; a category or regime process takes only `throughout`.
+- `process_id` and `holder`: whose reading of which process, as on a value series;
+- `level`: `mean` (a rate or a reading averaged over the interval), `total` (a count or an amount accrued over it), or
+  `throughout` (a value or state that holds at every time in it);
+- `value` or `state`, with the optional band (`lower`, `upper`), the `tag` and an optional `note`, as on a value
+  series point.
 
-Both are left out of the encoding when absent, so every existing file loads and keeps its model hash. The example
-reads `{ "time": 1843.0, "until": 1844.0, "value": 4, "level": "mean", "tag": … }`. The band (`lower`, `upper`), tag
-and note keep their meanings. `until` must be finite and later than `time`, since an Event has positive duration.
-Points stay ordered by `time`; a level may overlap dated values and other levels, since coarse and fine readings of
-one quantity stand side by side.
+The list is left out of the encoding when empty, so every existing file loads and keeps its model hash. The event
+must have an interval that ends after it starts. The process must exist, the value must fit its type, a category or
+regime process takes only `throughout`, and one event holds at most one level for a process and holder. Levels are
+model data: validated, not used by execution. A value series stays what it is, dated values.
 
-**Left out on purpose.**
+**Why on the event.**
 
-- No recomposition check. Whether the levels inside a coarse level agree with it is a separate, optional check, like
-  the temporal Cut recomposition, to be proposed once the field exists.
-- No new collection and no state on semantic events. The level stays on the process, the host's Event-process, so
-  the split between the two record types stays as it is; joining them comes last in the decided order.
+- It is the grammar's own shape: an Event has an interval and a state. It closes the difference listed above, that
+  a semantic event carries no state, instead of working round it.
+- The period is already an Event wherever a construction reads a stretch of time: the periods of a series, an era,
+  a stage of a life. Its shares (a Cut on that Event) and its levels then describe the same period in one place.
+- Coarse and fine are already related: a longer Event `contains` the shorter ones. The levels on contained Events
+  are the detail of the level on the Event that contains them, so no second structure is needed to say which
+  readings a coarse one commits.
+- No existing reader can misread it. Nothing reads an event's levels today, so a tool or view meets one only when it
+  is taught to ask.
 
-**What must change with it.** The engine's value-series validation and the six-form export. Every reader that treats
-a point as a dated value would otherwise read a level as a value at its start: the values tools
-(`values-record.mjs`, `values-query.mjs`, `series-record.mjs`), the model questions and coverage, the storytelling
-trajectories, and the viewer's scalar series, chart, interval readings and recorded numbers. Until they are taught
-it, a writer could be refused a level unless it asks for one, so no current reader meets one unawares.
+**The recomposition check, to follow as an option.** For an Event with a level, take the Events it contains that
+carry a level of the same process and holder over disjoint intervals. For `mean`, their duration-weighted mean must
+agree with it within a declared tolerance; where they cover only part of the interval, the rest must be able to
+average to a value inside the process's bounds. For `total`, their sum must not exceed it, and must equal it where
+they cover the whole. This is the temporal Cut recomposition's contract for a quantity.
 
-**Alternatives considered.**
+**Alternative considered, and why not: two fields on a value series point** (`until`, making the point a level over
+`[time, until]`, and `level`). It keeps a process's numbers in one list and is the smaller change to the engine.
+But every reader that treats a point as a dated value would read a level as a value at its start: the values and
+series tools, the model questions and coverage, the storytelling trajectories, and the viewer's series, chart and
+interval readings. And the interval would have no identity of its own, so a level could not stand beside the Cut,
+the description or the passage that belong to the same period: one period, recorded twice.
 
-- A separate `levels` collection (process, holder, interval, value, operator). It separates the two kinds of datum
-  cleanly, but gives one process's readings two homes that every reader must merge.
-- A state on a semantic event (process, value, operator). This is the grammar's own shape, but it begins the merge
-  of the two record types, which the decided order puts last.
+**What must change with it.** The engine's event validation, the six-form export (an Event's state), a way to write
+levels in the values or series tool, and the readers that should show them. Joining the two record types is not
+part of it and stays last in the decided order.
 
 ## Future executable-conformance threshold
 

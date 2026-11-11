@@ -128,6 +128,24 @@ test('existing concepts are never edited, fewer than two parts records no cut, a
   const replaced = carveChange(first, carveInput({ cutId: 'carve.bakery.v2', supersedes: 'carve.concept.bakery-survival' })).change;
   const old = replaced.upsert.abstract_cuts.find((cut) => cut.id === 'carve.concept.bakery-survival');
   assert.deepEqual(old.withdrawn.superseded_by, ['carve.bakery.v2']);
+  // The pairing of the carve it replaces goes with it, and the new carve writes its own.
+  assert.deepEqual(replaced.remove, { realizations: ['pairing.carve.concept.bakery-survival'] });
+  assert.deepEqual(replaced.upsert.realizations.map((item) => [item.id, item.abstract_cut_id]), [['pairing.carve.bakery.v2', 'carve.bakery.v2']]);
+  assert.deepEqual(applyModelChange(first, HASH, replaced).successor.meaning_model.realizations.map((item) => item.id), ['pairing.carve.bakery.v2']);
+  // A part opened later completes the pairing; values for a process no carve names leave it alone.
+  const opens = (processId) => valuesChange(first, { holder: 'm', reason: 'r', values: [
+    { processId, process: { label: 'Cash on hand', unit: 'NOK' }, points: [{ time: 0, value: 1, tag: 'sketch' }] }] });
+  assert.deepEqual(opens('bakery.standing.cash').upsert.realizations.map((item) => [item.id, item.process_roles]), [['pairing.carve.concept.bakery-survival',
+    { 'concept.bakery-survival.cash': 'bakery.standing.cash', 'concept.bakery-survival.debt': 'bakery.debt_nok' }]]);
+  assert.equal(opens('bakery.till').upsert.realizations, undefined);
+  // A carve made before any of its processes existed has no pairing yet; the first part opened writes it, in the carve's name.
+  const bare = { ...baseModel(), processes: [] };
+  const early = applyModelChange(bare, HASH, carveChange(bare, carveInput()).change).successor;
+  assert.equal(early.meaning_model.realizations, undefined);
+  const [written] = valuesChange(early, { holder: 'm', reason: 'r', values: [
+    { processId: 'bakery.standing', process: { label: 'Standing', unit: 'index' }, points: [{ time: 0, value: 1, tag: 'sketch' }] }] }).upsert.realizations;
+  assert.deepEqual([written.id, written.process_roles, written.viewpoint, written.provenance[0], written.provenance[1]],
+    ['pairing.carve.concept.bakery-survival', { whole: 'bakery.standing' }, 'modeler', 'exploring: life_carve_record by modeler', 'divides-process:bakery.standing']);
   assert.throws(() => carveChange(first, carveInput({ supersedes: 'carve.concept.bakery-survival' })), /same id already revises it/);
   assert.equal(carveChange(first, carveInput({ cutId: 'carve.bakery.v2' })).plan.besides[0], 'carve.concept.bakery-survival', 'another current carve is named, not withdrawn');
   assert.throws(() => carveInput({ routing: [{ case: 'x', homes: ['nowhere'] }] }), /not a candidate key/);

@@ -15,7 +15,7 @@ import { worldEvents } from './world-events.mjs';
 import { coverageReport } from './coverage.mjs';
 import { eventDescendants, indexModel } from './model-questions.mjs';
 import { minOf, maxOf } from './arrays.mjs';
-import { carveLine, carveReport } from './carve-index.mjs';
+import { carveLine, carveReport, carvesOf, pairingId, pairingRecord, pairingRoles, DIVIDES_LINE, PART_LINE } from './carve-index.mjs';
 import { deepenCheck, deepenLine } from './deepen.mjs';
 import { breadthCheck, breadthLine, breadthTop } from './breadth.mjs';
 import { treeReview, treeReviewLine } from './process-tree.mjs';
@@ -206,6 +206,24 @@ export function valuesChange(previous, input) {
       ...(entry.reason ?? existing?.reason ? { reason: entry.reason ?? existing.reason } : {}), provenance: ['life_values_record'] };
     upsert.value_series.push(record);
     series.set(id, record);
+  }
+  // A carve pairs its parts with their processes as a record too. A process opened here that a carve names completes
+  // that record, so it does not stay at what existed when the carve was made.
+  const opened = new Set(added.map((process) => process.id));
+  if (opened.size) {
+    const have = new Set(processes.keys());
+    const cuts = new Map((previous.meaning_model?.abstract_cuts ?? []).map((cut) => [cut.id, cut]));
+    const pairings = new Map((previous.meaning_model?.realizations ?? []).map((item) => [item.id, item]));
+    for (const carve of carvesOf(previous)) {
+      if (![carve.process, ...carve.parts.map((part) => part.processId)].some((id) => opened.has(id))) continue;
+      const roles = pairingRoles(carve, have);
+      const before = pairings.get(pairingId(carve.cutId));
+      if (before) { (upsert.realizations ??= []).push({ ...structuredClone(before), process_roles: roles }); continue; }
+      const lines = (cuts.get(carve.cutId).provenance ?? []).filter((line) => typeof line === 'string');
+      const by = lines[0]?.includes(' by ') ? lines[0].slice(lines[0].lastIndexOf(' by ') + 4) : holder;
+      (upsert.realizations ??= []).push(pairingRecord({ cutId: carve.cutId, conceptId: carve.conceptId, roles, viewpoint: by,
+        provenance: [lines[0] ?? `inferred: life_values_record for ${holder}`, ...lines.filter((line) => line.startsWith(DIVIDES_LINE) || line.startsWith(PART_LINE))] }));
+    }
   }
   return { reason: input.reason, provenance: ['life_values_record'], upsert };
 }
