@@ -4,11 +4,12 @@ User-facing changes to the Meaning Model engine, MCP package, and bundled
 artifacts. Released entries use package versions and UTC publication dates;
 unpublished work stays under Unreleased. This is not a development transcript.
 
-## Unreleased (0.19.0)
+## 0.19.0 — 2026-11-11
 
 **The grammar's six forms in the tool**
 - `scripts/six-forms.mjs` writes a construction's head model as the grammar's six record forms, rebuilds the model
   from them and reports whether the rebuild is identical; the Book and the November 9 World History both are.
+  It selects the model bound to the chosen graph, including when the export also holds newer or unrelated models.
 - A realization may name processes in `process_roles`, and `life_carve_record` writes one that pairs each part's
   concept with its process (and the divided process as `whole`), beside the provenance lines it already wrote.
   `life_values_record` completes that realization when it opens a part the carve names, and a carve that replaces
@@ -21,6 +22,7 @@ unpublished work stays under Unreleased. This is not a development transcript.
 - The values report counts a level as a reading: a process with one is no longer called empty, and a model with only
   levels is not told that nothing is followed. In the time schedule a level meets the required times its Event holds
   when it fits the blocks around them, as a series reading does, and a process with only levels is held to the schedule.
+  Levels in other contexts, such as a character's imagining, do not fill accepted-world coverage or extend its dates.
 - A process may carry an optional `interval` of its own, the span it is followed over; it must end after it starts,
   and a model without one keeps its hash.
 

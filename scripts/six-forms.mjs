@@ -48,12 +48,22 @@ class Rec {
   done() { const left = Object.keys(this.r); if (left.length) fail(`fields in ${this.where}: ${left.join(', ')}`); }
 }
 
-/// The head model of a construction file (every revision expanded, the last kept), or a model file as it is.
+/// The model bound to a construction's head graph, or a model file as it is. Other included models may be newer
+/// revisions or separate constructions; their position in the models list does not make them this graph's model.
 export function headModel(document) {
   if (!Array.isArray(document?.models)) return document;
-  let head = null;
-  for (const { definition } of expandHistoryModels(document)) head = definition;
-  return head;
+  let source = null;
+  let found = false;
+  for (const revision of document.revisions ?? []) {
+    source = revision.definition?.source ?? revision.delta?.source ?? source;
+    if (revision.graphHash === document.headGraphHash) { found = true; break; }
+  }
+  if (!found) fail('construction without its head graph revision');
+  if (source?.kind !== 'model' || !source.model_hash) fail('head graph without a bound model');
+  for (const { modelHash, definition } of expandHistoryModels(document)) {
+    if (modelHash === source.model_hash) return definition;
+  }
+  fail(`head graph's model ${source.model_hash} is absent from the construction`);
 }
 
 export function toSixForms(m) {

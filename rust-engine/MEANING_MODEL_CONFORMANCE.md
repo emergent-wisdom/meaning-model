@@ -468,8 +468,8 @@ model data: validated, not used by execution. A value series stays what it is, d
 - Coarse and fine are already related: a longer Event `contains` the shorter ones. The levels on contained Events
   are the detail of the level on the Event that contains them, so no second structure is needed to say which
   readings a coarse one commits.
-- No existing reader can misread it. Nothing reads an event's levels today, so a tool or view meets one only when it
-  is taught to ask.
+- Levels are separate from dated value-series points. The values and coverage reports count them as readings;
+  other readers and the viewer do not yet show them.
 
 **The recomposition check, to follow as an option.** For an Event with a level, take the Events it contains that
 carry a level of the same process and holder over disjoint intervals. For `mean`, their duration-weighted mean must
@@ -498,7 +498,7 @@ around it as a series reading must; a longer level is a coarser reading and meet
 
 **Not yet built.** Writing levels through `life_series_record`, the other readers that should show them, and the
 recomposition check. The six-form export places an event's levels in that Event's state. Joining the two record types
-is not part of it and stays last in the decided order.
+is outside this change.
 
 ## Future executable-conformance threshold
 

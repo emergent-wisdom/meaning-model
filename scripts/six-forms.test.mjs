@@ -2,8 +2,45 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fromSixForms, compareModels, headModel, roundTrip, toSixForms } from './six-forms.mjs';
+import { encodeHistoryModels } from '../mcp-server/src/construction-files.mjs';
 
 const book = headModel(JSON.parse(readFileSync(new URL('../examples/book-of-conditions/the-book-of-conditions.meaning-model.json', import.meta.url), 'utf8')));
+
+test('a construction selects its graph-bound model, not a newer or unrelated included model', () => {
+  const boundHash = '1'.repeat(64), newerHash = '2'.repeat(64), otherHash = '3'.repeat(64);
+  const firstGraph = 'a'.repeat(64), headGraph = 'b'.repeat(64);
+  const bound = { id: 'main', revision: { number: 0, previous_model_hash: null } };
+  const newer = { id: 'main', revision: { number: 1, previous_model_hash: boundHash } };
+  const other = { id: 'other', revision: { number: 0, previous_model_hash: null } };
+  const history = { schema: 'meaning-model-construction-history/v1', headGraphHash: headGraph,
+    modelHeadHashes: [newerHash], models: [
+      { modelHash: boundHash, definition: bound }, { modelHash: newerHash, definition: newer },
+      { modelHash: otherHash, definition: other },
+    ], revisions: [
+      { graphHash: firstGraph, definition: { source: { kind: 'model', model_hash: boundHash } } },
+      { graphHash: headGraph, delta: { revision: { number: 1 } } },
+    ] };
+  assert.deepEqual(headModel(history), bound);
+  assert.throws(() => headModel({ ...history, headGraphHash: 'c'.repeat(64) }), /without its head graph revision/);
+  assert.throws(() => headModel({ ...history, models: history.models.slice(1) }), /model .* is absent/);
+});
+
+test('the graph source follows a rebind and selects a delta-encoded model', () => {
+  const firstHash = '1'.repeat(64), headHash = '2'.repeat(64), otherHash = '3'.repeat(64);
+  const first = { id: 'main', revision: { number: 0, previous_model_hash: null }, payload: 'same'.repeat(1000) };
+  const head = { ...first, revision: { number: 1, previous_model_hash: firstHash } };
+  const history = { schema: 'meaning-model-construction-history/v2', headGraphHash: 'c'.repeat(64),
+    models: encodeHistoryModels([
+      { modelHash: firstHash, definition: first }, { modelHash: headHash, definition: head },
+      { modelHash: otherHash, definition: { id: 'other' } },
+    ]), revisions: [
+      { graphHash: 'a'.repeat(64), definition: { source: { kind: 'model', model_hash: firstHash } } },
+      { graphHash: 'b'.repeat(64), delta: { source: { kind: 'model', model_hash: headHash } } },
+      { graphHash: 'c'.repeat(64), delta: { revision: { number: 2 } } },
+    ] };
+  assert.ok(history.models[1].delta);
+  assert.deepEqual(headModel(history), head);
+});
 
 test('the Book goes into the six forms and back with nothing lost', () => {
   const result = roundTrip(book);

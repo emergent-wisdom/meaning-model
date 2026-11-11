@@ -113,6 +113,8 @@ function tracksOf(model, index) {
   // with dated values; a process with only levels is a track too.
   const levelled = new Map();
   for (const event of model?.meaning_model?.events ?? []) {
+    const kind = contextKindOf(index, event.id);
+    if (kind && kind !== 'accepted_world') continue;
     for (const level of event.levels ?? []) {
       if (!byId.has(level.process_id) || !(end(event) > start(event))) continue;
       levelled.set(level.process_id, [...(levelled.get(level.process_id) ?? []), { start: start(event), end: end(event), steady: false }]);

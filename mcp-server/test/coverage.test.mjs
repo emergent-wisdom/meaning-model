@@ -397,3 +397,18 @@ test('a level meets the required times its Event holds, and never makes a proces
   stray.meaning_model.events.push(event('b', 5, 15, { levels: [level('gone')] }));
   assert.equal(coverageReport(stray).tracks, 1);
 });
+
+test('levels in another context neither fill the world schedule nor extend its dates', () => {
+  for (const kind of ['inner', 'understanding', 'document', 'candidate', 'accepted_world']) {
+    const m = model({ events: [event('world', 0, 60), event('context', 0, 60), event('reading', 5, 15, { levels: [level('pop')] })],
+      context_roots: [{ event_id: 'context', kind, provenance: ['x'] }],
+      event_relations: [{ id: 'contains.reading', kind: 'contains', source_event_id: 'context', target_event_id: 'reading', provenance: ['x'] }] },
+    [scalar('pop')], [values('pop', [0, 60])]);
+    const report = coverageReport(m);
+    assert.deepEqual(lacksAt(report, 2, 'pop'), kind === 'accepted_world' ? [20, 30, 40, 50] : [10, 20, 30, 40, 50], kind);
+    // A level on an imagined future Event must not move the accepted world's end either.
+    m.meaning_model.events.find((e) => e.id === 'reading').interval = { start: 2500, end: 2600 };
+    const future = coverageReport(m);
+    assert.deepEqual([future.schedule.from, future.schedule.to], kind === 'accepted_world' ? [0, 2600] : [0, 60], kind);
+  }
+});

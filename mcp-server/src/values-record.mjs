@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto';
 import { importanceRanks } from './importance-rank.mjs';
 import { worldEvents } from './world-events.mjs';
 import { coverageReport } from './coverage.mjs';
-import { eventDescendants, indexModel } from './model-questions.mjs';
+import { contextKindOf, eventDescendants, indexModel } from './model-questions.mjs';
 import { minOf, maxOf } from './arrays.mjs';
 import { carveLine, carveReport, carvesOf, pairingId, pairingRecord, pairingRoles, DIVIDES_LINE, PART_LINE } from './carve-index.mjs';
 import { deepenCheck, deepenLine } from './deepen.mjs';
@@ -25,8 +25,14 @@ export const PROCESS_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u;
 const AGGREGATES = Object.freeze(['sum', 'mean']);
 // How a level reads the interval of the Event that holds it: averaged over it, accrued over it, or holding throughout.
 export const LEVEL_KINDS = Object.freeze(['mean', 'total', 'throughout']);
-// The processes some Event holds a level of, for any holder.
-export const levelledProcesses = (model) => new Set((model?.meaning_model?.events ?? []).flatMap((event) => (event.levels ?? []).map((level) => level.process_id)));
+// The processes an accepted-world Event holds a level of, for any holder. Other contexts do not fill world gaps.
+export const levelledProcesses = (model) => {
+  const index = indexModel(model);
+  return new Set((model?.meaning_model?.events ?? []).flatMap((event) => {
+    const kind = contextKindOf(index, event.id);
+    return kind && kind !== 'accepted_world' ? [] : (event.levels ?? []).map((level) => level.process_id);
+  }));
+};
 // Where a point is: a value at a time, or a level on an Event.
 const where = (p) => (p.time !== undefined ? `at ${p.time}` : `on ${p.eventId}`);
 

@@ -622,3 +622,16 @@ test('a process read only by a level is not empty, and a model with only levels 
   assert.equal(questionModel(model, ['author']).meaning_model.events.find((e) => e.id === 'ev.1843').levels.length, 1);
   assert.ok(!('levels' in hidden.meaning_model.events.find((e) => e.id === 'ev.open')), 'an Event without levels is passed on as it was');
 });
+
+test('a level in another context leaves the world process empty while an accepted-world level reads it', () => {
+  for (const kind of ['inner', 'understanding', 'document', 'candidate', 'accepted_world']) {
+    let model = withEvents();
+    model.meaning_model.context_roots = [{ event_id: 'ev.open', kind, provenance: ['x'] }];
+    model.meaning_model.event_relations = [{ id: 'contains.reading', kind: 'contains', source_event_id: 'ev.open', target_event_id: 'ev.1843', provenance: ['x'] }];
+    model = applyModelChange(model, HASH, valuesChange(model, levelCall([{ eventId: 'ev.1843', level: 'mean', value: 4, tag: 'sketch' }]))).successor;
+    const report = valuesReport(model);
+    assert.deepEqual(report.stillEmpty, kind === 'accepted_world' ? ['mood'] : ['pop', 'mood'], kind);
+    assert.equal(report.coverage.tracks, kind === 'accepted_world' ? 1 : 0, kind);
+    assert.equal(model.meaning_model.events[0].levels[0].value, 4, 'the contextual reading remains recorded');
+  }
+});
