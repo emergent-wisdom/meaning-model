@@ -7,6 +7,41 @@ unpublished work stays under Unreleased. This is not a development transcript.
 ## Unreleased
 
 **The paper and its data**
+- The paper tells its World History section from the state of November 9, 2026 (model revision 746: 861 processes,
+  2,102 Events, 21 laws), which six passes on the released 0.18.1 added to the October 28 state. The table of states
+  has a column for it, the figure follows the current line, and the paper identifies the state by its commit in the
+  world-history repository and its content hashes. The account of the passes of October 19 and 20, and of the tests
+  made on them, moves word for word to the appendix on passes.
+- The paper's Introduction gives its reasons before its mechanics, and the section on Cuts, Event-processes, and world
+  data follows the five kinds of value. The section on Life Simulation and the wider program opens with the program's
+  hypothesis and with the one model that the companion papers describe from different sides, and reports the reading
+  that Entangled Alignment's November 2026 edition made with the tool, with what went wrong in it. No argument was
+  removed.
+- Corrections to the paper: the abstract counts three constructions; the two constructions of *The Book of Conditions*
+  are called the first Book and the second Book throughout; terms are explained where they first appear; and the
+  companion papers are cited by their all-versions DOIs.
+- The paper introduces *The Book of Conditions* whole in its Introduction, with its premise, its people and the way
+  its Events are numbered, and puts each worked case before the text it explains: the half-period arithmetic, the
+  help example, the unfunded successor, the geyser world, and Babbage's trajectory. Its World History section prints
+  three series of the account with their bands and tags, and counts how the values changed and how the values read
+  from a source compared with the guesses they replaced.
+- The paper gives each term a plain meaning where it is first used (a process, a remainder, direction, a running
+  world, the estimator, the two senses of a roll), names the tool's five value tags once and uses them the same way
+  throughout, and adds ten entries to its glossary. Its conclusion states the two results the paper has: relations
+  written into the World History found its errors twice, and ideas from invented worlds that were run were rated more
+  likely to work than ideas from worlds only written.
+- Smaller corrections to the paper: sentences that were broken or used a word before explaining it; the account of
+  how the first Book was built, in plainer words; pointers from each method to the place where the paper shows it at
+  work; and five passages moved so that an example stands before its explanation and a claim beside its evidence.
+- The paper's first example of a Cut now divides a pool that can be counted, a person's waking hours, taken from the
+  World History. It says that the first Book's outlook Cut and the World History's fit Cuts divide a unit that the
+  tool's number test asks to be restated, and that the first Book's profile predates that test.
+- The description of the interface's entry points and the detail of the evaluation protocol move from the body of the
+  paper to its appendices, and the grammar section now ends with its inventory of operations, named conveniences and
+  cross-record rules.
+- The Introduction opens on the paper's central idea. It says why the caution about letting a model guess belongs to
+  earlier models, what the three constructions already show and what they do not, and what changes if works come to be
+  built this way.
 - Every World History state the paper reports is now published in the world-history repository: the passes of
   October 19 and 20, exported with 0.18.1 after a rebind that changed no model content, beside the 15, 18 and 28
   October states; the side lines those passes left, such as the third pass's own four cities and three

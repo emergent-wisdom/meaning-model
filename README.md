@@ -340,7 +340,7 @@ serves. See the [forecasting add-on guide](profiles/FORECASTING_ADDON.md).
 
 ## Papers and worked example
 
-The paper was revised on November 2, 2026, and the grammar appendix on October 17, 2026.
+The paper was revised on November 11, 2026, and the grammar appendix on October 17, 2026.
 The [Zenodo series](https://doi.org/10.5281/zenodo.22313515) provides the
 archived versions.
 
@@ -362,11 +362,16 @@ archived versions.
   under CC BY 4.0, and its README says how to load the construction record into
   an empty store with `life_construction_import` and replay it. The repository
   holds a continuation of the October 18, 2026 state, with places, explicit laws,
-  source-based corrections and the gaps still open after them. The paper pins
-  this October 28 snapshot to model revision 566, its commit and its content
-  hashes. The separate passes of October 19 and 20 that the paper reports are
-  there too, in a construction file of their own, which the paper identifies by
-  its content hashes. The October 28 snapshot can be explored at
+  source-based corrections and, from six passes on November 8 and 9, inner life,
+  representative lives and cities, money, artificial intelligence, and values
+  brought to 2025 from published data. Most of its values are still recalled by
+  the model, and no test against reference data has been made. The paper pins
+  this November 9 state to model revision 746, its commit and its content
+  hashes; the October 28 snapshot is revision 566 on the same line and keeps a
+  construction file of its own. The separate passes of October 19 and 20 that
+  the paper reports are there too, in a construction file of their own, which
+  the paper identifies by its content hashes. The November 9 account can be
+  explored at
   [meaningmodel.ai/world-history](https://meaningmodel.ai/world-history/).
 
 The six world-record forms are Concept, Thing, Event, Binding, Cut, and
