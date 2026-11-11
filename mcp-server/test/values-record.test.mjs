@@ -612,7 +612,8 @@ test('a process read only by a level is not empty, and a model with only levels 
   const after = valuesReport(model);
   assert.deepEqual(after.stillEmpty, ['mood'], 'the levelled process is not empty');
   assert.equal(after.valued, 0, 'a level is not a dated value');
-  assert.match(after.next[0], /^Only levels over Events are recorded so far/);
+  assert.equal(after.coverage.tracks, 1, 'the levelled process is a track of the time schedule');
+  assert.equal(after.done, false);
   assert.ok(!after.next.some((line) => /Nothing is followed/.test(line)));
   // A reader who cannot see the process does not see its levels.
   model.processes[0].access_scopes = ['author'];

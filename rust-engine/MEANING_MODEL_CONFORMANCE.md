@@ -492,10 +492,12 @@ it starts.
 **Counted by the values report as a reading.** A process with a level is not reported as having no state, a model
 whose only readings are levels is not told that nothing is followed, and a reader who cannot see a process does not
 see its levels. Where the report speaks of dated values (turns, jumps, single dates, values at Events), levels are left
-out.
+out. In the coverage report's time schedule a level joins its process's track, so a process with only levels is a
+track too: a required time is met by a dated value near it or by a level whose Event holds it and fits the blocks
+around it as a series reading must; a longer level is a coarser reading and meets nothing at that level.
 
-**Not yet built.** Writing levels through `life_series_record`, counting them in the time schedule of the coverage
-report, the other readers that should show them, and the recomposition check. The six-form export places an event's levels in that Event's state. Joining the two record types
+**Not yet built.** Writing levels through `life_series_record`, the other readers that should show them, and the
+recomposition check. The six-form export places an event's levels in that Event's state. Joining the two record types
 is not part of it and stays last in the decided order.
 
 ## Future executable-conformance threshold

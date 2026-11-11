@@ -109,7 +109,18 @@ function tracksOf(model, index) {
     for (const point of series.points ?? []) times.push(point.time);
     valued.set(series.process_id, times);
   }
-  const tracks = [...valued].map(([id, times]) => ({ kind: 'values', id, label: byId.get(id)?.scale?.label ?? id, subject: byId.get(id)?.scale?.subject_referent_id ?? null, times: unique(times) }));
+  // A level reads its process over its Event's interval, so it joins that process's track, every holder's together as
+  // with dated values; a process with only levels is a track too.
+  const levelled = new Map();
+  for (const event of model?.meaning_model?.events ?? []) {
+    for (const level of event.levels ?? []) {
+      if (!byId.has(level.process_id) || !(end(event) > start(event))) continue;
+      levelled.set(level.process_id, [...(levelled.get(level.process_id) ?? []), { start: start(event), end: end(event), steady: false }]);
+      if (!valued.has(level.process_id)) valued.set(level.process_id, []);
+    }
+  }
+  const tracks = [...valued].map(([id, times]) => ({ kind: 'values', id, label: byId.get(id)?.scale?.label ?? id, subject: byId.get(id)?.scale?.subject_referent_id ?? null, times: unique(times),
+    ...(levelled.has(id) ? { levels: levelled.get(id) } : {}) }));
   for (const list of readingSeries(index).values()) {
     const first = list[0];
     const rootKind = first.root ? index.rootKinds.get(first.root) : null;
@@ -156,19 +167,16 @@ export function coverageReport(model, { stillEmpty = [], passedOver = [], contra
   // own root is not a happening, but its dates are the world's extent.
   const acceptedRoots = (mm.context_roots ?? []).filter((root) => root.kind === 'accepted_world').map((root) => index.events.get(root.event_id)).filter(Boolean);
   const times = [...world.flatMap((event) => [start(event), end(event)]), ...acceptedRoots.flatMap((event) => [start(event), end(event)]),
-    ...tracks.flatMap((track) => (track.kind === 'values' ? track.times : track.readings.flatMap((r) => [r.start, r.end]))),
+    ...tracks.flatMap((track) => (track.kind === 'values' ? [...track.times, ...(track.levels ?? []).flatMap((r) => [r.start, r.end])] : track.readings.flatMap((r) => [r.start, r.end]))),
     ...tracks.flatMap((track) => { const own = life(track.subject); return own ? [own.start, own.end] : []; })].filter(Number.isFinite);
   const schedule = times.length ? timeSchedule(minOf(times), maxOf(times), model?.time_unit) : null;
   // Only readings in the accepted world, passing over the accepted world's Events, keep this pass from being done; a
   // character's inner view stays a question of its own (stillFlat in life_series_record).
   const flat = flatStretches(model, null, 1_000, { world: true });
   if (!schedule || !tracks.length) {
-    const levels = (mm.events ?? []).some((event) => (event.levels ?? []).length);
     const status = tracks.length
       ? 'Every record so far sits at one moment, so there is no span to divide into a time schedule: record values or readings at other dates, or date the life or the Events they belong to.'
-      : levels
-        ? 'Only levels over Events are recorded so far, and the time schedule is filled by dated values and the readings of series: give the processes dated values (life_values_record) and the shares that compete for a unit their series (life_series_record).'
-        : 'Nothing is followed over time yet: give the processes dated values (life_values_record) and the shares that compete for a unit their series (life_series_record).';
+      : 'Nothing is followed over time yet: give the processes dated values (life_values_record) and the shares that compete for a unit their series (life_series_record).';
     return { done: false, tracks: tracks.length, holders, ...(schedule ? { schedule: { from: schedule.from, to: schedule.to, scale: schedule.scale, reached: 0 } } : {}), flatCount: flat.length, steadyCount: 0,
       ...(story ? { people: peopleResult() } : {}), status, next: [status, ...(people.incomplete.length ? [peopleNext()] : [])] };
   }
@@ -193,20 +201,23 @@ export function coverageReport(model, { stillEmpty = [], passedOver = [], contra
   };
   const lacking = (track, level) => {
     const need = required(track, level);
-    if (track.kind === 'values') return need.filter((x, i) => { const [lo, hi] = bandOf(track, x), near = nearOf(need, i); return !track.times.some((t) => t >= lo - near && t <= hi + near); });
+    const widest = need.slice(1).map((b, i) => bandOf(track, b)[1] - bandOf(track, need[i])[0]);
+    const fitting = (readings, length) => readings.filter((r) => r.steady || r.end - r.start <= 1.5 * length * (1 + 1e-9));
+    const around = (j) => Math.max(widest[j - 1] ?? 0, widest[j] ?? 0);
+    // A required time is met by a dated value near it, or by a level whose Event holds it and fits the blocks around it
+    // as a series reading must; a longer level is a coarser reading and meets nothing at this level.
+    if (track.kind === 'values') return need.filter((x, i) => { const [lo, hi] = bandOf(track, x), near = nearOf(need, i);
+      return !track.times.some((t) => t >= lo - near && t <= hi + near) && !fitting(track.levels ?? [], around(i)).some((r) => r.start <= hi && r.end >= lo); });
     // A series reads a block when its readings no longer than half again as long as the block, or declared steady across
     // a longer stretch, cover all of it together; touching the block, or a sliver inside it, is not reading it. The
     // block is measured at its widest, from the earlier to the later form of each boundary. The stretch between a
     // boundary's exact point and its printed date belongs to the blocks on both sides, so a reading fitting either of
     // them reads it; a longer, coarser reading does not.
-    const widest = need.slice(1).map((b, i) => bandOf(track, b)[1] - bandOf(track, need[i])[0]);
-    const fitting = (length) => track.readings.filter((r) => r.steady || r.end - r.start <= 1.5 * length * (1 + 1e-9));
     return need.slice(1).map((b, i) => [need[i], b, i])
       .filter(([a, b, i]) => {
         const [, aHi] = bandOf(track, a), [bLo] = bandOf(track, b);
         const s = Math.min(Math.max(aHi, a), b), e = Math.max(Math.min(bLo, b), s);
-        const around = (j) => Math.max(widest[j - 1] ?? 0, widest[j] ?? 0);
-        return coveredLength(fitting(around(i)), a, s) + coveredLength(fitting(widest[i]), s, e) + coveredLength(fitting(around(i + 1)), e, b) < (1 - ROUNDING) * (b - a);
+        return coveredLength(fitting(track.readings, around(i)), a, s) + coveredLength(fitting(track.readings, widest[i]), s, e) + coveredLength(fitting(track.readings, around(i + 1)), e, b) < (1 - ROUNDING) * (b - a);
       })
       .map(([a, b]) => `${a}–${b}`);
   };

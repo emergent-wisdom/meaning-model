@@ -19,7 +19,8 @@ unpublished work stays under Unreleased. This is not a development transcript.
 - `life_values_record` takes a level as a point on an Event, `{ eventId, level, value | state, … }`, beside dated
   values, and writes it to that Event, replacing the level the process and holder had there.
 - The values report counts a level as a reading: a process with one is no longer called empty, and a model with only
-  levels is not told that nothing is followed. The time schedule does not count levels yet.
+  levels is not told that nothing is followed. In the time schedule a level meets the required times its Event holds
+  when it fits the blocks around them, as a series reading does, and a process with only levels is held to the schedule.
 - A process may carry an optional `interval` of its own, the span it is followed over; it must end after it starts,
   and a model without one keeps its hash.
 

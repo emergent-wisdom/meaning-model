@@ -363,3 +363,37 @@ test('a schedule boundary is met at its printed date or at the exact point it wa
   const hole = world(readingsOn('printed').map((r) => (r.start === 2019 && r.end === 2020.2 ? { ...r, start: 2019.32 } : r)), grid('printed', 4));
   assert.deepEqual([hole.remaining, hole.next.examples[0].at], [1, ['2019–2020.2']]);
 });
+
+// A level reads its process over its Event's interval: it joins that process's track and meets a required time its
+// Event holds, when it fits the blocks around that time as a series reading must.
+const level = (processId, kind = 'mean') => ({ process_id: processId, holder: 'm', level: kind, value: 1, tag: 'sketch' });
+const lacksAt = (report, level, id) => {
+  const next = report.schedule.next;
+  return next?.level === level ? (next.examples.find((item) => item.id === id)?.at ?? []) : [];
+};
+
+test('a process with only a level is a track of the time schedule, so one long level does not let it pass', () => {
+  const m = model({ events: [event('span', 0, 60, { levels: [level('pop')] })] }, [scalar('pop')]);
+  const report = coverageReport(m);
+  assert.equal(report.tracks, 1);
+  assert.equal(report.done, false);
+  assert.equal(report.schedule.reached, 1, 'a level over the whole span reads the coarsest level');
+  assert.deepEqual(lacksAt(report, 2, 'pop'), [0, 10, 20, 30, 40, 50, 60], 'and nothing finer: it is a coarser reading there');
+});
+
+test('a level meets the required times its Event holds, and never makes a process with dated values lack more', () => {
+  const dated = model({ events: [event('span', 0, 60)] }, [scalar('pop')], [values('pop', [0, 60])]);
+  const before = coverageReport(dated);
+  assert.deepEqual(lacksAt(before, 2, 'pop'), [10, 20, 30, 40, 50]);
+  // A level over 5 to 15 holds 10 and fits its blocks of 10 years; one over the whole span is too coarse at this level.
+  const withLevels = structuredClone(dated);
+  withLevels.meaning_model.events.push(event('a', 5, 15, { levels: [level('pop')] }), event('whole', 0, 60, { levels: [level('pop', 'total')] }));
+  const after = coverageReport(withLevels);
+  assert.deepEqual(lacksAt(after, 2, 'pop'), [20, 30, 40, 50], 'the time the level meets is no longer listed');
+  assert.ok(after.schedule.remaining <= before.schedule.remaining);
+  assert.equal(after.schedule.reached, before.schedule.reached);
+  // A level of a process the model does not have is no track.
+  const stray = structuredClone(dated);
+  stray.meaning_model.events.push(event('b', 5, 15, { levels: [level('gone')] }));
+  assert.equal(coverageReport(stray).tracks, 1);
+});
