@@ -432,6 +432,47 @@ Where the host and the target contract differ:
 - `degree` on a realization is a host field, used for semantic coverage and by `define` records. The grammar has
   no Realization degree and grades fit by a separate Cut.
 
+### Proposal, not implemented: a level of a quantity over an interval
+
+The grammar says a datum is either a level held over an interval (a mean, a total, or a state that holds throughout)
+or a value dated at a time within it, and that the levels over sub-intervals recompose to the level over their union
+as a duration-weighted mean for a rate or a reading and as a sum for a count or an amount. The host records only the
+second: a value series point has a `time`. So "her anger averaged 4 over 1843" cannot be told apart from "her anger
+was 4 on some day in 1843".
+
+**Smallest backward-compatible addition: two optional fields on a value series point.**
+
+- `until`: a time after `time`. With it, the point is a level over `[time, until]`, not a value at `time`.
+- `level`: how the level reads its span: `mean` (a rate or a reading averaged over the span), `total` (a count or an
+  amount accrued over it), or `throughout` (a value or state that holds at every time in it). Required with `until`
+  and refused without it; a category or regime process takes only `throughout`.
+
+Both are left out of the encoding when absent, so every existing file loads and keeps its model hash. The example
+reads `{ "time": 1843.0, "until": 1844.0, "value": 4, "level": "mean", "tag": … }`. The band (`lower`, `upper`), tag
+and note keep their meanings. `until` must be finite and later than `time`, since an Event has positive duration.
+Points stay ordered by `time`; a level may overlap dated values and other levels, since coarse and fine readings of
+one quantity stand side by side.
+
+**Left out on purpose.**
+
+- No recomposition check. Whether the levels inside a coarse level agree with it is a separate, optional check, like
+  the temporal Cut recomposition, to be proposed once the field exists.
+- No new collection and no state on semantic events. The level stays on the process, the host's Event-process, so
+  the split between the two record types stays as it is; joining them comes last in the decided order.
+
+**What must change with it.** The engine's value-series validation and the six-form export. Every reader that treats
+a point as a dated value would otherwise read a level as a value at its start: the values tools
+(`values-record.mjs`, `values-query.mjs`, `series-record.mjs`), the model questions and coverage, the storytelling
+trajectories, and the viewer's scalar series, chart, interval readings and recorded numbers. Until they are taught
+it, a writer could be refused a level unless it asks for one, so no current reader meets one unawares.
+
+**Alternatives considered.**
+
+- A separate `levels` collection (process, holder, interval, value, operator). It separates the two kinds of datum
+  cleanly, but gives one process's readings two homes that every reader must merge.
+- A state on a semantic event (process, value, operator). This is the grammar's own shape, but it begins the merge
+  of the two record types, which the decided order puts last.
+
 ## Future executable-conformance threshold
 
 Do not describe this layer as operationally conformant until tests demonstrate

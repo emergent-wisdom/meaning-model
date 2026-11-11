@@ -11,6 +11,8 @@ unpublished work stays under Unreleased. This is not a development transcript.
   from them and reports whether the rebuild is identical; the Book and the November 9 World History both are.
 - A realization may name processes in `process_roles`, and `life_carve_record` writes one that pairs each part's
   concept with its process (and the divided process as `whole`), beside the provenance lines it already wrote.
+- The engine's conformance note proposes, without implementing it, how a value series point could hold a level over
+  an interval (`until` and `level`), so that a mean or a total over a span is told apart from a value on one day.
 
 **The paper and its data**
 - The grammar document says what it left unsaid. An Event always has a duration: a moment is a short
