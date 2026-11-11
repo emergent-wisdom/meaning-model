@@ -47,3 +47,15 @@ test('a process with an interval of its own carries it as its Event interval', (
   assert.equal(result.identical, true);
   assert.deepEqual(result.store.event[model.processes[0].id].I, { start: 1815.9, end: 1852.9 });
 });
+
+test('an event that holds levels carries them in its state, and they come back', () => {
+  const model = structuredClone(book);
+  const event = model.meaning_model.events.find((item) => item.interval && item.interval.end > item.interval.start);
+  const [process] = model.processes;
+  event.levels = [{ process_id: process.id, holder: 'modeler', level: 'mean', value: 4, lower: 3, upper: 5, tag: 'sketch', note: 'averaged over the period' }];
+  const result = roundTrip(model);
+  assert.equal(result.identical, true);
+  assert.deepEqual(result.store.event[event.id].S.levels, event.levels);
+  // An event without levels has none in its state.
+  assert.equal(roundTrip(book).store.event[event.id].S.levels, undefined);
+});

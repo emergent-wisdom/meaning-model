@@ -167,6 +167,9 @@ export function toSixForms(m) {
     const ev = { id: eid, kind: lifecycle.has(eid) ? 'lifecycle' : 'occurrence', I: r.take('interval'), S: {}, d: r.take('description'),
       D: null, L: [], p: { notes: r.take('provenance') } };
     ev.ext = Object.fromEntries([['boundary', r.take('boundary')], ['region', r.take('region')]].filter(([, v]) => v !== null));
+    // A level of a process held over this Event's interval is a datum of the Event's state.
+    const levels = r.take('levels') ?? [];
+    if (levels.length) ev.S.levels = levels;
     for (const [role, who] of Object.entries(r.take('participants') ?? {})) {
       if (typeof who !== 'string') fail(`participant ${eid}.${role}`);
       if (role === 'subject' && subjectBound.has(`${eid}\u0000${who}`)) flag(eid, 'subject_field_repeats_binding');
@@ -450,7 +453,7 @@ export function fromSixForms(st, ser) {
       push(mm, 'events', { boundary: e.ext.boundary ?? null, description: e.d, id: eid, interval: e.I,
         observation_process_ids: linksOf(eid).filter((lk) => lk.kind === 'about' && !('id' in lk)).map((lk) => lk.dst).sort(),
         participants: parts, process_ids: linksOf(eid).filter((lk) => lk.kind === 'updates').map((lk) => lk.dst).sort(),
-        provenance: e.p.notes, region: e.ext.region ?? null, substrate: null });
+        provenance: e.p.notes, region: e.ext.region ?? null, substrate: null, levels: e.S.levels });
       for (const root of e.L) push(mm, 'context_roots', { event_id: eid, kind: root.root, provenance: root.p });
     } else if (e.kind === 'assessment' && 'importance' in e.S) {
       const s = e.S.importance;
