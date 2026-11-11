@@ -501,6 +501,7 @@ fn validate_value_series(
                     tag: &point.tag,
                     note: point.note.as_ref(),
                 },
+                true,
                 &at,
             )?;
         }
@@ -519,10 +520,13 @@ pub(super) struct PointReading<'a> {
 }
 
 /// Checks a reading against its process: a scalar takes a value within its bounds and an optional band around it,
-/// a category or regime takes one of its states, and every reading has a known tag and a bounded note.
+/// a category or regime takes one of its states, and every reading has a known tag and a bounded note. A reading
+/// that is not held to the bounds, such as an amount accrued over an interval, need only be finite: the bounds
+/// declare what the process can be at a time, and a total over many years of a rate lies outside them.
 pub(super) fn validate_point_reading(
     process: &ProcessDefinition,
     point: PointReading<'_>,
+    within_bounds: bool,
     at: &str,
 ) -> EngineResult<()> {
     let bounds = process.value_type.scalar_bounds();
@@ -551,10 +555,17 @@ pub(super) fn validate_point_reading(
                 "{at}: a scalar process takes a value, not a state"
             )));
         }
-        validate_numeric(value, bounds, &at)?;
+        let number = |value: f64, label: &str| {
+            if within_bounds {
+                validate_numeric(value, bounds, label)
+            } else {
+                finite(value, label)
+            }
+        };
+        number(value, at)?;
         for (name, edge) in [("lower", point.lower), ("upper", point.upper)] {
             if let Some(edge) = edge {
-                validate_numeric(edge, bounds, &format!("{at} {name}"))?;
+                number(edge, &format!("{at} {name}"))?;
             }
         }
         if point.lower.is_some_and(|lower| lower > value)

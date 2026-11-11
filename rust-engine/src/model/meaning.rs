@@ -1060,6 +1060,12 @@ pub(super) fn normalize_meaning_model(meaning_model: &mut MeaningModelDefinition
     for event in &mut meaning_model.events {
         event.process_ids.sort();
         event.observation_process_ids.sort();
+        // A process and holder have one level on an event, so this order is total and the hash ignores input order.
+        event.levels.sort_by(|a, b| {
+            a.process_id
+                .cmp(&b.process_id)
+                .then_with(|| a.holder.cmp(&b.holder))
+        });
     }
     for cut in &mut meaning_model.physical_cuts {
         if cut.kind == PhysicalCutKind::Parallel {
@@ -1175,6 +1181,7 @@ fn validate_event_levels(
                 tag: &level.tag,
                 note: level.note.as_ref(),
             },
+            level.level != LevelKind::Total,
             &at,
         )?;
         if !owners.insert((level.process_id.as_str(), level.holder.as_str())) {
@@ -4476,6 +4483,20 @@ mod tests {
         refused(
             with(vec![level("person.stress", LevelKind::Mean, None)]),
             "a scalar process needs a value",
+        );
+        // A total accrues over the interval, so it is not held to what the process can be at one time.
+        validate_meaning_model(
+            &with(vec![level("person.stress", LevelKind::Total, Some(1000.0))]),
+            &processes,
+        )
+        .unwrap();
+        refused(
+            with(vec![level(
+                "person.stress",
+                LevelKind::Total,
+                Some(f64::INFINITY),
+            )]),
+            "person.stress by modeler",
         );
         let mut half_band = level("person.stress", LevelKind::Mean, Some(1.0));
         half_band.lower = Some(0.0);

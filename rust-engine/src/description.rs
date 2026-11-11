@@ -157,8 +157,10 @@ pub fn machine_description() -> serde_json::Value {
             "event_referent_binding_targets": ["event", "process"],
             "event_semantics": [
                 "boundary", "description", "interval", "process_ids", "observation_process_ids",
-                "participants", "substrate", "region"
+                "participants", "substrate", "region", "levels"
             ],
+            "event_levels": "optional readings of processes over the event's interval (mean, total or throughout), by holder, with value or state, band, tag and note as on a value series point; a total is not held to the process's bounds; validated model data, not used by execution",
+            "realization_role_targets": ["event (roles)", "referent (referent_roles)", "process (process_roles)"],
             "event_relation_semantics": {
                 "kinds": ["contains", "causes", "enables", "prevents", "constrains", "other"],
                 "direction": "source_event_id_to_target_event_id",

@@ -452,7 +452,9 @@ from "her anger was 4 on some day in 1843".
 
 The list is left out of the encoding when empty, so every existing file loads and keeps its model hash. The event
 must have an interval that ends after it starts. The process must exist, and the value, state, band, tag and note
-follow the rules of a value series point, checked by the same code. A category or regime process takes only
+follow the rules of a value series point, checked by the same code. One rule differs: a `total` is an amount accrued
+over the interval, so it need only be finite and is not held to the process's bounds, which declare what the process
+can be at one time. A category or regime process takes only
 `throughout`, one event holds at most one level for a process and holder, and the list is bounded like the event's
 process lists. Levels are
 model data: validated, not used by execution. A value series stays what it is, dated values.
