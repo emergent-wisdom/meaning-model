@@ -366,6 +366,7 @@ selects a path, fires a transition, or commits a world.
 | Distinct binding role and binding type | Implemented as model data |
 | Typed abstract relations | Implemented as model data |
 | Event boundaries, optional intervals, participants, and physical-process references | Implemented as model data |
+| Levels of processes held over an event's interval (`mean`, `total`, `throughout`) | Implemented as model data; validated, not used by execution; recomposition not checked |
 | Optional interval of a process (the span an Event-process is followed over) | Implemented as model data; validated, not used by execution |
 | Typed uncertainty-, provenance-, and authority-bearing event-to-event causal relations | Implemented as static model data |
 | Abstract and physical cut records | Implemented as model data |
@@ -414,7 +415,7 @@ six forms by this table, rebuilds the host model from them alone and reports whe
 | decomposition edge | `contains`, from an Event-process to a component process; the edge's kind is the link's kind |
 | abstract cut | the expressive decomposition in a Concept's concept model: its question, frame and components |
 | encapsulation cut | part and membership Events with their Bindings (A7), gathered under one question |
-| semantic event | an Event |
+| semantic event | an Event; its `levels`, each a level of a process held over its interval, are data of its state |
 | event relation | a typed link between Events |
 | event-referent binding | a Binding |
 | an event's `participants`; a process's `subject_referent_id` in its scale | free-form annotations in the host, not a referential authority; where one names a referent in a role, the grammar's form for it is a Binding |
@@ -428,21 +429,20 @@ six forms by this table, rebuilds the host model from them alone and reports whe
 Where the host and the target contract differ:
 
 - A process's `interval` is optional, and no published construction sets one.
-- A semantic event carries no state, so a level of a quantity held over an interval cannot yet be recorded. A
-  process's values are dated at times.
+- A semantic event's state is only its `levels`, and whether the levels of the Events a longer Event contains
+  recompose to its own level is not checked.
 - `degree` on a realization is a host field, used for semantic coverage and by `define` records. The grammar has
   no Realization degree and grades fit by a separate Cut.
 
-### Proposal, not implemented: a level of a quantity over an interval
+### A level of a quantity over an interval
 
 The grammar says a datum is either a level held over an interval (a mean, a total, or a state that holds throughout)
 or a value dated at a time within it, and that the levels over sub-intervals recompose to the level over their union
-as a duration-weighted mean for a rate or a reading and as a sum for a count or an amount. The host records only the
-second: a value series point has a `time`. So "her anger averaged 4 over 1843" cannot be told apart from "her anger
-was 4 on some day in 1843".
+as a duration-weighted mean for a rate or a reading and as a sum for a count or an amount. A value series point
+records the second: it has a `time`. A level records the first, so "her anger averaged 4 over 1843" is told apart
+from "her anger was 4 on some day in 1843".
 
-**Proposed: the level is recorded on the Event that has the interval.** A semantic event gains an optional list,
-`levels`. Each entry reads one process over the event's own interval:
+**The level is recorded on the Event that has the interval.** A semantic event has an optional list, `levels`. Each entry reads one process over the event's own interval:
 
 - `process_id` and `holder`: whose reading of which process, as on a value series;
 - `level`: `mean` (a rate or a reading averaged over the interval), `total` (a count or an amount accrued over it), or
@@ -451,8 +451,10 @@ was 4 on some day in 1843".
   series point.
 
 The list is left out of the encoding when empty, so every existing file loads and keeps its model hash. The event
-must have an interval that ends after it starts. The process must exist, the value must fit its type, a category or
-regime process takes only `throughout`, and one event holds at most one level for a process and holder. Levels are
+must have an interval that ends after it starts. The process must exist, and the value, state, band, tag and note
+follow the rules of a value series point, checked by the same code. A category or regime process takes only
+`throughout`, one event holds at most one level for a process and holder, and the list is bounded like the event's
+process lists. Levels are
 model data: validated, not used by execution. A value series stays what it is, dated values.
 
 **Why on the event.**
@@ -480,9 +482,9 @@ series tools, the model questions and coverage, the storytelling trajectories, a
 interval readings. And the interval would have no identity of its own, so a level could not stand beside the Cut,
 the description or the passage that belong to the same period: one period, recorded twice.
 
-**What must change with it.** The engine's event validation, the six-form export (an Event's state), a way to write
-levels in the values or series tool, and the readers that should show them. Joining the two record types is not
-part of it and stays last in the decided order.
+**Not yet built.** A way to write levels in the values or series tool, the readers that should show them, and the
+recomposition check. The six-form export places an event's levels in that Event's state. Joining the two record types
+is not part of it and stays last in the decided order.
 
 ## Future executable-conformance threshold
 

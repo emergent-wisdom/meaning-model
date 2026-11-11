@@ -13,8 +13,9 @@ unpublished work stays under Unreleased. This is not a development transcript.
   concept with its process (and the divided process as `whole`), beside the provenance lines it already wrote.
   `life_values_record` completes that realization when it opens a part the carve names, and a carve that replaces
   another removes the replaced carve's pairing.
-- The engine's conformance note proposes, without implementing it, how an event could hold a level of a process over
-  its interval (`levels`), so that a mean or a total over a span is told apart from a value on one day.
+- A semantic event may hold `levels`: one holder's reading of a process over the event's interval, as a mean, a total
+  or a value or state that holds throughout, checked by the rules of a value series point. A mean or a total over a
+  span is now told apart from a value on one day. No tool writes levels yet, and an event without them keeps its hash.
 - A process may carry an optional `interval` of its own, the span it is followed over; it must end after it starts,
   and a model without one keeps its hash.
 
