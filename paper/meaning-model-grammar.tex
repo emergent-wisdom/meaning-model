@@ -108,7 +108,9 @@ in both presentations; this reference is not a separate source of theory.
   \item[Intervals.] A resolved interval is $I=[t_0,t_1)\subset T_s$.
     An ongoing end or unknown bound is explicitly tagged; duration
     $|I|=t_1-t_0$ is computed only for two finite resolved bounds.
-    A moment Event has a tagged instant $t$ with support $\{t\}$, not a positive duration.
+    Every Event has positive duration at the declared resolution. A moment is a
+    short interval. An instant is a time on a clock, at which a datum may be
+    dated; it is not itself an Event.
     Unresolved interval checks return \textsf{untestable}, not \textsf{pass}.
     Imagined and counterfactual timelines name their own temporal frame;
     comparisons and temporal containment require the same frame.
@@ -134,7 +136,12 @@ in both presentations; this reference is not a separate source of theory.
     selected as a reference for comparison, not a separate grounding kind.
     A \emph{concept model} structures proposed meaning through roles,
     relationships, and constraints in the grammar; the process-based form
-    adds event-processes and phases. Learned meanings may remain implicit;
+    adds event-processes and phases. An expressive decomposition of a
+    Concept into components, with the question it answers, its frame, and
+    the range of cases it must hold for, belongs to such a model. A
+    Realization whose alignment pairs each component with a component
+    process ties the decomposition to the Event-process it was applied to.
+    Learned meanings may remain implicit;
     an explicitly referenced Concept needs a stable identifier, not necessarily
     a detailed concept model. Explicit groundings support shared, stable,
     revisable comparisons and the development of new concepts.
@@ -148,8 +155,13 @@ in both presentations; this reference is not a separate source of theory.
     measurement, or a response on a specified instrument. A protocol result
     retains the instrument version, question, anchors, time, and provenance;
     comparisons and aggregation require justification under that scale.
-    Uncertainty may accompany it. Such values may be measured, inferred from
-    available information, estimated, or authored for a fictional world. A
+    Uncertainty may accompany it. A datum is either a level that holds over
+    the Event's interval (a mean, a total, or a state that holds throughout)
+    or a value dated at a time within it; the record says which. Such values
+    may be measured, inferred from
+    available information, estimated, or authored for a fictional world. An
+    Event followed for its state across its span is an Event-process, called
+    a process in the working method. A
     process's successive values or states may be serialized compactly as a
     value series, one per process and holder; each point stands for such a
     datum with an \texttt{updates} link to the process and keeps its band and
@@ -186,7 +198,9 @@ in both presentations; this reference is not a separate source of theory.
     Direction $D_e$ is a typed
     continuation specification (law, constraint set, predictor, or a reference
     to a direction Cut) or $\bot$; every numerical forecast allocation is a
-    direction Cut.
+    direction Cut. A law belongs to the Event whose state it sets: it gives
+    that state at each time from the states of other Events, or gives its
+    rate of change, and the Events it reads are those its expression names.
   \item[Binding] $b=(\mathrm{id},e,r,x,I_b,p)$ with $I_b\subseteq I_e$; $r$ a typed
     role.
   \item[Cut] $K=(\mathrm{id},P,q,\pi,u_K,
@@ -211,6 +225,7 @@ in both presentations; this reference is not a separate source of theory.
     on an assessment Event under A10.
 \end{description}
 
+\pagebreak
 \paragraph{Typed links.}
 \begin{center}
 \footnotesize
@@ -218,11 +233,12 @@ in both presentations; this reference is not a separate source of theory.
 \toprule
 Link & Domain $\times$ codomain & Meaning \\
 \midrule
-\texttt{contains} & Event $\times$ Event & temporal containment of occurrences in one frame \\
+\texttt{contains} & Event $\times$ Event & containment in one frame: of an occurrence in the longer Event it happens within, or of a component process in the Event-process it is a part or dimension of; the link may declare which \\
 \texttt{occurs-within} & Event $\times$ Event & episode located inside a lifecycle or period \\
 \texttt{context-parent} & record $\times$ context root or record & unweighted authority ancestry; not a claim of temporal inclusion \\
 \texttt{updates} & Event $\times$ Event field or condition & unweighted assertion that the first Event changes the named datum or condition of the second \\
 \texttt{about} & record $\times$ record & reference without participation or state change \\
+\begin{tabular}[t]{@{}l@{}}\texttt{causes}, \texttt{enables},\\ \texttt{prevents}, \texttt{constrains}\end{tabular} & Event $\times$ Event & unweighted, attributed claim about how the first bears on the second, held in the context of the record that asserts it; a judged difference is a cause assessment \\
 \texttt{supersedes} & record $\times$ record & predecessor preserved; lineage changes; carries scope and clock \\
 \texttt{realizes-forecast} & Event $\times$ Cut slot & identifies the selected direction answer, including the remainder \\
 \bottomrule
@@ -297,12 +313,15 @@ commit another construction to this lifecycle, time, or transaction policy.
     resolve double counting. Conditioning addresses must resolve, form no
     cycle, and identify the precise share whose conditional unit is divided.
   \item[A5 Core---Event processes and world data.] When a longer Event-process is
-    opened into shorter happenings without a divided unit, the shorter Events
+    opened without a divided unit, into shorter happenings or into component
+    processes that run alongside one another, the opened Events
     are connected by \texttt{contains}, \texttt{occurs-within}, or
     \texttt{updates}; \texttt{about} is a reference, not a part relation.
     These links carry no weights, need not
     be exclusive, and assert no numerical recomposition. A numerical allocation
     over the same Events requires a separate Cut naming its question and unit.
+    Component processes do not sum merely because they share a parent; where
+    the parts do divide one unit, that division is a Cut.
     Events may also carry categorical conditions and quantities with independently
     interpretable units or declared measurement protocols, including values
     inferred or authored during construction. Such data represent world
@@ -625,7 +644,10 @@ share at their conditioning address; their sibling sums remain local.
 For unweighted structure, Close preserves the named identities, roles, and
 coarse relations through a declared projection; it does not add happenings as
 though they were weights. For temporal opening it uses A9 and checks residual
-feasibility before all periods have been filled. No claim of conservative
+feasibility before all periods have been filled. A level of a quantity held
+over an interval is opened the same way under a declared operator: the levels
+over its sub-intervals recompose to it as a duration-weighted mean for a rate
+or a reading, and as a sum for a count or an amount. No claim of conservative
 refinement is made without such a witness. Passing protects the stated
 finite observations, not every possible future query; a failed opening may
 instead be proposed as an explicit revision under A11.
@@ -704,8 +726,8 @@ was exercised in those scene records.
     work, place, means, knowledge, standing, and meaning as concurrent
     Event-processes within a lifecycle. They may overlap and do not sum.
     Shorter Events may occur within, constitute, or update them through
-    unweighted links. A causal interpretation belongs in an Understanding Node
-    or a separately posed attribution Cut. Money, location, dates, counts, and
+    unweighted links. A causal interpretation belongs in an Understanding Node,
+    an attributed causal link, or a separately posed attribution Cut. Money, location, dates, counts, and
     physical measurements may be Event data; no life domain receives a free-
     standing psychological score. World Events and actor-believed Events use
     different ancestry paths.

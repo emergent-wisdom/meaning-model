@@ -7,6 +7,14 @@ unpublished work stays under Unreleased. This is not a development transcript.
 ## Unreleased
 
 **The paper and its data**
+- The grammar document says what it left unsaid. An Event always has a duration: a moment is a short
+  interval, and an instant is a time at which a value is dated. Opening an Event-process without a divided unit
+  covers component processes that run alongside one another as well as shorter happenings, and `contains` may say
+  which. A Concept's decomposition, with its question and frame, belongs to its concept model, and a Realization
+  pairs each component with its component process. A level of a quantity held over an interval is opened under a
+  declared operator, as shares are under the mixture law. A law belongs to the Event whose state it sets. The four
+  causal links enter the table of typed links. The engine's conformance note gains a table of how each host
+  record reads in the grammar.
 - The paper tells its World History section from the state of November 9, 2026 (model revision 746: 861 processes,
   2,102 Events, 21 laws), which six passes on the released 0.18.1 added to the October 28 state. The table of states
   has a column for it, the figure follows the current line, and the paper identifies the state by its commit in the

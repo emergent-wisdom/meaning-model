@@ -396,6 +396,42 @@ selects a path, fires a transition, or commits a world.
 | Learning or discovery of concepts, functions, cuts, or realizations | Not implemented |
 | Empirical calibration or truth validation of semantic records | Not implemented |
 
+## How the host's records read in the grammar
+
+The grammar is one language. The host writes it in two layers, the process graph and the optional `meaning_model`
+layer. The records the published constructions use read as follows.
+
+| Host record | In the grammar |
+|---|---|
+| process | an Event followed for its state across its span (an Event-process); its unit, axes, frame, scale and bounds are the type and protocol of that state |
+| value series | that Event's state over time as one holder has it: dated values, each with its band and tag |
+| law | the direction of the Event it targets |
+| dependency edge that names a law | derived: the Events the law's expression reads |
+| dependency edge that names no law | a causal link between two Event-processes |
+| decomposition edge | `contains`, from an Event-process to a component process; the edge's kind is the link's kind |
+| abstract cut | the expressive decomposition in a Concept's concept model: its question, frame and components |
+| encapsulation cut | part and membership Events with their Bindings (A7), gathered under one question |
+| semantic event | an Event |
+| event relation | a typed link between Events |
+| event-referent binding | a Binding |
+| an event's `participants`; a process's `subject_referent_id` in its scale | free-form annotations in the host, not a referential authority; where one names a referent in a role, the grammar's form for it is a Binding |
+| referent | a Thing |
+| realization | a Realization |
+| normalized cut | a Cut |
+| importance judgment; cause question with its assessments | assessment Events in their compact serializations |
+| importance scale | a declared scale: its audience, its ordered levels and their anchors |
+| context root | the label of the Event that is a context root |
+
+Where the host and the target contract differ:
+
+- A process record has no interval of its own.
+- A semantic event carries no state, so a level of a quantity held over an interval cannot yet be recorded. A
+  process's values are dated at times.
+- A realization's roles resolve to semantic events and referents, not to processes. The pairing of a
+  decomposition's components with its component processes is therefore kept in provenance.
+- `degree` on a realization is a host field, used for semantic coverage and by `define` records. The grammar has
+  no Realization degree and grades fit by a separate Cut.
+
 ## Future executable-conformance threshold
 
 Do not describe this layer as operationally conformant until tests demonstrate
