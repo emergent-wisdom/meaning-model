@@ -6,6 +6,10 @@ unpublished work stays under Unreleased. This is not a development transcript.
 
 ## Unreleased
 
+**The grammar's six forms in the tool**
+- `scripts/six-forms.mjs` writes a construction's head model as the grammar's six record forms, rebuilds the model
+  from them and reports whether the rebuild is identical; the Book and the November 9 World History both are.
+
 **The paper and its data**
 - The grammar document says what it left unsaid. An Event always has a duration: a moment is a short
   interval, and an instant is a time at which a value is dated. Opening an Event-process without a divided unit

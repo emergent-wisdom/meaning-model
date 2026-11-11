@@ -399,7 +399,8 @@ selects a path, fires a transition, or commits a world.
 ## How the host's records read in the grammar
 
 The grammar is one language. The host writes it in two layers, the process graph and the optional `meaning_model`
-layer. The records the published constructions use read as follows.
+layer. The records the published constructions use read as follows. `scripts/six-forms.mjs` writes a model in the
+six forms by this table, rebuilds the host model from them alone and reports whether the two are identical.
 
 | Host record | In the grammar |
 |---|---|

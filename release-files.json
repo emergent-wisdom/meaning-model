@@ -14,6 +14,8 @@
     "scripts/export-release.mjs",
     "scripts/export-release.test.mjs",
     "scripts/verify-resources.mjs",
+    "scripts/six-forms.mjs",
+    "scripts/six-forms.test.mjs",
     "docs/IMPLEMENTATION.md",
     "docs/RELEASE.md",
     "docs/START_HERE.md",
