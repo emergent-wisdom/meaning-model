@@ -2780,6 +2780,7 @@ impl OptionalModelProfile for PersonProfile {
                 physical_cut_id: None,
                 roles: BTreeMap::from([("model_event".to_owned(), view_event_id)]),
                 referent_roles: BTreeMap::from([("subject".to_owned(), referent_id.clone())]),
+                process_roles: BTreeMap::new(),
                 parameters: BTreeMap::from([
                     (
                         "view_id".to_owned(),

@@ -27,3 +27,15 @@ test('a field the mapping does not know is refused, not dropped', () => {
   model.meaning_model.events[0].unexpected = 1;
   assert.throws(() => toSixForms(model), /fields in events: unexpected/);
 });
+
+test('a realization that pairs a carve with processes goes there and back', () => {
+  const model = structuredClone(book);
+  const [cut] = model.meaning_model.abstract_cuts;
+  const [whole, part] = model.processes;
+  model.meaning_model.realizations = [{ id: `pairing.${cut.id}`, concept_id: cut.parent_concept_id, purpose: 'describe', abstract_cut_id: cut.id,
+    roles: {}, referent_roles: {}, process_roles: { whole: whole.id, [cut.child_concept_ids[0]]: part.id }, parameters: {}, degree: 1,
+    uncertainty: { kind: 'unknown' }, provenance: ['test'], viewpoint: 'modeler' }];
+  const result = roundTrip(model);
+  assert.equal(result.identical, true);
+  assert.deepEqual(result.store.realization[`pairing.${cut.id}`].tau, [whole.id, part.id].sort());
+});

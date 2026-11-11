@@ -360,6 +360,10 @@ pub struct RealizationRecord {
     pub roles: BTreeMap<String, String>,
     #[serde(default)]
     pub referent_roles: BTreeMap<String, String>,
+    /// Roles that name processes (Event-processes in the grammar), such as each component process of a decomposition
+    /// paired with its component Concept. Left out when empty, so a model without it keeps its hash.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub process_roles: BTreeMap<String, String>,
     #[serde(default)]
     pub parameters: BTreeMap<String, serde_json::Value>,
     pub degree: f64,
@@ -2847,9 +2851,12 @@ pub(super) fn validate_meaning_model(
                 realization.id, realization.concept_id
             )));
         }
-        if realization.roles.is_empty() && realization.referent_roles.is_empty() {
+        if realization.roles.is_empty()
+            && realization.referent_roles.is_empty()
+            && realization.process_roles.is_empty()
+        {
             return Err(error(format!(
-                "realization {} requires at least one event or referent role",
+                "realization {} requires at least one event, referent or process role",
                 realization.id
             )));
         }
@@ -2857,6 +2864,7 @@ pub(super) fn validate_meaning_model(
             .roles
             .len()
             .checked_add(realization.referent_roles.len())
+            .and_then(|count| count.checked_add(realization.process_roles.len()))
             .ok_or_else(|| error("realization physical role count overflow"))?;
         if physical_role_count > MAX_MEANING_REALIZATION_BINDINGS
             || realization.parameters.len() > MAX_MEANING_REALIZATION_BINDINGS
@@ -2883,6 +2891,18 @@ pub(super) fn validate_meaning_model(
             if !referent_ids.contains(referent_id.as_str()) {
                 return Err(error(format!(
                     "realization {} role {role} names unknown referent {referent_id}",
+                    realization.id
+                )));
+            }
+        }
+        for (role, process_id) in &realization.process_roles {
+            validate_identifier(
+                role,
+                &format!("realization {} process role", realization.id),
+            )?;
+            if !processes.contains_key(process_id) {
+                return Err(error(format!(
+                    "realization {} role {role} names unknown process {process_id}",
                     realization.id
                 )));
             }
@@ -3225,6 +3245,7 @@ pub(crate) fn test_meaning_model_fixture() -> MeaningModelDefinition {
                 physical_cut_id: None,
                 roles: BTreeMap::from([("observed".to_owned(), "trust-event".to_owned())]),
                 referent_roles: BTreeMap::from([("subject".to_owned(), "alice".to_owned())]),
+                process_roles: BTreeMap::new(),
                 parameters: BTreeMap::new(),
                 degree: 0.7,
                 uncertainty: ClaimUncertainty::Interval {
@@ -3249,6 +3270,7 @@ pub(crate) fn test_meaning_model_fixture() -> MeaningModelDefinition {
                     ("person_a".to_owned(), "alice".to_owned()),
                     ("person_b".to_owned(), "bob".to_owned()),
                 ]),
+                process_roles: BTreeMap::new(),
                 parameters: BTreeMap::from([
                     ("culture".to_owned(), serde_json::json!("fixture")),
                     ("minimum_fit".to_owned(), serde_json::json!(0.5)),
@@ -4271,6 +4293,28 @@ mod tests {
             .referent_roles
             .insert("observed".to_owned(), "alice".to_owned());
         validate_meaning_model(&meaning_model, &test_processes()).unwrap();
+    }
+
+    #[test]
+    fn realization_role_can_name_a_process() {
+        let mut meaning_model = test_meaning_model_fixture();
+        let realization = &mut meaning_model.realizations[0];
+        realization.roles.clear();
+        realization.referent_roles.clear();
+        realization
+            .process_roles
+            .insert("whole".to_owned(), "person.stress".to_owned());
+        validate_meaning_model(&meaning_model, &test_processes()).unwrap();
+        let encoded = serde_json::to_value(&meaning_model.realizations[0]).unwrap();
+        assert_eq!(encoded["process_roles"]["whole"], "person.stress");
+        // Without process roles the field is not written, so the hash of an existing model does not change.
+        let plain = serde_json::to_value(&test_meaning_model_fixture().realizations[0]).unwrap();
+        assert!(plain.get("process_roles").is_none());
+
+        meaning_model.realizations[0]
+            .process_roles
+            .insert("part".to_owned(), "person.unknown".to_owned());
+        assert!(failure(meaning_model).contains("names unknown process person.unknown"));
     }
 
     #[test]

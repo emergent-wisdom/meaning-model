@@ -9,6 +9,8 @@ unpublished work stays under Unreleased. This is not a development transcript.
 **The grammar's six forms in the tool**
 - `scripts/six-forms.mjs` writes a construction's head model as the grammar's six record forms, rebuilds the model
   from them and reports whether the rebuild is identical; the Book and the November 9 World History both are.
+- A realization may name processes in `process_roles`, and `life_carve_record` writes one that pairs each part's
+  concept with its process (and the divided process as `whole`), beside the provenance lines it already wrote.
 
 **The paper and its data**
 - The grammar document says what it left unsaid. An Event always has a duration: a moment is a short

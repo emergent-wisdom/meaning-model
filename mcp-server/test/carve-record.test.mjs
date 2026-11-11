@@ -86,6 +86,11 @@ test('the change adds the concepts it lacks, the climb as kind-of relations, and
   assert.ok(cut.provenance.includes('part:concept.bakery-survival.debt=bakery.debt_nok'));
   assert.ok(cut.provenance.includes('tested reputation: necessity pass, independence uncertain, universality pass; frontier'));
   assert.ok(cut.provenance.includes('sema:ConceptualDecomposition#f1f4'));
+  // The pairing of parts with processes is also a record, for the processes the model has.
+  assert.deepEqual(change.upsert.realizations, [{ id: 'pairing.carve.concept.bakery-survival', concept_id: 'concept.bakery-survival',
+    purpose: 'describe', abstract_cut_id: 'carve.concept.bakery-survival', process_roles: { 'concept.bakery-survival.debt': 'bakery.debt_nok' },
+    degree: 1, provenance: [cut.provenance[0], 'divides-process:bakery.standing', 'part:concept.bakery-survival.cash=bakery.standing.cash',
+      'part:concept.bakery-survival.debt=bakery.debt_nok', 'part:concept.bakery-survival.customers=bakery.standing.customers'], viewpoint: 'modeler' }]);
   assert.deepEqual(plan.frontier.map((item) => [item.key, item.open]), [['reputation', ['independence']]]);
   // The change applies, and the index reads the carve back from the cut alone.
   const successor = applyModelChange(baseModel(), HASH, change).successor;
@@ -207,6 +212,8 @@ test('on the engine: one call revises the model, rebinds the graph and records t
   const { model } = await service.inspectModel({ modelHash: result.modelHash, includeDefinition: true });
   const cut = model.meaning_model.abstract_cuts.find((item) => item.id === 'carve.concept.bakery-survival');
   assert.equal(cut.child_concept_ids.length, 3);
+  assert.deepEqual(model.meaning_model.realizations.map((item) => [item.id, item.process_roles]),
+    [['pairing.carve.concept.bakery-survival', { 'concept.bakery-survival.debt': 'bakery.debt_nok' }]], 'the engine accepts a process role');
   assert.deepEqual(model.processes.map((process) => process.id), ['bakery.debt_nok'], 'no process is opened or edited');
   // The notes: held by the modeler, about the concept, the cut and the climb, with every reason whole.
   const attempt = (requestId) => createHash('sha256').update(requestId).digest('hex').slice(0, 10);

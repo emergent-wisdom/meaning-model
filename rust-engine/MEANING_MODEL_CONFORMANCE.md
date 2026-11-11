@@ -372,6 +372,7 @@ selects a path, fires a transition, or commits a world.
 | `define` versus `describe` realization purpose | Implemented as model data |
 | Many-to-many event tuples represented by role-to-event bindings | Implemented as model data |
 | Referent tuples represented by separate role-to-referent bindings | Implemented as model data |
+| Process tuples represented by separate role-to-process bindings (`process_roles`) | Implemented as model data |
 | Static cut-indexed canonical physical models | Implemented through `define` realizations |
 | Degree, uncertainty, provenance, authority, and viewpoint | Implemented as model data |
 | Reference, uniqueness, cut-graph acyclicity, and structural-invariant validation | Implemented |
@@ -417,7 +418,7 @@ six forms by this table, rebuilds the host model from them alone and reports whe
 | event-referent binding | a Binding |
 | an event's `participants`; a process's `subject_referent_id` in its scale | free-form annotations in the host, not a referential authority; where one names a referent in a role, the grammar's form for it is a Binding |
 | referent | a Thing |
-| realization | a Realization |
+| realization | a Realization; its `process_roles` name Event-processes, such as the component process of each component Concept of a carve |
 | normalized cut | a Cut |
 | importance judgment; cause question with its assessments | assessment Events in their compact serializations |
 | importance scale | a declared scale: its audience, its ordered levels and their anchors |
@@ -428,8 +429,6 @@ Where the host and the target contract differ:
 - A process record has no interval of its own.
 - A semantic event carries no state, so a level of a quantity held over an interval cannot yet be recorded. A
   process's values are dated at times.
-- A realization's roles resolve to semantic events and referents, not to processes. The pairing of a
-  decomposition's components with its component processes is therefore kept in provenance.
 - `degree` on a realization is a host field, used for semantic coverage and by `define` records. The grammar has
   no Realization degree and grades fit by a separate Cut.
 

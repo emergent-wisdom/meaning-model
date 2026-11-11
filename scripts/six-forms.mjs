@@ -279,15 +279,17 @@ export function toSixForms(m) {
 
   for (const z of list(mm, 'realizations')) {
     const r = new Rec('realizations', z);
-    const roles = r.take('roles') ?? {}, rroles = r.take('referent_roles') ?? {};
+    const roles = r.take('roles') ?? {}, rroles = r.take('referent_roles') ?? {}, proles = r.take('process_roles') ?? {};
     const { principal = null, ...params } = r.take('parameters') ?? {};
     if (Object.keys(params).length) fail(`realization parameters on ${z.id}`);
     r.constant('degree', [1]);
     const rz = { id: r.take('id'), purpose: r.take('purpose'), P: r.take('viewpoint'),
-      tau: [...new Set([...Object.values(roles), ...Object.values(rroles)])].sort(),
-      c: r.take('concept_id'), g: null, sigma: { events: roles, things: rroles }, ev: null, p: { notes: r.take('provenance') } };
+      tau: [...new Set([...Object.values(roles), ...Object.values(rroles), ...Object.values(proles)])].sort(),
+      c: r.take('concept_id'), g: r.take('abstract_cut_id'), sigma: { events: roles, things: rroles }, ev: null, p: { notes: r.take('provenance') } };
+    // A process is an Event-process in the grammar; its roles stay apart only so the host's two namespaces rebuild.
+    if (Object.keys(proles).length) rz.sigma.processes = proles;
     if (principal !== null) rz.ext = { principal };
-    for (const f of ['abstract_cut_id', 'physical_cut_id', 'authority']) r.constant(f, [null]);
+    for (const f of ['physical_cut_id', 'authority']) r.constant(f, [null]);
     r.constant('uncertainty', [UNKNOWN]);
     r.done();
     add('realization', rz);
@@ -503,7 +505,7 @@ export function fromSixForms(st, ser) {
 
   for (const z of Object.values(st.realization)) {
     if (z.p === null) continue;
-    push(mm, 'realizations', { abstract_cut_id: null, authority: null, concept_id: z.c, degree: 1, id: z.id,
+    push(mm, 'realizations', { abstract_cut_id: z.g, authority: null, concept_id: z.c, degree: 1, id: z.id, process_roles: z.sigma.processes,
       parameters: z.ext ? { principal: z.ext.principal } : {}, physical_cut_id: null, provenance: z.p.notes, purpose: z.purpose,
       referent_roles: z.sigma.things, roles: z.sigma.events, uncertainty: UNKNOWN, viewpoint: z.P });
   }
