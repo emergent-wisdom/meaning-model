@@ -4,7 +4,7 @@ User-facing changes to the Meaning Model engine, MCP package, and bundled
 artifacts. Released entries use package versions and UTC publication dates;
 unpublished work stays under Unreleased. This is not a development transcript.
 
-## Unreleased
+## Unreleased (0.19.0)
 
 **The grammar's six forms in the tool**
 - `scripts/six-forms.mjs` writes a construction's head model as the grammar's six record forms, rebuilds the model
