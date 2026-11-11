@@ -31,6 +31,34 @@ fn decomposition_kinds() -> [(&'static str, DecompositionKind); 7] {
 }
 
 #[test]
+fn a_process_may_carry_an_interval_of_its_own() {
+    let plain = test_model();
+    let plain_hash = compile_model(plain.clone()).expect("plain").model_hash;
+    // Without an interval nothing is written, so the hash is the one the model had before the field existed.
+    let encoded = serde_json::to_value(&plain.processes[0]).unwrap();
+    assert!(encoded.get("interval").is_none());
+
+    let mut model = plain.clone();
+    model.processes[0].interval = Some(EventInterval {
+        start: 1.0,
+        end: 5.0,
+    });
+    let compiled = compile_model(model.clone()).expect("a process with its span");
+    assert_ne!(compiled.model_hash, plain_hash);
+    let encoded = serde_json::to_value(&model.processes[0]).unwrap();
+    assert_eq!(
+        encoded["interval"],
+        serde_json::json!({ "start": 1.0, "end": 5.0 })
+    );
+
+    for (start, end) in [(5.0, 5.0), (5.0, 1.0), (f64::NAN, 1.0)] {
+        let mut bad = plain.clone();
+        bad.processes[0].interval = Some(EventInterval { start, end });
+        assert!(compile_model(bad).is_err(), "{start}..{end} is refused");
+    }
+}
+
+#[test]
 fn value_series_hold_numbers_and_states_at_any_time() {
     let mut model = test_model();
     model.value_series = vec![
@@ -3361,6 +3389,7 @@ fn every_declared_process_type_is_validated_and_retained() {
     let mut model = test_model();
     model.processes.extend([
         ProcessDefinition {
+            interval: None,
             id: "typed.vector".to_owned(),
             value_type: ProcessType::Vector {
                 dimensions: 2,
@@ -3381,6 +3410,7 @@ fn every_declared_process_type_is_validated_and_retained() {
             update_mode: ProcessUpdateMode::Static,
         },
         ProcessDefinition {
+            interval: None,
             id: "typed.category".to_owned(),
             value_type: ProcessType::Category {
                 variants: vec!["a".to_owned(), "b".to_owned()],
@@ -3397,6 +3427,7 @@ fn every_declared_process_type_is_validated_and_retained() {
             update_mode: ProcessUpdateMode::Static,
         },
         ProcessDefinition {
+            interval: None,
             id: "typed.distribution".to_owned(),
             value_type: ProcessType::Distribution {
                 outcomes: vec!["a".to_owned(), "b".to_owned()],
@@ -3413,6 +3444,7 @@ fn every_declared_process_type_is_validated_and_retained() {
             update_mode: ProcessUpdateMode::Static,
         },
         ProcessDefinition {
+            interval: None,
             id: "typed.graph".to_owned(),
             value_type: ProcessType::Graph,
             initial_value: ProcessValue::Graph(GraphValue {
@@ -3434,6 +3466,7 @@ fn every_declared_process_type_is_validated_and_retained() {
             update_mode: ProcessUpdateMode::Static,
         },
         ProcessDefinition {
+            interval: None,
             id: "typed.pose".to_owned(),
             value_type: ProcessType::ObjectPose {
                 position_dimensions: 3,

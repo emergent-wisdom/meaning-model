@@ -100,6 +100,7 @@ impl OptionalModelProfile for ThingScaffoldProfile {
         let lifecycle_index_id = format!("{base}.life.index");
 
         let process = ProcessDefinition {
+            interval: None,
             id: lifecycle_index_id.clone(),
             value_type: ProcessType::Graph,
             initial_value: ProcessValue::Graph(GraphValue {

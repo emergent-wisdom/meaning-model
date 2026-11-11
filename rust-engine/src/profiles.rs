@@ -470,6 +470,7 @@ fn scalar_process(
     scale: BTreeMap<String, String>,
 ) -> ProcessDefinition {
     ProcessDefinition {
+        interval: None,
         id,
         value_type: ProcessType::Scalar { bounds },
         initial_value: ProcessValue::Scalar(initial),
@@ -2093,6 +2094,7 @@ impl OptionalModelProfile for PersonScaffoldProfile {
         let mut fragment = ProfileFragment::default();
 
         fragment.processes.push(ProcessDefinition {
+            interval: None,
             id: life_index_id.clone(),
             value_type: ProcessType::Graph,
             initial_value: ProcessValue::Graph(GraphValue {
@@ -2166,6 +2168,7 @@ impl OptionalModelProfile for PersonScaffoldProfile {
                     body_event_id = Some(event_id.clone());
                 }
                 fragment.processes.push(ProcessDefinition {
+                    interval: None,
                     id: process_id.clone(),
                     value_type: ProcessType::Graph,
                     initial_value: ProcessValue::Graph(GraphValue {
@@ -2238,6 +2241,7 @@ impl OptionalModelProfile for PersonScaffoldProfile {
             let process_id = format!("{base}.is.body.health.condition");
             let event_id = format!("event.{base}.is.body.health");
             fragment.processes.push(ProcessDefinition {
+                interval: None,
                 id: process_id.clone(),
                 value_type: ProcessType::Distribution {
                     outcomes: vec![
@@ -2509,6 +2513,7 @@ impl OptionalModelProfile for PersonProfile {
             let process_id = format!("{base}.evidence.{}", coordinate.id);
             let scopes = normalized_scopes(coordinate.access_scopes.clone(), None)?;
             fragment.processes.push(ProcessDefinition {
+                interval: None,
                 id: process_id.clone(),
                 value_type: ProcessType::Scalar {
                     bounds: coordinate.bounds.clone(),
@@ -2660,6 +2665,7 @@ impl OptionalModelProfile for PersonProfile {
                 ),
             ]);
             fragment.processes.push(ProcessDefinition {
+                interval: None,
                 id: topology_id.clone(),
                 value_type: ProcessType::Graph,
                 initial_value: ProcessValue::Graph(graph.clone()),
@@ -2696,6 +2702,7 @@ impl OptionalModelProfile for PersonProfile {
                 let mut node_scale = view_scale.clone();
                 node_scale.insert("node".to_owned(), node.id.clone());
                 fragment.processes.push(ProcessDefinition {
+                    interval: None,
                     id: position_id.clone(),
                     value_type: ProcessType::Scalar {
                         bounds: self.position_bounds.clone(),
@@ -2955,6 +2962,7 @@ impl OptionalModelProfile for SubjectiveHolderGraphProfile {
             let holder_base = format!("{base}.holder.{}", holder.holder);
             let topology_id = format!("{holder_base}.topology");
             fragment.processes.push(ProcessDefinition {
+                interval: None,
                 id: topology_id.clone(),
                 value_type: ProcessType::Graph,
                 initial_value: ProcessValue::Graph(graph.clone()),

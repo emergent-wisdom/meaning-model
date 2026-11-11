@@ -235,6 +235,23 @@ fn validate_process(process: &ProcessDefinition) -> EngineResult<()> {
             process.id
         )));
     }
+    // An Event has positive duration, so a process's own interval must too.
+    if let Some(interval) = &process.interval {
+        finite(
+            interval.start,
+            &format!("process {} interval start", process.id),
+        )?;
+        finite(
+            interval.end,
+            &format!("process {} interval end", process.id),
+        )?;
+        if interval.end <= interval.start {
+            return Err(error(format!(
+                "process {} interval must end after it starts",
+                process.id
+            )));
+        }
+    }
     validate_uncertainty(
         &process.uncertainty,
         &format!("process {} uncertainty", process.id),

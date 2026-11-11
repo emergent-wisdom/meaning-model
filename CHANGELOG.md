@@ -13,6 +13,8 @@ unpublished work stays under Unreleased. This is not a development transcript.
   concept with its process (and the divided process as `whole`), beside the provenance lines it already wrote.
 - The engine's conformance note proposes, without implementing it, how a value series point could hold a level over
   an interval (`until` and `level`), so that a mean or a total over a span is told apart from a value on one day.
+- A process may carry an optional `interval` of its own, the span it is followed over; it must end after it starts,
+  and a model without one keeps its hash.
 
 **The paper and its data**
 - The grammar document says what it left unsaid. An Event always has a duration: a moment is a short

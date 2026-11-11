@@ -39,3 +39,11 @@ test('a realization that pairs a carve with processes goes there and back', () =
   assert.equal(result.identical, true);
   assert.deepEqual(result.store.realization[`pairing.${cut.id}`].tau, [whole.id, part.id].sort());
 });
+
+test('a process with an interval of its own carries it as its Event interval', () => {
+  const model = structuredClone(book);
+  model.processes[0].interval = { start: 1815.9, end: 1852.9 };
+  const result = roundTrip(model);
+  assert.equal(result.identical, true);
+  assert.deepEqual(result.store.event[model.processes[0].id].I, { start: 1815.9, end: 1852.9 });
+});

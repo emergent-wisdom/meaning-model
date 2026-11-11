@@ -45,6 +45,7 @@ pub fn encode_legacy_registry_as_model(
         .fields
         .iter()
         .map(|field| ProcessDefinition {
+            interval: None,
             id: field.id.clone(),
             value_type: ProcessType::Scalar {
                 bounds: NumericBounds {

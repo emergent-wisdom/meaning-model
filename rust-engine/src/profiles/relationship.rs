@@ -121,6 +121,7 @@ impl OptionalModelProfile for RelationshipScaffoldProfile {
         let event_id = format!("event.{base}");
 
         let process = ProcessDefinition {
+            interval: None,
             id: process_id.clone(),
             value_type: ProcessType::Graph,
             initial_value: ProcessValue::Graph(GraphValue {

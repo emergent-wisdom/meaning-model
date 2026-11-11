@@ -366,6 +366,7 @@ selects a path, fires a transition, or commits a world.
 | Distinct binding role and binding type | Implemented as model data |
 | Typed abstract relations | Implemented as model data |
 | Event boundaries, optional intervals, participants, and physical-process references | Implemented as model data |
+| Optional interval of a process (the span an Event-process is followed over) | Implemented as model data; validated, not used by execution |
 | Typed uncertainty-, provenance-, and authority-bearing event-to-event causal relations | Implemented as static model data |
 | Abstract and physical cut records | Implemented as model data |
 | Explicit parallel versus sequential physical cuts | Implemented as model data |
@@ -405,7 +406,7 @@ six forms by this table, rebuilds the host model from them alone and reports whe
 
 | Host record | In the grammar |
 |---|---|
-| process | an Event followed for its state across its span (an Event-process); its unit, axes, frame, scale and bounds are the type and protocol of that state |
+| process | an Event followed for its state across its span (an Event-process); its unit, axes, frame, scale and bounds are the type and protocol of that state, and its optional `interval` is that Event's interval |
 | value series | that Event's state over time as one holder has it: dated values, each with its band and tag |
 | law | the direction of the Event it targets |
 | dependency edge that names a law | derived: the Events the law's expression reads |
@@ -426,7 +427,7 @@ six forms by this table, rebuilds the host model from them alone and reports whe
 
 Where the host and the target contract differ:
 
-- A process record has no interval of its own.
+- A process's `interval` is optional, and no published construction sets one.
 - A semantic event carries no state, so a level of a quantity held over an interval cannot yet be recorded. A
   process's values are dated at times.
 - `degree` on a realization is a host field, used for semantic coverage and by `define` records. The grammar has

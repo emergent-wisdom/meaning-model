@@ -7,6 +7,7 @@ use crate::*;
 
 pub(crate) fn scalar_process(id: &str, initial: f64) -> ProcessDefinition {
     ProcessDefinition {
+        interval: None,
         id: id.to_owned(),
         value_type: ProcessType::Scalar {
             bounds: NumericBounds {
@@ -56,6 +57,7 @@ pub(crate) fn test_model() -> ModelDefinition {
             scalar_process("person.error_propensity", 0.0),
             scalar_process("person.stress", 0.2),
             ProcessDefinition {
+                interval: None,
                 id: "person.regime".to_owned(),
                 value_type: ProcessType::Regime {
                     variants: vec!["calm".to_owned(), "alert".to_owned()],
@@ -328,6 +330,7 @@ pub(crate) fn trajectory_process(
     uncertainty: ClaimUncertainty,
 ) -> ProcessDefinition {
     ProcessDefinition {
+        interval: None,
         id: id.to_owned(),
         value_type: ProcessType::Scalar {
             bounds: NumericBounds {

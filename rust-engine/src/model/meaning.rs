@@ -3305,6 +3305,7 @@ mod tests {
 
     fn test_process(id: &str) -> ProcessDefinition {
         ProcessDefinition {
+            interval: None,
             id: id.to_owned(),
             value_type: ProcessType::Scalar {
                 bounds: NumericBounds {

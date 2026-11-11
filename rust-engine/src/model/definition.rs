@@ -135,6 +135,10 @@ pub struct ProcessDefinition {
     pub access_scopes: Vec<String>,
     #[serde(default)]
     pub update_mode: ProcessUpdateMode,
+    /// The span this process is followed over, when it has one of its own (an Event-process's interval in the
+    /// grammar). Left out of the encoding when absent, so a model without it keeps its hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interval: Option<super::meaning::EventInterval>,
 }
 
 /// Declares why a process may intentionally have no executable law or

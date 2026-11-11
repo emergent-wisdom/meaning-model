@@ -110,7 +110,7 @@ export function toSixForms(m) {
     sc.done();
     const datum = { type: r.take('value_type'), unit: r.take('unit'), axes: r.take('axes'), frame: r.take('reference_frame'),
       uncertainty: r.take('uncertainty'), initial: r.take('initial_value'), protocol, bound, series: null };
-    const ev = { id: pid, kind: 'process', I: null, S: { value: datum }, d: label, D: { mode: r.take('update_mode') }, L: [],
+    const ev = { id: pid, kind: 'process', I: r.take('interval'), S: { value: datum }, d: label, D: { mode: r.take('update_mode') }, L: [],
       p: { evidence: r.take('support'), notes: r.take('provenance') } };
     const ext = Object.fromEntries([['aggregate', agg], ['relationship', relsh]].filter(([, v]) => v));
     if (Object.keys(ext).length) ev.ext = ext;
@@ -408,7 +408,7 @@ export function fromSixForms(st, ser) {
     const profile = st.realization[`r.profile.${pid}`];
     if (profile) scale.process_key = profile.c;
     if (dt.bound !== null) scale.bound = dt.bound;
-    push(out, 'processes', { access_scopes: [], axes: dt.axes, id: pid, initial_value: dt.initial, provenance: e.p.notes,
+    push(out, 'processes', { access_scopes: [], axes: dt.axes, id: pid, initial_value: dt.initial, interval: e.I, provenance: e.p.notes,
       reference_frame: dt.frame, scale, support: e.p.evidence, uncertainty: dt.uncertainty, unit: dt.unit,
       update_mode: e.D.mode, value_type: dt.type });
     const s = dt.series;

@@ -274,6 +274,7 @@ fn graph_process(
     provenance: &[String],
 ) -> ProcessDefinition {
     ProcessDefinition {
+        interval: None,
         id,
         value_type: ProcessType::Graph,
         initial_value: ProcessValue::Graph(GraphValue {

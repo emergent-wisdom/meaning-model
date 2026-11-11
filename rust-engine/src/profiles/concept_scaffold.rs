@@ -115,6 +115,7 @@ impl OptionalModelProfile for ConceptScaffoldProfile {
 
         Ok(ProfileFragment {
             processes: vec![ProcessDefinition {
+                interval: None,
                 id: process_id,
                 value_type: ProcessType::Graph,
                 initial_value: ProcessValue::Graph(GraphValue {
