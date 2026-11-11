@@ -23,6 +23,10 @@ import { treeReview, treeReviewLine } from './process-tree.mjs';
 export const VALUE_TAGS = Object.freeze(['source', 'inferred', 'invented', 'exploring', 'sketch']);
 export const PROCESS_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u;
 const AGGREGATES = Object.freeze(['sum', 'mean']);
+// How a level reads the interval of the Event that holds it: averaged over it, accrued over it, or holding throughout.
+export const LEVEL_KINDS = Object.freeze(['mean', 'total', 'throughout']);
+// Where a point is: a value at a time, or a level on an Event.
+const where = (p) => (p.time !== undefined ? `at ${p.time}` : `on ${p.eventId}`);
 
 // A series is found by its process and holder, never by its id. A new id keeps the process readable and replaces the
 // holder with a digest of the pair, so it is unambiguous (process ids cannot contain "~") and bounded however long or
@@ -72,7 +76,8 @@ function newProcess(entry, holder) {
   }
   if (!spec.unit) throw new Error(`${processId}: give a unit for an empirical value, a scale with anchors, or states or a preset for a set of states.`);
   if (points.some((p) => p.value === undefined)) throw new Error(`${processId} is a number; every point needs a value.`);
-  const values = points.flatMap((p) => [p.value, p.lower ?? p.value, p.upper ?? p.value]);
+  // A level that is not a total is a reading the process can be at, so the bounds hold it too.
+  const values = [...points, ...(entry.levels ?? []).filter((p) => p.level !== 'total')].flatMap((p) => [p.value, p.lower ?? p.value, p.upper ?? p.value]);
   const lo = minOf(values), hi = maxOf(values);
   const span = Math.max(hi - lo, Math.abs(hi), Math.abs(lo), 1);
   const bounds = spec.bounds ?? { minimum: lo >= 0 ? 0 : lo - 10 * span, maximum: hi + 10 * span };
@@ -100,6 +105,7 @@ export function valuesChange(previous, input) {
   const holder = input.holder;
   const upsert = { value_series: [] };
   const added = [];
+  const levelWrites = [];
   // The tree so far, with the edges this call adds, so a process can be filed under a parent opened earlier in the call.
   const edges = [...(previous.decomposition ?? [])];
   const parentOf = (id) => edges.find((edge) => edge.child === id)?.parent ?? null;
@@ -138,18 +144,29 @@ export function valuesChange(previous, input) {
   for (const entry of byProcess.values()) {
     if (!PROCESS_ID.test(entry.processId)) throw new Error(`${entry.processId} is not a usable process id.`);
     if (entry.reason && Buffer.byteLength(entry.reason, 'utf8') > 4_000) throw new Error(`${entry.processId}: the reason is ${Buffer.byteLength(entry.reason, 'utf8')} bytes; keep it under 4,000 bytes.`);
-    const points = entry.points ?? [];
+    // A point is a value at a time, or a level over the interval of an Event (eventId): a mean, a total, or a value or
+    // state that holds throughout. Levels are written to the Event; the series keeps the dated values.
+    const all = entry.points ?? [];
+    for (const p of all) {
+      if ((p.time === undefined) === (p.eventId === undefined)) throw new Error(`${entry.processId}: each point has a time (a value on that date) or an eventId (a level over that Event's interval), not both and not neither.`);
+      if (p.eventId !== undefined && !LEVEL_KINDS.includes(p.level)) throw new Error(`${entry.processId} on ${p.eventId}: a level says how it reads the Event's interval: give level mean, total or throughout.`);
+      if (p.time !== undefined && p.level !== undefined) throw new Error(`${entry.processId} at ${p.time}: level belongs to a point on an Event (eventId); a point at a time is a value on that date.`);
+    }
+    const points = all.filter((p) => p.time !== undefined);
+    const levels = all.filter((p) => p.eventId !== undefined);
     const times = points.map((p) => p.time);
     if (new Set(times).size !== times.length) throw new Error(`${entry.processId}: two values at the same time in one call.`);
-    for (const p of points) {
-      if ((p.lower === undefined) !== (p.upper === undefined)) throw new Error(`${entry.processId} at ${p.time}: give a band as both lower and upper, or leave both out.`);
-      if ((p.lower !== undefined && p.lower > p.value) || (p.upper !== undefined && p.upper < p.value)) throw new Error(`${entry.processId} at ${p.time}: lower and upper must surround the value.`);
+    const onEvents = levels.map((p) => p.eventId);
+    if (new Set(onEvents).size !== onEvents.length) throw new Error(`${entry.processId}: two levels on the same Event in one call.`);
+    for (const p of all) {
+      if ((p.lower === undefined) !== (p.upper === undefined)) throw new Error(`${entry.processId} ${where(p)}: give a band as both lower and upper, or leave both out.`);
+      if ((p.lower !== undefined && p.lower > p.value) || (p.upper !== undefined && p.upper < p.value)) throw new Error(`${entry.processId} ${where(p)}: lower and upper must surround the value.`);
     }
     if (!processes.has(entry.processId)) {
       if (!entry.process?.label) throw new Error(`${entry.processId} is not a process of the model; give process {label, unit, parent?} to open it.`);
-      if (!points.length) throw new Error(`${entry.processId}: a new process needs at least one value; guess one with an honest band.`);
+      if (!points.length) throw new Error(`${entry.processId}: a new process needs at least one value at a time${levels.length ? ' besides its levels' : ''}; guess one with an honest band.`);
       checkSubject(entry.processId, entry.process.subject);
-      const process = newProcess({ ...entry, points }, holder);
+      const process = newProcess({ ...entry, points, levels }, holder);
       (upsert.processes ??= []).push(process);
       added.push(process);
       processes.set(process.id, process);
@@ -180,7 +197,7 @@ export function valuesChange(previous, input) {
         }
       }
     }
-    if (!points.length) {
+    if (!all.length) {
       if (!entry.process?.parent && !entry.process?.subject && !entry.process?.meaning) throw new Error(`${entry.processId}: give points to record, process {parent} or {subject} to file it, or process {meaning} to say what its numbers mean.`);
       continue;
     }
@@ -188,14 +205,17 @@ export function valuesChange(previous, input) {
     const kind = target.value_type?.kind;
     if (kind === 'scalar') {
       if (!String(target.unit ?? '').trim()) throw new Error(`${entry.processId} has no unit: a number needs a unit or a declared scale before it can be recorded.`);
-      if (points.some((p) => p.value === undefined || p.state !== undefined)) throw new Error(`${entry.processId} is a number: give each point a value, not a state.`);
+      if (all.some((p) => p.value === undefined || p.state !== undefined)) throw new Error(`${entry.processId} is a number: give each point a value, not a state.`);
     } else if (kind === 'category' || kind === 'regime') {
       const allowed = target.value_type.variants;
-      for (const p of points) {
+      for (const p of all) {
         if (p.state === undefined || p.value !== undefined || p.lower !== undefined || p.upper !== undefined) throw new Error(`${entry.processId} has defined states: give each point a state, not a number.`);
-        if (!allowed.includes(p.state)) throw new Error(`${entry.processId} at ${p.time}: ${p.state} is not one of its states (${allowed.join(', ')}).`);
+        if (!allowed.includes(p.state)) throw new Error(`${entry.processId} ${where(p)}: ${p.state} is not one of its states (${allowed.join(', ')}).`);
+        if (p.eventId !== undefined && p.level !== 'throughout') throw new Error(`${entry.processId} on ${p.eventId}: a process with defined states holds a state throughout an Event; mean and total need a number.`);
       }
     } else throw new Error(`${entry.processId} is a ${kind} process; record numbers or defined states, a Cut with life_series_record, or a law with life_model_revise.`);
+    for (const p of levels) levelWrites.push({ processId: entry.processId, p });
+    if (!points.length) continue;
     const existing = [...series.values()].find((s) => s.process_id === entry.processId && s.holder === holder);
     const id = existing?.id ?? seriesIdOf(entry.processId, holder);
     const clash = series.get(id);
@@ -207,6 +227,22 @@ export function valuesChange(previous, input) {
     upsert.value_series.push(record);
     series.set(id, record);
   }
+  // Each level replaces the level its process and holder have on that Event; the Event is otherwise unchanged.
+  const events = new Map((previous.meaning_model?.events ?? []).map((event) => [event.id, event]));
+  const changedEvents = new Map();
+  for (const { processId, p } of levelWrites) {
+    const event = events.get(p.eventId);
+    if (!event) throw new Error(`${processId}: ${p.eventId} is not an Event of the model; a level is held over the interval of an Event the model has.`);
+    const { start, end } = event.interval ?? {};
+    if (!Number.isFinite(start) || !Number.isFinite(end)) throw new Error(`${processId}: ${p.eventId} has no interval, so it cannot hold a level; give the Event its interval first, or record a value at a time.`);
+    if (!(end > start)) throw new Error(`${processId}: ${p.eventId} starts and ends at ${start}; a level needs an Event whose interval ends after it starts.`);
+    const record = changedEvents.get(p.eventId) ?? structuredClone(event);
+    const level = Object.fromEntries(Object.entries({ process_id: processId, holder, level: p.level, value: p.value, state: p.state,
+      lower: p.lower, upper: p.upper, tag: p.tag, note: p.note }).filter(([, v]) => v !== undefined));
+    record.levels = [...(record.levels ?? []).filter((item) => !(item.process_id === processId && item.holder === holder)), level];
+    changedEvents.set(p.eventId, record);
+  }
+  if (changedEvents.size) upsert.events = [...changedEvents.values()];
   // A carve pairs its parts with their processes as a record too. A process opened here that a carve names completes
   // that record, so it does not stay at what existed when the carve was made.
   const opened = new Set(added.map((process) => process.id));

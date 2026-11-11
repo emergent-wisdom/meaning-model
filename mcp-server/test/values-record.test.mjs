@@ -522,3 +522,80 @@ test('the deepen line is shown when what it names changes, and every third revis
   assert.ok(coverageSummary(at(4)).next.some((item) => /^Deepen check/u.test(item)), 'the summary that series and questions return carries it');
   assert.ok(!coverageSummary(at(4), { previousTop: top }).next.some((item) => /^Deepen check/u.test(item)));
 });
+
+// A level: a reading over the whole interval of an Event, written to that Event, as against a value on one date.
+const withEvents = () => ({ ...base(), processes: [...base().processes,
+  { id: 'mood', value_type: { kind: 'category', variants: ['calm', 'tense'] }, initial_value: { kind: 'category', value: 'calm' }, provenance: ['sketch'], support: ['s'],
+    unit: null, scale: { semantic_role: 'Mood: one of two states' } }],
+meaning_model: { schema: 'life-sim-rust-meaning-model/v1', events: [
+  { id: 'ev.1843', boundary: 'The year 1843', description: 'A year.', interval: { start: 1843, end: 1844 }, process_ids: [], observation_process_ids: [], participants: { subject: 'ada' }, provenance: ['sketch'] },
+  { id: 'ev.instant', boundary: 'A moment', interval: { start: 1850, end: 1850 }, process_ids: [], observation_process_ids: [], participants: {}, provenance: ['sketch'] },
+  { id: 'ev.open', boundary: 'No interval', interval: null, process_ids: [], observation_process_ids: [], participants: {}, provenance: ['sketch'] }] } });
+const levelCall = (points, processId = 'pop', extra = {}) => ({ holder: 'claude', reason: 'r', values: [{ processId, points, ...extra }] });
+
+test('a level is written to its Event, replacing the level this process and holder had there, and leaves the rest of the Event as it was', () => {
+  let model = withEvents();
+  const change = valuesChange(model, levelCall([{ eventId: 'ev.1843', level: 'mean', value: 4, lower: 3, upper: 5, tag: 'sketch', note: 'averaged' }]));
+  assert.equal(change.upsert.value_series.length, 0, 'a level is not a dated value');
+  const [event] = change.upsert.events;
+  const { levels, ...rest } = event;
+  assert.deepEqual(rest, model.meaning_model.events[0], 'only the levels change');
+  assert.deepEqual(levels, [{ process_id: 'pop', holder: 'claude', level: 'mean', value: 4, lower: 3, upper: 5, tag: 'sketch', note: 'averaged' }]);
+  model = applyModelChange(model, HASH, change).successor;
+  // The same process and holder again replace it; another holder's level stands beside it.
+  model = applyModelChange(model, HASH, valuesChange(model, levelCall([{ eventId: 'ev.1843', level: 'total', value: 500, tag: 'inferred' }]))).successor;
+  model = applyModelChange(model, HASH, valuesChange(model, { ...levelCall([{ eventId: 'ev.1843', level: 'mean', value: 2, tag: 'sketch' }]), holder: 'ada' })).successor;
+  assert.deepEqual(model.meaning_model.events.find((e) => e.id === 'ev.1843').levels.map((l) => [l.holder, l.level, l.value]), [['claude', 'total', 500], ['ada', 'mean', 2]]);
+});
+
+test('a level needs an Event the model has, whose interval ends after it starts', () => {
+  assert.throws(() => valuesChange(withEvents(), levelCall([{ eventId: 'ev.none', level: 'mean', value: 1, tag: 'sketch' }])), /ev\.none is not an Event of the model/);
+  assert.throws(() => valuesChange(withEvents(), levelCall([{ eventId: 'ev.open', level: 'mean', value: 1, tag: 'sketch' }])), /ev\.open has no interval/);
+  assert.throws(() => valuesChange(withEvents(), levelCall([{ eventId: 'ev.instant', level: 'mean', value: 1, tag: 'sketch' }])), /ends after it starts/);
+});
+
+test('a point has a time or an Event, a level says how it reads the interval, and states hold throughout', () => {
+  const refused = (points, why, processId = 'pop') => assert.throws(() => valuesChange(withEvents(), levelCall(points, processId)), why);
+  refused([{ time: 1843, eventId: 'ev.1843', level: 'mean', value: 1, tag: 'sketch' }], /a time .* or an eventId/);
+  refused([{ value: 1, tag: 'sketch' }], /a time .* or an eventId/);
+  refused([{ eventId: 'ev.1843', value: 1, tag: 'sketch' }], /give level mean, total or throughout/);
+  refused([{ eventId: 'ev.1843', level: 'peak', value: 1, tag: 'sketch' }], /give level mean, total or throughout/);
+  refused([{ time: 1843, level: 'mean', value: 1, tag: 'sketch' }], /level belongs to a point on an Event/);
+  refused([{ eventId: 'ev.1843', level: 'mean', value: 2, lower: 1, tag: 'sketch' }], /on ev\.1843: give a band as both/);
+  refused([{ eventId: 'ev.1843', level: 'mean', value: 2, lower: 3, upper: 4, tag: 'sketch' }], /surround/);
+  refused([{ eventId: 'ev.1843', level: 'mean', state: 'calm', tag: 'sketch' }], /is a number/);
+  refused([{ eventId: 'ev.1843', level: 'mean', value: 1, tag: 'sketch' }, { eventId: 'ev.1843', level: 'total', value: 2, tag: 'sketch' }], /two levels on the same Event/);
+  refused([{ eventId: 'ev.1843', level: 'mean', state: 'calm', tag: 'sketch' }], /holds a state throughout/, 'mood');
+  refused([{ eventId: 'ev.1843', level: 'throughout', state: 'angry', tag: 'sketch' }], /on ev\.1843: angry is not one of its states/, 'mood');
+  refused([{ eventId: 'ev.1843', level: 'throughout', value: 1, tag: 'sketch' }], /give each point a state/, 'mood');
+  const change = valuesChange(withEvents(), levelCall([{ eventId: 'ev.1843', level: 'throughout', state: 'tense', tag: 'sketch' }], 'mood'));
+  assert.deepEqual(change.upsert.events[0].levels, [{ process_id: 'mood', holder: 'claude', level: 'throughout', state: 'tense', tag: 'sketch' }]);
+});
+
+test('an entry may mix dated values and levels; a process opened in the call takes levels but still needs a dated value', () => {
+  const change = valuesChange(withEvents(), levelCall([{ time: 1843.5, value: 3, tag: 'sketch' }, { eventId: 'ev.1843', level: 'mean', value: 4, tag: 'sketch' }]));
+  assert.deepEqual(change.upsert.value_series[0].points, [{ time: 1843.5, value: 3, tag: 'sketch' }]);
+  assert.equal(change.upsert.events[0].levels[0].value, 4);
+  const open = { process: { label: 'Anger', unit: 'points' } };
+  assert.throws(() => valuesChange(withEvents(), levelCall([{ eventId: 'ev.1843', level: 'mean', value: 4, tag: 'sketch' }], 'anger', open)), /needs at least one value at a time besides its levels/);
+  const opened = valuesChange(withEvents(), levelCall([{ time: 1840, value: 1, tag: 'sketch' }, { eventId: 'ev.1843', level: 'mean', value: 40, tag: 'sketch' }], 'anger', open));
+  assert.equal(opened.upsert.processes[0].id, 'anger');
+  assert.ok(opened.upsert.processes[0].value_type.bounds.maximum >= 40, 'a mean the process can be at lies within its bounds');
+  assert.equal(opened.upsert.events[0].levels[0].process_id, 'anger');
+});
+
+test('on the engine: one call records a dated value and a level, each where it belongs, and a total is not held to the bounds', async (t) => {
+  const service = new LifeSimulationService(); t.after(() => service.close()); await service.initialize();
+  const model = withEvents();
+  model.processes = model.processes.map((process) => ({ uncertainty: { kind: 'unknown' }, axes: [], access_scopes: [], update_mode: 'observed', ...process }));
+  let hash = (await service.registerModel({ requestId: 'levels-model', model: { ...model, revision: { number: 0, reason: 'Levels over an Event.', provenance: ['fixture'] } } })).modelHash;
+  const { model: stored } = await service.inspectModel({ modelHash: hash, includeDefinition: true });
+  const { successor } = applyModelChange(stored, hash, valuesChange(stored, levelCall([
+    { time: 1843.5, value: 3, tag: 'sketch' },
+    { eventId: 'ev.1843', level: 'total', value: 900, tag: 'inferred', note: 'above the bounds of 0 to 100' }])));
+  hash = (await service.reviseModel({ requestId: 'levels-write', previousModelHash: hash, model: successor })).modelHash;
+  const { model: after } = await service.inspectModel({ modelHash: hash, includeDefinition: true });
+  assert.deepEqual(after.value_series.map((s) => [s.process_id, s.points.map((p) => [p.time, p.value])]), [['pop', [[1843.5, 3]]]]);
+  assert.deepEqual(after.meaning_model.events.find((e) => e.id === 'ev.1843').levels,
+    [{ process_id: 'pop', holder: 'claude', level: 'total', value: 900, tag: 'inferred', note: 'above the bounds of 0 to 100' }]);
+});

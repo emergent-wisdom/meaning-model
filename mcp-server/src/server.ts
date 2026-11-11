@@ -1,6 +1,6 @@
 import { applyModelChange } from './model-change.mjs';
 import { SERIES_TAGS, seriesChange, seriesDrawing, seriesRounding } from './series-record.mjs';
-import { STATE_PRESETS, VALUE_TAGS, coverageSummary, valuesChange, valuesReport, reportTops } from './values-record.mjs';
+import { LEVEL_KINDS, STATE_PRESETS, VALUE_TAGS, coverageSummary, valuesChange, valuesReport, reportTops } from './values-record.mjs';
 import { IMPORTANCE_PRESETS, importanceChange, importanceReport } from './importance-record.mjs';
 import { CAUSE_KINDS, CAUSE_ROLES, causeChange, causeReport } from './cause-record.mjs';
 import { readOpenQuestions, thinkInTheModelInstructions, VISIBLE_QUESTIONS, withOpenQuestions, flatStretches, questionModel } from './model-questions.mjs';
@@ -394,7 +394,7 @@ server.registerTool(
 server.registerTool(
   'life_values_record',
   {
-    description: 'Record the dated states of processes straight into the model: the working surface. A process is an empirical value with a unit or a defined scale with anchors (each point {time, value, lower?, upper?, tag, note?}), or a defined set of states (each point {time, state, tag, note?}; open it with states or a go-to preset: phase, intensity, direction, presence). One call takes many processes, at any times, past or present, and can open a new process under a parent as it goes (give process {label, unit, parent}), so populating a decomposition and deepening it are each one call; a process opened before its parent is filed under it with process {parent} alone. Every process should carry values over the whole span the work covers; a guess with an honest band and a tag (sketch, exploring, inferred, invented, source) is better than no value, and it is improved by recording the same time again, which replaces it while the history keeps the earlier one. Values are stored in the model as one series per process and holder, not in the understanding graph, which keeps the reasons. The result says where to go next, down the two trees: contradictions to resolve (children exceeding a parent that declares aggregate sum, or disagreeing with a mean), processes with no state, processes never divided (highest first), and the coverage report it shares with the series of Cuts: the model\'s span divided coarse to fine (1, 6, 18 and 54 blocks, in log time for a long span), the level every process and series has reached and what the next level still lacks. It says this pass is done when every level is filled, no process is empty, none passes over the model\'s own Events and no reading is left flat, judging every holder\'s values together as the model\'s one account; a whole is compared only with the same holder\'s parts. life_series_record and life_model_questions return the same report.',
+    description: 'Record the dated states of processes straight into the model: the working surface. A process is an empirical value with a unit or a defined scale with anchors (each point {time, value, lower?, upper?, tag, note?}), or a defined set of states (each point {time, state, tag, note?}; open it with states or a go-to preset: phase, intensity, direction, presence). A point may instead be a level, {eventId, level, value | state, lower?, upper?, tag, note?}: a mean, a total, or a value or state that holds over the whole interval of an Event the model has, as against a value on one date; it is written to that Event, replacing the level this process and holder had there. One call takes many processes, at any times, past or present, and can open a new process under a parent as it goes (give process {label, unit, parent}), so populating a decomposition and deepening it are each one call; a process opened before its parent is filed under it with process {parent} alone. Every process should carry values over the whole span the work covers; a guess with an honest band and a tag (sketch, exploring, inferred, invented, source) is better than no value, and it is improved by recording the same time again, which replaces it while the history keeps the earlier one. Values are stored in the model as one series per process and holder, not in the understanding graph, which keeps the reasons. The result says where to go next, down the two trees: contradictions to resolve (children exceeding a parent that declares aggregate sum, or disagreeing with a mean), processes with no state, processes never divided (highest first), and the coverage report it shares with the series of Cuts: the model\'s span divided coarse to fine (1, 6, 18 and 54 blocks, in log time for a long span), the level every process and series has reached and what the next level still lacks. It says this pass is done when every level is filled, no process is empty, none passes over the model\'s own Events and no reading is left flat, judging every holder\'s values together as the model\'s one account; a whole is compared only with the same holder\'s parts. life_series_record and life_model_questions return the same report.',
     inputSchema: z.object({
       requestId: requestIdSchema,
       previousModelHash: z.string().length(64),
@@ -420,14 +420,16 @@ server.registerTool(
         }).strict().optional().describe('To open a process the model does not have yet, or with parent or subject alone to file an existing process that has neither.'),
         reason: z.string().trim().max(1_000).optional().describe('Optional: what the values rest on, for the series as a whole.'),
         points: z.array(z.object({
-          time: z.number().finite(),
+          time: z.number().finite().optional().describe('The date of a value. Give time or eventId, not both.'),
+          eventId: z.string().trim().min(1).max(512).optional().describe('An Event the model has, for a level: a mean, a total, or a value or state that holds over that Event\'s whole interval, as against a value on one date.'),
+          level: z.enum(LEVEL_KINDS).optional().describe('With eventId: mean (averaged over the interval), total (accrued over it, not held to the process\'s bounds) or throughout (holds at every time in it; the only one for defined states).'),
           value: z.number().finite().optional().describe('For a number.'),
           state: z.string().trim().min(1).max(64).optional().describe('For a process with defined states: one of its states.'),
           lower: z.number().finite().optional(),
           upper: z.number().finite().optional(),
           tag: z.enum(VALUE_TAGS),
           note: z.string().trim().max(1_000).optional(),
-        }).strict()).max(5_000).optional().describe('The dated values; may be left out only when process {parent} or {subject} files an existing process.'),
+        }).strict()).max(5_000).optional().describe('The dated values, and any levels over Events; may be left out only when process {parent} or {subject} files an existing process.'),
       }).strict()).min(1).max(500),
       reason: z.string().trim().min(1).max(4_000),
     }).strict(),

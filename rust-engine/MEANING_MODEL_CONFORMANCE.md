@@ -484,8 +484,13 @@ series tools, the model questions and coverage, the storytelling trajectories, a
 interval readings. And the interval would have no identity of its own, so a level could not stand beside the Cut,
 the description or the passage that belong to the same period: one period, recorded twice.
 
-**Not yet built.** A way to write levels in the values or series tool, the readers that should show them, and the
-recomposition check. The six-form export places an event's levels in that Event's state. Joining the two record types
+**Written through `life_values_record`.** A point `{ eventId, level, value | state, lower?, upper?, tag, note? }` is a
+level: the tool writes it to that event's `levels` for the entry's process and the call's holder, replacing the level
+they had there, and leaves the rest of the event as it was. The event must exist and have an interval that ends after
+it starts.
+
+**Not yet built.** Writing levels through `life_series_record`, the readers that should show them (the values and
+coverage reports do not count them), and the recomposition check. The six-form export places an event's levels in that Event's state. Joining the two record types
 is not part of it and stays last in the decided order.
 
 ## Future executable-conformance threshold
