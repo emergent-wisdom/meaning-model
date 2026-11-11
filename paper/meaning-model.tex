@@ -2849,6 +2849,20 @@ world history applies the method to an account of the real world, built in
 successive agent passes. The section closes with the comparative evaluation that
 none of them yet satisfies.
 
+The construction files this paper publishes were also read back against the
+grammar. A script in the repository, \texttt{scripts/six-forms.mjs}, writes a
+file's current model as records of the six forms and their typed links, with
+its reasons as UnderstandingNodes, and then rebuilds the tool's model from
+those records alone. For the second Book, for the world history at its state of
+9 November, and for the mechanism search of
+Section~\ref{sec:mechanism-search}, the rebuilt model is identical to the
+original. A few fields have no slot that the grammar names, among them an
+Event's statement of what it includes and a region given as free text; the
+script lists them. So the six forms can hold what these constructions recorded.
+That does not show that they are the best forms, and the engine still stores a
+process and an Event as two kinds of record; the repository's conformance note
+gives the correspondence.
+
 \subsection{\emph{The Book of Conditions}: A Directed First Book and an Agent-Generated Second}
 \label{sec:book-construction}
 
