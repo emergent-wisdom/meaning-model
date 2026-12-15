@@ -4,6 +4,8 @@
 // descriptions and refusals carry what they need. Writing records by hand (life_model_revise, or a register beyond the
 // seed) waits for the grammar.
 
+import { WHOLE_FRAME } from './process-root.mjs';
+
 const SEED = Object.freeze({
   schema: 'life-sim-rust-model/v1',
   id: 'my-world',
@@ -12,7 +14,7 @@ const SEED = Object.freeze({
   decomposition: [], dependencies: [], laws: [], initial_claims: [],
   processes: [{
     id: 'world', value_type: { kind: 'scalar', bounds: { minimum: 0, maximum: 10 } }, initial_value: { kind: 'scalar', value: 5 },
-    unit: '0 to 10', update_mode: 'observed', reference_frame: 'the whole the work covers',
+    unit: '0 to 10', update_mode: 'observed', reference_frame: WHOLE_FRAME,
     scale: { label: 'The whole', semantic_role: 'The whole the work covers: rename it, and say what its numbers mean.' },
     support: ['sketch: a first guess'], uncertainty: { kind: 'unknown' }, axes: [], access_scopes: [], provenance: ['sketch: a first guess'],
   }],
@@ -30,7 +32,7 @@ const SEED = Object.freeze({
 export function firstWrite() {
   return {
     tool: 'life_model_register',
-    note: 'Your first write can be this seed, before any further reading: give the model an id, its unit of time, the world Event\'s name and interval (the span the work covers), and the root process\'s label, measure and first value, then register it. Your next few writes make a rough model of the whole beneath it, before depth: open its top processes with life_values_record (process {label, unit or scale, parent: "world"}) with guessed values across the whole span, tagged sketch. Read the grammar before you write records by hand.',
+    note: 'Your first write can be this seed, before any further reading: give the model an id, its unit of time, the world Event\'s name and interval (the span the work covers), and the root process\'s label, measure and first value, then register it. Your next few writes make a rough model of the whole beneath it, before depth: open its top processes with life_values_record (process {label, unit or scale, parent: "world"}) with guessed values across the whole span, tagged sketch, and say what happened with life_events_record. Read the grammar before you write records by hand.',
     arguments: { requestId: 'seed', model: structuredClone(SEED) },
   };
 }

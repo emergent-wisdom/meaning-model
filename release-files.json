@@ -14,9 +14,13 @@
     "scripts/export-release.mjs",
     "scripts/export-release.test.mjs",
     "scripts/verify-resources.mjs",
+    "scripts/history-head.mjs",
+    "scripts/question-history.mjs",
+    "scripts/question-history.test.mjs",
     "scripts/six-forms.mjs",
     "scripts/six-forms.test.mjs",
     "docs/IMPLEMENTATION.md",
+    "docs/QUESTION-HISTORY.md",
     "docs/RELEASE.md",
     "docs/START_HERE.md",
     "docs/PROCESS-BREAKDOWN.md",
@@ -47,6 +51,7 @@
     "output/pdf/meaning-model.pdf",
     "output/pdf/meaning-model-grammar.pdf",
     "output/pdf/the-book-of-conditions.pdf",
+    "output/pdf/the-book-of-conditions-third.pdf",
     "examples/refinement-trial",
     "examples/alien-search-loneliness",
     "examples/progressive-authoring",
@@ -78,6 +83,15 @@
     "examples/book-of-conditions/PUBLICATION-MANIFEST.json",
     "examples/book-of-conditions/the-book-of-conditions-full-history-2026-10-11.json",
     "examples/book-of-conditions/CONSTRUCTION-TASK.md",
-    "examples/book-of-conditions/HISTORICAL-SOURCES.md"
+    "examples/book-of-conditions/HISTORICAL-SOURCES.md",
+    "examples/book-of-conditions-third/README.md",
+    "examples/book-of-conditions-third/BOOK-DRAFT.md",
+    "examples/book-of-conditions-third/story.tex",
+    "examples/book-of-conditions-third/build-story-body.mjs",
+    "examples/book-of-conditions-third/the-book-of-conditions-third.meaning-model.json",
+    "examples/book-of-conditions-third/PUBLICATION-MANIFEST.json",
+    "examples/book-of-conditions-third/CONSTRUCTION-TASK.md",
+    "examples/book-of-conditions-third/verify-import.mjs",
+    "examples/book-of-conditions-third/verify-import.test.mjs"
   ]
 }

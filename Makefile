@@ -15,11 +15,11 @@ GRAMMAR_BUILD_DIR := $(BUILD_DIR)/grammar
 GRAMMAR_BUILD_PDF := $(GRAMMAR_BUILD_DIR)/meaning-model-grammar.pdf
 GRAMMAR_OUTPUT_PDF := $(OUTPUT_DIR)/meaning-model-grammar.pdf
 
-.PHONY: all check paper grammar book install build test test-examples test-rust test-mcp test-book verify-resources release release-export npm-package clean
+.PHONY: all check paper grammar book book-third install build test test-examples test-rust test-mcp test-book verify-resources release release-export npm-package clean
 
 all: check
 
-check: test paper grammar book
+check: test paper grammar book book-third
 
 install:
 	cd mcp-server && npm ci
@@ -33,6 +33,7 @@ test-examples:
 	$(NODE) --test examples/refinement-trial/example.test.mjs
 	$(NODE) --test scripts/export-release.test.mjs
 	$(NODE) --test scripts/six-forms.test.mjs
+	$(NODE) --test scripts/question-history.test.mjs
 
 test-rust:
 	$(CARGO) test --manifest-path rust-engine/Cargo.toml
@@ -43,6 +44,7 @@ test-mcp: build
 
 test-book: build
 	$(NODE) --test --test-concurrency=1 examples/book-of-conditions/import-rust.test.mjs
+	$(NODE) --test --test-concurrency=1 examples/book-of-conditions-third/verify-import.test.mjs
 
 verify-resources:
 	$(NODE) scripts/verify-resources.mjs
@@ -66,6 +68,13 @@ book:
 	$(LATEXMK) -cd -pdf -interaction=nonstopmode -halt-on-error \
 		-output-directory="$(BUILD_DIR)/book" examples/book-of-conditions/story.tex
 	cp "$(BUILD_DIR)/book/story.pdf" "$(OUTPUT_DIR)/the-book-of-conditions.pdf"
+
+book-third:
+	$(NODE) examples/book-of-conditions-third/build-story-body.mjs
+	mkdir -p "$(BUILD_DIR)/book-third" "$(OUTPUT_DIR)"
+	$(LATEXMK) -cd -pdf -interaction=nonstopmode -halt-on-error \
+		-output-directory="$(BUILD_DIR)/book-third" examples/book-of-conditions-third/story.tex
+	cp "$(BUILD_DIR)/book-third/story.pdf" "$(OUTPUT_DIR)/the-book-of-conditions-third.pdf"
 
 release: check
 	$(NODE) scripts/export-release.mjs

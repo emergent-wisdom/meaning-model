@@ -16,10 +16,10 @@ import { expandHistoryModels, HISTORY_FILE_SCHEMA_V2, planHistoryModels } from '
 import { branchMarkerOf, premiseOf } from './model-lineage.mjs';
 import { minOf, maxOf, pushAll } from './arrays.mjs';
 
-export async function buildViewerData({ history, rendered = null, documentRendered = null, calls = [], name = null, title: requestedTitle = null,
+export async function buildViewerData({ history, readModel = null, rendered = null, documentRendered = null, calls = [], name = null, title: requestedTitle = null,
   display = null, meaningModelVersion = null, generatedAt = new Date().toISOString() } = {}) {
   if (!Array.isArray(history?.models) || !history.models.length || !Array.isArray(history.revisions)
-    || (history.schema !== HISTORY_FILE_SCHEMA_V2 && history.models.some((entry) => !entry?.definition || typeof entry.definition !== 'object'))) {
+    || (!readModel && history.schema !== HISTORY_FILE_SCHEMA_V2 && history.models.some((entry) => !entry?.definition || typeof entry.definition !== 'object'))) {
     throw new Error('A viewer snapshot needs at least one complete model definition and a graph revisions array.');
   }
   const modelPlan = history.schema === HISTORY_FILE_SCHEMA_V2 ? planHistoryModels(history) : null;
@@ -78,8 +78,6 @@ export async function buildViewerData({ history, rendered = null, documentRender
   const modelsByHash = new Map();
   const forkMarkers = new Map();
   for (const entry of modelPlan ? expandHistoryModels(history, modelPlan) : history.models) {
-    const marker = branchMarkerOf(entry.definition.revision);
-    if (marker) forkMarkers.set(entry.modelHash, marker);
     modelsByHash.set(entry.modelHash, modelPlan ? { modelHash: entry.modelHash,
       definition: { revision: { previous_model_hash: entry.definition.revision?.previous_model_hash } } } : entry);
   }
@@ -91,7 +89,7 @@ export async function buildViewerData({ history, rendered = null, documentRender
   // construction steps in the selected world. Follow only its exact ancestry;
   // a model-only snapshot may contain just the available head definition.
   const modelLineage = [], seenModels = new Set();
-  for (let entry = selectedModelEntry; entry && !seenModels.has(entry.modelHash); entry = modelsByHash.get(entry.definition.revision?.previous_model_hash)) {
+  for (let entry = selectedModelEntry; entry && !seenModels.has(entry.modelHash); entry = modelsByHash.get(entry.definition ? entry.definition.revision?.previous_model_hash : entry.previousModelHash)) {
     modelLineage.push(entry); seenModels.add(entry.modelHash);
   }
   modelLineage.reverse();
@@ -104,9 +102,15 @@ export async function buildViewerData({ history, rendered = null, documentRender
   const modelSteps = [];
   let previous = { events: new Set(), cuts: new Set(), referents: new Set(), relations: new Set(), processes: new Set() };
   let rev = 0;
-  for (const entry of modelPlan ? expandHistoryModels(history, modelPlan) : modelLineage) {
+  // The local viewer holds immutable headers. Load each scoped definition once,
+  // even for separate lives: all dependencies must pass their access checks.
+  const entries = modelPlan ? expandHistoryModels(history, modelPlan) : readModel ? history.models : modelLineage;
+  for (const row of entries) {
+    const entry = row.definition ? row : { modelHash: row.modelHash, definition: await readModel(row.modelHash) };
     if (!seenModels.has(entry.modelHash)) continue;
     if (entry.modelHash !== modelLineage[rev].modelHash) throw new Error('A portable viewer history must hold model ancestors before their revisions.');
+    const marker = branchMarkerOf(entry.definition.revision);
+    if (marker) forkMarkers.set(entry.modelHash, marker);
     if (entry.modelHash === selectedModelEntry.modelHash) selectedModelEntry = entry;
     const mm = entry.definition.meaning_model ?? {};
     const now = {
@@ -117,13 +121,13 @@ export async function buildViewerData({ history, rendered = null, documentRender
     const at = hashAt.get(entry.modelHash)?.at ?? null;
     const stamp = { rev, at };
     const claims = new Map((entry.definition.initial_claims ?? []).map((claim) => [claim.id, claim]));
-    for (const [id, claim] of claims) if (JSON.stringify(previousClaims.get(id)) !== JSON.stringify(claim)) scalarClaimBorn.set(id, stamp);
+    for (const [id, claim] of claims) if (previousClaims.get(id) !== claim && JSON.stringify(previousClaims.get(id)) !== JSON.stringify(claim)) scalarClaimBorn.set(id, stamp);
     previousClaims = claims;
     const points = new Map((entry.definition.value_series ?? []).flatMap((series) => (series.points ?? []).map((point) => [`${series.id}@${point.time}`, point])));
-    for (const [id, point] of points) if (JSON.stringify(previousPoints.get(id)) !== JSON.stringify(point)) scalarPointBorn.set(id, stamp);
+    for (const [id, point] of points) if (previousPoints.get(id) !== point && JSON.stringify(previousPoints.get(id)) !== JSON.stringify(point)) scalarPointBorn.set(id, stamp);
     previousPoints = points;
     const currentProcesses = new Map((entry.definition.processes ?? []).map((process) => [process.id, process]));
-    for (const [id, process] of currentProcesses) if (JSON.stringify(previousProcesses.get(id)) !== JSON.stringify(process)) scalarProcessBorn.set(id, stamp);
+    for (const [id, process] of currentProcesses) if (previousProcesses.get(id) !== process && JSON.stringify(previousProcesses.get(id)) !== JSON.stringify(process)) scalarProcessBorn.set(id, stamp);
     previousProcesses = currentProcesses;
     const added = {};
     for (const [collection, ids] of Object.entries(now)) {

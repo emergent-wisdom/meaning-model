@@ -33,7 +33,8 @@ test('the context gives a seed for the first write, and each required text says 
 test('through the real server: the seed registers as given, and a rough model of the whole opens beneath it', async (t) => {
   const here = dirname(fileURLToPath(import.meta.url));
   const client = new Client({ name: 'first-write-test', version: '0.1.0' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '' };
+  // This test reads the schedule in a write's reply, so it asks for the long form.
+  const env = { ...process.env, MEANING_MODEL_ADDONS: '', MEANING_MODEL_REPLIES: 'full' };
   delete env.LIFE_SIM_STATE_FILE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(here, '..', 'src', 'server.ts')], env }));
   t.after(() => client.close());

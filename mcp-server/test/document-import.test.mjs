@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { LifeSimulationService } from '../src/service.mjs';
 import { documentImportSchema, importDocument, registerDocumentImportTools } from '../src/document-import.mjs';
+import { readNotes } from '../src/construction-record.mjs';
 import { editNarrativeGraph } from '../src/narrative-editing.mjs';
 import { noEventLinkDeclaration } from '../src/narrative-grounding.mjs';
 import { buildModelGraph } from '../viewer/public/model-graph.js';
@@ -166,6 +167,25 @@ test('private import metadata stays scoped in both new and attached graphs', asy
     assert.equal(manifest.authority.source, recordedBy);
     assert.equal(byId(privateView.nodes, imported.firstSegmentId).text, text);
   }
+});
+
+test('an importer can locate and read a particular passage before attaching a note', async (t) => {
+  const f = await fixture(t);
+  const text = ('An opening 🦉. '.repeat(16) + '\n\n').repeat(42);
+  const result = await importDocument(f.service, f.input({ text, targetBytes: 256, accessScopes: ['reader'] }));
+  assert.ok(result.segmentCount > 32);
+  assert.equal(result.segmentIndex.length, 32);
+  assert.equal(result.moreSegments, result.segmentCount - 32);
+  assert.match(result.nextStep, /life_understanding_record/);
+  assert.match(result.nextStep, /life_narrative_edit/);
+  assert.equal(result.read.tool, 'life_understanding_read');
+  const { notes } = await readNotes(f.service, result.read.arguments);
+  const first = result.segmentIndex[0];
+  assert.equal(notes[0].id, first.nodeId);
+  assert.equal(notes[0].text, Buffer.from(text).subarray(first.startByte, first.endByte).toString());
+  assert.equal(result.segmentIndex[1].startByte, first.endByte);
+  const hidden = await readNotes(f.service, { ...result.read.arguments, accessScopes: [] });
+  assert.equal(hidden.notes[0].found, false);
 });
 
 test('ordinary later splits retain source text, import revision, excluded status and original order', async (t) => {

@@ -1,6 +1,7 @@
 // Discover persisted graph heads through the same scope projection used for
 // ordinary graph reads. Native history metadata alone is not permission to list a work.
 import * as z from 'zod/v4';
+import { toolAllowedOnSurface } from './addon-config.mjs';
 
 export const savedWorkSchema = z.object({
   graphId: z.string().trim().min(1).max(1_024).optional().describe('Optional exact graph ID; omit to discover saved graph-backed work.'),
@@ -9,16 +10,20 @@ export const savedWorkSchema = z.object({
   limit: z.number().int().min(1).max(25).default(10),
 }).strict();
 
-export async function listSavedWork(service, raw = {}) {
+export async function listSavedWork(service, raw = {}, { surface = 'full', addons = [] } = {}) {
   const input = savedWorkSchema.parse(raw);
   const accessScopes = [...new Set(input.accessScopes)].sort();
+  const hasReplay = toolAllowedOnSurface('life_construction_replay', { surface, addons });
+  const hasEngineStatus = toolAllowedOnSurface('life_engine_status', { surface, addons });
   const persistenceMode = service.backend?.status?.().persistenceMode ?? 'unknown';
   const persistence = { mode: persistenceMode,
     durableGraphRecords: persistenceMode === 'unknown' ? null : persistenceMode === 'optional-single-writer-state-file',
     warning: persistenceMode === 'process-memory'
       ? 'These records exist only in the current process and disappear on restart. Configure LIFE_SIM_STATE_FILE for durable work, or export the construction before closing this process.'
       : persistenceMode === 'unknown'
-        ? 'Persistence could not be determined; call life_engine_status before relying on a restart.'
+        ? (hasEngineStatus
+          ? 'Persistence could not be determined; call life_engine_status before relying on a restart.'
+          : 'Persistence could not be determined; verify LIFE_SIM_STATE_FILE before relying on a restart.')
         : 'The engine state file retains model and graph revisions. MCP request receipts and other process-local controls are not all recovered.' };
   const listing = await service.listNarrativeRevisions({ graphId: input.graphId ?? null });
   const headHashes = new Set(listing.heads ?? []);
@@ -38,13 +43,19 @@ export async function listSavedWork(service, raw = {}) {
       ...(typeof node.title === 'string' && node.title.trim() ? { title: node.title.slice(0, 300) } : {}) }));
     const document = roots.find((node) => node.role === 'document_root') ?? roots.find((node) => node.title);
     const graphHash = view.graph_hash;
+    const modelHash = view.graph?.source?.model_hash ?? view.graph?.source_snapshot?.model_hash ?? null;
     const sourceKind = view.graph?.source?.kind ?? view.graph?.source_snapshot?.source_kind ?? null;
     heads.push({ graphId: revision.graph_id, graphHash, revision: revision.revision_number,
-      modelHash: view.graph?.source?.model_hash ?? view.graph?.source_snapshot?.model_hash ?? null, sourceKind,
+      modelHash, sourceKind,
       title: document?.title ?? revision.graph_id, titleSource: document?.title ? 'visible_root_title' : 'graph_id',
       roots: roots.slice(0, 8), rootsTruncated: roots.length > 8,
       visibleNodeCount: view.visible_node_count, visibleEdgeCount: view.visible_edge_count,
-      replay: { tool: 'life_construction_replay', arguments: { graphHash, accessScopes, level: 'outline' } },
+      ...(hasReplay
+        ? { replay: { tool: 'life_construction_replay', arguments: { graphHash, accessScopes, level: 'outline' } } }
+        : {
+          reenter: { tool: 'life_understanding_read', arguments: { graphHash, accessScopes, mode: 'reenter' } },
+          ...(modelHash ? { modelQuestions: { tool: 'life_model_questions', arguments: { modelHash, graphHash, accessScopes } } } : {}),
+        }),
       ...(sourceKind === 'model' ? { viewer: { tool: 'life_model_viewer_open', arguments: { graphHash, accessScopes } } } : {}),
     });
   }
@@ -52,13 +63,15 @@ export async function listSavedWork(service, raw = {}) {
     selection: 'Each row is an immutable branch head, not an automatically accepted latest version. Finish paging before choosing a graphHash. Refresh this listing if work changes while paging.',
     visibility: 'Only heads with records visible under the supplied accessScopes are listed. An empty page does not establish that this engine has no stored work. Counts and root titles describe that projection; they do not establish access to the complete author view.',
     scope: 'Graph-backed work in this engine only. Models without a narrative/understanding graph are not enumerated. Persistence depends on the configured engine state file.',
-    nextStep: 'Choose the intended branch, replay its construction, then read life_model_outline before continuing. The viewer additionally requires complete scope access to the model and graph history.' };
+    nextStep: hasReplay
+      ? 'Choose the intended branch, replay its construction, then read life_model_outline before continuing. The viewer additionally requires complete scope access to the model and graph history.'
+      : 'Choose the intended branch, re-enter its Understanding Graph with life_understanding_read (mode "reenter" or "skeleton", using the same accessScopes), and read life_model_questions with the same graphHash before continuing: it begins with what the saved work holds, counts of where the world has been visited and where not. The viewer additionally requires complete scope access to the model and graph history.' };
 }
 
-export function registerSavedWorkTools(server, service, { toolResult }) {
+export function registerSavedWorkTools(server, service, { toolResult, surface = 'full', addons = [] }) {
   server.registerTool('life_saved_work_list', {
     description: 'Discover saved graph-backed work in this engine without already knowing a hash. List immutable heads through the supplied accessScopes, including every visible alternative branch rather than choosing a latest version. Page through results, select an exact graphHash, then use life_construction_replay and life_model_outline before resuming. Includes visible root titles and replay/viewer calls; omits completely hidden work and private revision reasons. Models without a graph are outside this catalog. Check life_engine_status for persistence configuration.',
     inputSchema: savedWorkSchema,
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async (input) => toolResult(await listSavedWork(service, input)));
+  }, async (input) => toolResult(await listSavedWork(service, input, { surface, addons })));
 }

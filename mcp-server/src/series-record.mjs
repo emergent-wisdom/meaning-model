@@ -2,6 +2,7 @@ import { SERIES_EVENT_MARK, STEADY_MARK } from './series-mark.mjs';
 import { projectNumerics } from './viewer-numerics.mjs';
 import { cutTrajectories } from '../viewer/public/cut-trajectories.js';
 import { keepAnswerReferences } from './answer-references.mjs';
+import { applyModelChange } from './model-change.mjs';
 
 // A series of readings in one call: one question, asked of one subject at many dated intervals, each reading with its
 // reason. The series becomes an ordinary model change (a dated Event per reading inside the subject's life, its Cut,
@@ -37,10 +38,30 @@ const partlyOverlap = (a, b) => (a.start < b.start && b.start < a.end && a.end <
 // The engine's form of an answer's record: { kind, event_id | referent_id | process_id }.
 const referenceOf = ({ kind, id }) => ({ kind, [`${kind}_id`]: id });
 
+// A series the model already holds, read back from its readings: its question, unit, answers, remainder and the answer
+// it opens, in the form a call gives them. Null for a series the model does not hold.
+export function storedSeries(model, seriesId) {
+  const cut = (model?.meaning_model?.normalized_cuts ?? []).find((item) => seriesOfCut(item) === seriesId);
+  if (!cut) return null;
+  const answers = (cut.answers ?? []).filter((answer) => answer.key !== REMAINDER).map((answer) => ({ key: answer.key, meaning: answer.meaning,
+    ...(answer.refers_to?.kind ? { refersTo: { kind: answer.refers_to.kind, id: answer.refers_to[`${answer.refers_to.kind}_id`] } } : {}) }));
+  const remainder = (cut.answers ?? []).find((answer) => answer.key === REMAINDER);
+  const opened = cut.conditioning ? seriesOfCut({ id: cut.conditioning.cut_id }) : null;
+  return { id: seriesId, question: cut.question, unit: cut.unit, answers, ...(remainder ? { remainder: { meaning: remainder.meaning } } : {}),
+    ...(opened ? { conditionedOn: { seriesId: opened, answerKey: cut.conditioning.answer_key } } : {}) };
+}
+
 export function seriesChange(previous, input) {
   const mm = previous?.meaning_model;
   if (!mm) throw new Error('The model has no meaning_model to record a series in.');
-  const { series, readings, subject } = input;
+  const { readings, subject } = input;
+  // A series the model holds is extended by its id alone: what the call leaves out is taken from the model, so adding
+  // readings never means finding and retyping the question and its answers.
+  const given = Object.fromEntries(Object.entries(input.series).filter(([, value]) => value !== undefined));
+  const series = { ...(storedSeries(previous, input.series.id) ?? {}), ...given };
+  if (!series.question || !series.unit || !series.answers?.length) {
+    throw new Error(`Series ${series.id} is not in the model yet, so it needs its question, unit and answers. (A series the model holds is extended by its id alone.)`);
+  }
   if (!SERIES_ID.test(series.id)) throw new Error(`series.id ${series.id} must be lowercase letters, digits, - or _, starting with a letter or digit.`);
   const keys = series.answers.map((answer) => answer.key);
   // An answer may stand for a record of the model: the cause Event, the Thing or the process it names.
@@ -73,7 +94,7 @@ export function seriesChange(previous, input) {
   const mismatch = existing.find((cut) => cut.question !== series.question || cut.unit !== series.unit || !sameKeys(keysOf(cut), sortedKeys));
   if (mismatch) {
     throw new Error(`Series ${series.id} already asks "${mismatch.question}" in unit "${mismatch.unit}" with answers ${keysOf(mismatch).join(', ')}. `
-      + 'Use the same wording, unit and answers, or a new series id: a reworded question would start a separate series that cannot be compared or averaged with this one.');
+      + 'Leave question, unit and answers out to add readings to it as it stands (the id alone is enough), or use a new series id: a reworded question would start a separate series that cannot be compared or averaged with this one.');
   }
 
   // An opened category divides one answer of another series, reading by reading, on the same Events.
@@ -152,6 +173,43 @@ export function seriesChange(previous, input) {
   if (upsertEvents.length) upsert.events = upsertEvents;
   if (upsertRelations.length) upsert.event_relations = upsertRelations;
   const change = { reason: input.reason, provenance: ['life_series_record'], upsert, ...(removeRelations.length ? { remove: { event_relations: removeRelations } } : {}) };
+  if (rounded.length) seriesRounding.set(change, rounded);
+  return change;
+}
+
+// Several series in one change, such as one question for each person of a cast. Each is built on the model as the
+// entries before it leave it, so one may open an answer of a series recorded earlier in the call, and together they are
+// one revision. An error names the entry.
+export function seriesChangeMany(previous, items, reason) {
+  const seen = new Set();
+  const upserts = new Map();
+  const removes = new Map();
+  const rounded = [];
+  const had = (collection, id) => [...(previous[collection] ?? []), ...(previous.meaning_model?.[collection] ?? [])].some((record) => record.id === id);
+  let working = previous;
+  for (const [index, item] of items.entries()) {
+    const where = `many[${index}] (${item.series.id})`;
+    if (seen.has(item.series.id)) throw new Error(`${where}: series ${item.series.id} is given twice in this call; put all its readings in one entry.`);
+    seen.add(item.series.id);
+    let change;
+    try { change = seriesChange(working, { ...item, reason }); } catch (error) { throw new Error(`${where}: ${error.message}`); }
+    rounded.push(...(seriesRounding.get(change) ?? []));
+    for (const [collection, records] of Object.entries(change.upsert)) {
+      const map = upserts.get(collection) ?? new Map();
+      for (const record of records) { map.set(record.id, record); removes.get(collection)?.delete(record.id); }
+      upserts.set(collection, map);
+    }
+    for (const [collection, ids] of Object.entries(change.remove ?? {})) {
+      for (const id of ids) {
+        upserts.get(collection)?.delete(id);
+        if (had(collection, id)) removes.set(collection, (removes.get(collection) ?? new Set()).add(id));
+      }
+    }
+    working = applyModelChange(working, '0'.repeat(64), change).successor;
+  }
+  const upsert = Object.fromEntries([...upserts].filter(([, map]) => map.size).map(([collection, map]) => [collection, [...map.values()]]));
+  const remove = Object.fromEntries([...removes].filter(([, ids]) => ids.size).map(([collection, ids]) => [collection, [...ids]]));
+  const change = { reason, provenance: ['life_series_record'], upsert, ...(Object.keys(remove).length ? { remove } : {}) };
   if (rounded.length) seriesRounding.set(change, rounded);
   return change;
 }

@@ -8,7 +8,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 
 async function connect(t, simple) {
   const client = new Client({ name: 'simple-mode-test', version: '0.1.0' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: 'storytelling', ...(simple ? { MEANING_MODEL_SIMPLE: '1' } : {}) };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: 'storytelling', ...(simple ? { MEANING_MODEL_SIMPLE: '1' } : {}) };
   delete env.LIFE_SIM_STATE_FILE; if (!simple) delete env.MEANING_MODEL_SIMPLE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL('../src/server.ts', import.meta.url))], env }));
   t.after(() => client.close());

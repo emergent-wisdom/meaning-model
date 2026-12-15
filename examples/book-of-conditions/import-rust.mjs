@@ -144,7 +144,7 @@ export async function runImport(outputDirectory, binary = defaultEngine) {
   assert(fs.existsSync(binary), `Engine not found: ${binary}. Run make build first.`);
   fs.mkdirSync(out, { recursive: true });
   const env = { ...process.env, LIFE_SIM_ENGINE_BIN: path.resolve(binary), LIFE_SIM_STATE_FILE: path.join(out, 'construction.sqlite'),
-    MEANING_MODEL_ADDONS: 'storytelling', MEANING_MODEL_ESTIMATOR: '' };
+    MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: 'storytelling', MEANING_MODEL_ESTIMATOR: '' };
   delete env.MEANING_MODEL_READING;
   const client = new Client({ name: 'book-of-conditions-example-import', version: '1.0.0' });
   const transport = new StdioClientTransport({ command: process.execPath,
@@ -154,7 +154,7 @@ export async function runImport(outputDirectory, binary = defaultEngine) {
   try {
     await client.connect(transport);
     const call = async (name, args) => {
-      const result = await client.callTool({ name, arguments: args }, undefined, { timeout: 300_000 });
+      const result = await client.callTool({ name, arguments: args }, { timeout: 300_000 });
       if (result.isError) throw new Error(`${name}: ${result.content?.filter(item => item.type === 'text').map(item => item.text).join('\n')}`);
       assert(result.structuredContent, `${name} returned no structured result`);
       return result.structuredContent;

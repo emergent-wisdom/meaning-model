@@ -23,7 +23,7 @@ async function setup(t) {
   const directory = await mkdtemp(join(tmpdir(), 'model-files-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   const client = new Client({ name: 'model-files-test', version: '1' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '', MEANING_MODEL_RESULTS_DIR: join(directory, 'results') };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '', MEANING_MODEL_RESULTS_DIR: join(directory, 'results') };
   delete env.LIFE_SIM_STATE_FILE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(here, '..', 'src', 'server.ts')], env }));
   t.after(() => client.close());
@@ -54,8 +54,9 @@ test('a stored model exports to a new file and registers back from it with the s
   assert.ok(relative.isError, 'the path must be absolute');
   const both = await call('life_model_register', { requestId: 'both', model, sourcePath: path });
   assert.ok(both.isError && /one of the two/u.test(JSON.stringify(both.content)));
+  // With neither, nothing is registered: the reply is the seed to fill in.
   const neither = await call('life_model_register', { requestId: 'neither' });
-  assert.ok(neither.isError && /one of the two/u.test(JSON.stringify(neither.content)));
+  assert.ok(!neither.isError && neither.structuredContent.registered === false && neither.structuredContent.firstWrite.tool === 'life_model_register');
 });
 
 test('a definition above the declared client limit is readable in escaped JSON pages', async (t) => {

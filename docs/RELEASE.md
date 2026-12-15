@@ -4,7 +4,34 @@ This is an accepted-artifact release of the Meaning Model paper, grammar
 appendix, engine, and Book example. It is not a release of the entire local
 research history and is not a claim of completed empirical evaluation.
 
-## Included
+## Keeping the Books reproducible
+
+The third *Book of Conditions* was written on 0.20.0 at commit `3bf5095`.
+Keep its original history, manuscript and publication manifest together.
+Run the import test on a fresh store with the release candidate. It checks
+the stored revisions and the exact rendering. It does not repeat the writing
+or test the effect of later features on literary quality.
+
+Astra 6.3 at Persistent effort wrote the fourth Book in one turn using
+0.23.0-dev.0 at commit `4a25959`. Use `the-book-of-conditions-fourth.pdf`
+as the standalone novel in the paper archive. The second and third Books
+keep their existing filenames in the source distribution.
+
+Keep `the-book-of-conditions-fourth.zip` alongside the novel. It contains
+the same PDF, the manuscript, the selected construction history and its
+manifest. One model revision and one graph revision separate three pairs
+of events that shared identifiers. To verify both the original and the
+corrected graph against the same manuscript, follow the archive's README
+and run `node restore.mjs NEW_DIRECTORY` with the matching engine. This
+full restoration can take tens of minutes.
+
+The December Market Mind reviews used `3bf5095` and the 0.21 development
+build `a1cded5`. The separate `market-mind-2026-12-12.zip` contains
+the selected records and a verifier. Run `node verify.mjs` inside the
+extracted directory. Keep its counts distinct from the totals for the
+full research model.
+
+## Included in the source export
 
 - The paper and compact grammar appendix, both as PDF and buildable LaTeX.
 - The shared Rust engine, MCP interface, reusable profiles, tests, and small
@@ -12,11 +39,16 @@ research history and is not a claim of completed empirical evaluation.
   the public MCP package belongs to Meaning Model.
 - The accepted *Book of Conditions*, as PDF, Markdown, model sources, authored
   Understanding nodes, and reproducible Rust import/render scripts.
+- A third *Book of Conditions*, made on version 0.20.0 with two revision passes the writer began by itself: PDF, Markdown,
+  the complete native construction history, the task, and a reproducible import check.
 - A digest-bound Life Simulation source snapshot for the MCP reading workflow.
   Life Simulation remains a separate paper and research program.
 - Citation metadata and explicit implementation limitations.
 
-## Excluded
+## Outside the source export
+
+The fourth Book and Market Mind are separate downloads. The source
+exporter and the npm package builder do not collect either archive.
 
 The export does not contain Git history, private planning, research scratchpads,
 unrelated model conversations, standalone superseded manuscripts, candidate

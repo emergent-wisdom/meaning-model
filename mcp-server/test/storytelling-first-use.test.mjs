@@ -11,7 +11,7 @@ const addonUri = 'life-sim://addon/storytelling';
 
 async function connect(t, storytelling = false) {
   const client = new Client({ name: 'storytelling-first-use-test', version: '0.1.0' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: storytelling ? 'storytelling' : '',
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: storytelling ? 'storytelling' : '',
     MEANING_MODEL_READING: 'papers', MEANING_MODEL_ESTIMATOR: '' };
   // Reading first-use guidance must never open a developer's saved story database.
   delete env.LIFE_SIM_STATE_FILE;

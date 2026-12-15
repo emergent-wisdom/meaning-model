@@ -16,7 +16,7 @@ const paperUri = 'life-sim://theory/ontology-of-the-alien';
 
 async function connectClient(t, addons) {
   const client = new Client({ name: 'alien-addon-protocol-test', version: '0.1.0' });
-  const env = { ...process.env };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full' };
   delete env.MEANING_MODEL_ADDONS;
   if (addons) env.MEANING_MODEL_ADDONS = addons;
   const transport = new StdioClientTransport({ command: process.execPath, args: [serverPath], env });

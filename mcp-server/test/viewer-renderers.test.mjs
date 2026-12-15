@@ -39,6 +39,7 @@ registerHooks({
 // A minimal page: elements with ids, classes, attributes, children, listeners and boxes.
 const listen = (target) => { target.listeners = {}; target.addEventListener = (type, handler, options = {}) => { (target.listeners[type] ??= []).push(handler); options?.signal?.addEventListener?.('abort', () => { target.listeners[type] = target.listeners[type].filter((item) => item !== handler); }); }; target.removeEventListener = (type, handler) => { target.listeners[type] = (target.listeners[type] ?? []).filter((item) => item !== handler); }; target.dispatchEvent = (event) => { for (const handler of [...(target.listeners[event.type] ?? [])]) { try { handler(event); } catch (error) { errors.push(String(error?.stack ?? error)); } } return true; }; };
 class Element {
+  get ownerDocument() { return globalThis.document; }
   constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.parentNode = null; this.attributes = {}; this.dataset = {}; this.hidden = false; this.disabled = false; this.value = ''; this.title = ''; this.type = ''; this._text = '';
     this.style = { setProperty: (key, value) => { this.style[key] = value; } }; const classes = new Set(); this.classes = classes;
     this.classList = { add: (...names) => names.forEach((name) => classes.add(name)), remove: (...names) => names.forEach((name) => classes.delete(name)), contains: (name) => classes.has(name), toggle: (name, on = !classes.has(name)) => { if (on) classes.add(name); else classes.delete(name); return on; } };
@@ -94,9 +95,26 @@ try {
     key('keydown', 'ArrowLeft'); walker.step(0.1); key('keyup', 'ArrowLeft'); const target = controls.target.toArray().map((value) => +value.toFixed(3));
     Object.assign(report, { start, forward, idle, typed, started, target });
   } else if (which === 'space') {
+    if (options.search) {
+      globalThis.location = new URL('http://viewer.test/viewer/' + options.search);
+      globalThis.history = { replaceState(_state, _title, url) { globalThis.location = new URL(url); } };
+    }
     const { showSpace } = await import(publicUrl + 'space-view.js'); const selections = [];
     const view = showSpace(data, { host, tools: controls, detail, surface, onSelect: (record) => selections.push(record) });
     view.activate('space', { selection: null, time: null }); run();
+    if (options.search) {
+      const state = () => ({ open: !reader.hidden, full: reader.classList.contains('full'), read: location.searchParams.get('read') });
+      report.opening = state();
+      report.prose = document.getElementById('reader-body').children.map((node) => [node.dataset.nodeId, node.tagName, node.textContent]);
+      document.getElementById('reader-close').click();
+      view.deactivate(); view.activate('space', { selection: null, time: null });
+      report.returned = state();
+      document.getElementById('read').click(); document.getElementById('reader-full').click();
+      report.resized = state();
+      globalThis.dispatchEvent({ type: 'keydown', key: 'Escape' });
+      report.escaped = state();
+      report.data = location.searchParams.get('data');
+    }
     // Every frame, and in each the person focus, the whole-life overview, play and a selection.
     const selects = controls.querySelectorAll('select');
     const frameSelect = selects.find((node) => node.getAttribute('aria-label') === 'Reference frame');
@@ -248,6 +266,24 @@ async function snapshots(t) {
   const plain = structuredClone(data); plain.inspection.model.processes = plain.inspection.model.processes.filter((process) => process.scale?.semantic_role !== 'position');
   return { data, plain };
 }
+
+test('a shared manuscript opens once in Space, tracks reader controls and leaves an empty model alone', async (t) => {
+  const { data } = await snapshots(t);
+  const empty = render('space', data, { search: '?read=full' });
+  assert.deepEqual(empty.errors, []);
+  assert.equal(empty.opening.open, false);
+  data.story = { units: [{ id: 'root', text: '# Winter' }, { id: 'part', text: 'She took *one* step.\n\nThe **next**.' }] };
+  for (const [query, full] of [['read=full', true], ['read', false]]) {
+    const result = render('space', data, { search: '?data=sample&' + query });
+    assert.deepEqual(result.errors, []);
+    assert.deepEqual(result.opening, { open: true, full, read: full ? 'full' : '' });
+    assert.deepEqual(result.prose, [['root', 'H1', 'Winter'], ['part', 'P', 'She took one step.'], ['part', 'P', 'The next.']]);
+    assert.deepEqual(result.returned, { open: false, full, read: null });
+    assert.deepEqual(result.resized, { open: true, full: !full, read: full ? '' : 'full' });
+    assert.deepEqual(result.escaped, { open: false, full: !full, read: null });
+    assert.equal(result.data, 'sample');
+  }
+});
 
 test('the Space renderer runs every frame, focus, play and selection without an error, with or without coordinates', async (t) => {
   const { data, plain } = await snapshots(t);

@@ -6,8 +6,8 @@ macro-to-micro exploration and Understanding Graph as the other workflows.
 It does not require a fictional author persona or a new world before feedback
 on a passage is possible.
 
-Begin with `life_modeling_context`, purpose `human_author_feedback`. Enable
-`MEANING_MODEL_ADDONS=storytelling` for `life_story_feedback`. The guide is
+Begin with the `life_modeling_start` prompt, purpose `human_author_feedback`.
+Enable `MEANING_MODEL_ADDONS=storytelling-pipeline` for `life_story_feedback`. The guide is
 available without the add-on so the entry and its requirements remain visible.
 
 ## Read and respond

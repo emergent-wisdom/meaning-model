@@ -7,11 +7,13 @@
 import { slowKeyOf } from './people-check.mjs';
 
 import { CARVE_MARK, DIVIDES_LINE, PART_LINE } from './carve-lines.mjs';
+import { isLife } from './process-root.mjs';
 export { CARVE_MARK, DIVIDES_LINE, PART_LINE, KEPT_WHOLE_LINE, KEPT_SIGNALS_LINE } from './carve-lines.mjs';
 
 // The kinds of decomposition edge that divide a whole into its parts. A membership view (regions), a subtype (kinds),
 // a temporal phase or an observational partition is not a carve of the whole.
 const DIVIDING = new Set(['functional_refinement', 'physical_part', 'contains']);
+export const dividesWhole = (kind) => DIVIDING.has(kind);
 
 // Every current carve: the cut, its concept, the process it divides and the process of each part.
 export function carvesOf(model) {
@@ -51,14 +53,15 @@ export function carveReport(model) {
   const depth = (id) => { let d = 0; for (let at = id; parentOf.has(at) && d < 64; at = parentOf.get(at)) d += 1; return d; };
   const label = (id) => byId.get(id)?.scale?.label ?? id;
   const children = new Map();
-  for (const edge of model?.decomposition ?? []) if (DIVIDING.has(edge.kind)) children.set(edge.parent, [...(children.get(edge.parent) ?? []), edge.child]);
+  for (const edge of model?.decomposition ?? []) if (dividesWhole(edge.kind)) children.set(edge.parent, [...(children.get(edge.parent) ?? []), edge.child]);
   const carves = carvesOf(model);
   const carved = new Map();
   for (const carve of carves) if (carve.process) carved.set(carve.process, [...(carved.get(carve.process) ?? []), carve]);
   // Recognised only when the slow processes are most of the division, so a world whose parts happen to be named work,
   // place or means is still asked for its carve.
-  const personTop = (kids) => { const slow = kids.filter((kid) => byId.has(kid) && slowKeyOf(byId.get(kid))).length; return slow >= 5 && slow >= kids.length * 0.75; };
-  const uncarved = [...children].filter(([parent, kids]) => kids.length >= 2 && !carved.has(parent) && !personTop(kids))
+  // A life as a process is divided by the person template (the slow processes, the inner carve, the relationships).
+  const personTop = (parent, kids) => { if (isLife(byId.get(parent))) return true; const slow = kids.filter((kid) => byId.has(kid) && slowKeyOf(byId.get(kid))).length; return slow >= 5 && slow >= kids.length * 0.75; };
+  const uncarved = [...children].filter(([parent, kids]) => kids.length >= 2 && !carved.has(parent) && !personTop(parent, kids))
     .map(([parent, kids]) => ({ process: parent, label: label(parent), parts: kids.length, depth: depth(parent) }))
     .sort((a, b) => a.depth - b.depth || b.parts - a.parts || a.process.localeCompare(b.process));
   const unopened = carves.flatMap((carve) => carve.parts.filter((part) => !byId.has(part.processId))

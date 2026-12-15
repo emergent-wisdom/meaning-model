@@ -13,7 +13,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 // only the fields the call names, and the call records her development on the model's clock, in her own perspective.
 test('a dossier\'s prepared development call records the development when filled as it says', async (t) => {
   const client = new Client({ name: 'dossier-flow', version: '0.1.0' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: 'storytelling' }; delete env.LIFE_SIM_STATE_FILE;
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: 'storytelling' }; delete env.LIFE_SIM_STATE_FILE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(here, '..', 'src', 'server.ts')], env }));
   t.after(() => client.close());
   const ok = async (name, args) => { const r = await client.callTool({ name, arguments: args }); assert.ok(!r.isError, `${name}: ${JSON.stringify(r.content)}`); return r.structuredContent; };

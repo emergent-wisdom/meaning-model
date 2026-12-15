@@ -1,3 +1,5 @@
+import { birthOfLife } from './process-root.mjs';
+
 // The development a work leans on, followed over time: which people have nothing about them read at two dated times,
 // and the concrete next action, a life_series_record call prepared from what a life dossier already says.
 
@@ -81,7 +83,7 @@ export function developmentFromDossier(dossier, model, { limit = 6 } = {}) {
     const phases = [...character.phases].sort((a, b) => a.at - b.at);
     const referent = (mm.referents ?? []).find((item) => item.id === character.characterId);
     const lifeEventId = referent?.lifecycle_event_id ?? null;
-    const clock = clockFor(character, model, events.get(lifeEventId)?.interval?.start);
+    const clock = clockFor(character, model, birthOfLife(events.get(lifeEventId)));
     const stateOf = (phaseId) => trend.states.find((state) => state.phaseId === phaseId)?.state ?? '';
     const into = (from, to) => trend.developments.find((step) => step.fromPhaseId === from && step.toPhaseId === to)?.explanation;
     const readings = phases.slice(0, -1).map((phase, i) => ({

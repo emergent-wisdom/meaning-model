@@ -1,18 +1,45 @@
 # Meaning Model MCP server
 
+## Reviewing new evidence
+
+The third *Book of Conditions* was written on Meaning Model 0.20.0 (commit `3bf5095`). Version 0.24.0 can import its saved history and render the same manuscript. The later review features played no part in writing that Book.
+
+For a judgment, an interval spanning several events, or a change between two readings, `life_model_questions` can return an `evidenceHash`. After investigating, use `life_understanding_record` to store a note. Link it to the process or every named Cut using `about`. Set `data` to the following shape, copying `kind` and `evidenceHash` from the question.
+
+```json
+{
+  "schema": "meaning-model-evidence-review/v1",
+  "kind": "concept-undivided",
+  "evidenceHash": "<the hash returned with the question>",
+  "reason": "We checked all four parts of this judgment on the same dates."
+}
+```
+
+Read questions again using the bound graph and the same access scopes. The note covers only matching evidence. A process review includes visible descendants, their definitions and their value series. An interval review includes the reading and events inside it. A comparison includes both Cuts and their parent events. Changes outside these records, including new external information, need a fresh investigation by the modeler. A `supersedes` link can reopen a question at any time. Older clients ignore this new review form.
+
+For a declared forecast with a settlement rule, `life_events_record` accepts `source` or `inferred`. Verify the source and time window yourself. To correct a result, keep its event and supply a new event with `realizes.corrects` holding the old `event` id, old `answer` key and `reason`. An ordinary story draw keeps its prior behavior. Direct low-level model revisions remain possible.
+
 ## Find the right entry
 
 MCP **resources** are readings (`life-sim://…`); **prompts** prepare instructions
 for the calling LLM; **tools** inspect or change records. A start prompt does not
 run a model by itself.
 
-General modeling, agent/user memory and the shared model, document, understanding, lens and viewer
-tools are always available. `MEANING_MODEL_ADDONS=storytelling` adds the fiction
-and human-author feedback workflows; `alien` adds mechanism search through invented worlds; `forecasting` adds
-branches per forecast answer, decision option or assumption. Enable several with
-`MEANING_MODEL_ADDONS=storytelling,alien`; they use the same core. Estimator and
-reading settings are independent of these add-ons. An add-on kept outside this
-package is named by the absolute path of its module, as in
+The default core offers 27 tools for modeling, writing, recording thoughts,
+checking changes and viewing the result. Add workflows with
+`MEANING_MODEL_ADDONS`, separating names with commas.
+
+| Task | Add-on |
+| --- | --- |
+| Write fiction using the core tools | `storytelling` |
+| Develop an author, plan jumps or review a draft | `author`, `route`, `revision` respectively |
+| Use dedicated scene tools, story chat or human-author feedback | `storytelling-pipeline` |
+| Record agent or user memory | `memory` |
+| Import, export or replay a construction, check engine status or call `life_modeling_context` | `construction-archive` |
+| Use estimation tools or `life_world_model_build` | `estimation` |
+| Explore branches of a forecast, use lenses or search for mechanisms | `forecasting`, `lenses`, `alien` respectively |
+
+Name an external add-on by the absolute path of its module, as in
 `MEANING_MODEL_ADDONS=storytelling,/absolute/path/my-addon.mjs`. The module
 exports `register(server, service, { toolResult, z })`, and is loaded only when named.
 
@@ -35,14 +62,14 @@ Purposes select evidence and authority guidance; they do not enable add-ons.
 `sessionMode` describes first use, repeat work, a new domain, consequential work,
 or continuation, rather than another modeling workflow.
 
-1. Check `life_engine_status` and configure durable storage for work you intend to
-   keep. See [Keep and continue your work](#keep-and-continue-your-work).
-2. Start with the `life_general_modeling_start` prompt for general work, or
-   `life_modeling_start` for the other purposes. Call `life_modeling_context`,
-   then read its required resources. See the [modeling entry](#modeling-entry).
-3. For new general work, preview and apply `life_world_model_build`; for existing
-   work, use `sessionMode: continuation`, select a saved branch with
-   `life_saved_work_list`, and read its replay and outline before editing.
+1. Call `life_saved_work_list` with `{"limit": 1}` and check that
+   `persistence.durableGraphRecords` is `true` for work you intend to keep.
+   See [Keep and continue your work](#keep-and-continue-your-work).
+2. Start with the `life_general_modeling_start` prompt for general work or
+   `life_modeling_start` for other purposes.
+3. For new work, register a model with `life_model_register`. To continue
+   existing work, select a branch with `life_saved_work_list` and return to it
+   with `life_understanding_read` in `reenter` mode. Reuse its access scopes.
 4. Inspect `life_model_questions`, record decisions and revisions, then open the
    resulting exact revision with `life_model_viewer_open`.
 
@@ -53,8 +80,7 @@ longer, enclosing processes, deepen where a useful question leads, discover and
 revise categories, and keep the reasoning in linked, attributed Understanding
 Nodes. Mode-specific guidance changes authority and purpose, not the grammar.
 
-For **agent/user memory**, start with `life_modeling_context` and the matching
-purpose, then `life_memory_start`. Record and retrieve with `life_memory_record`
+For **agent/user memory**, enable `memory` and begin with `life_memory_start`. Record and retrieve with `life_memory_record`
 and `life_memory_query`; develop ongoing processes through the ordinary model
 revision tools. Useful memories are captured within the chosen scope, without
 approval for each entry. Persisting across restart requires `LIFE_SIM_STATE_FILE`.
@@ -62,7 +88,7 @@ See [the memory guide](../docs/MEMORY.md) for attribution, temporal context,
 correction and scope boundaries.
 
 For **human authorship**, choose purpose `human_author_feedback`, with the
-storytelling add-on enabled. `life_story_feedback` prepares a read-only task
+`storytelling-pipeline` add-on enabled. `life_story_feedback` prepares a read-only task
 from supplied text or an exact graph/root. The human writes and decides; the
 LLM explains its feedback without taking over or rewriting unless asked. See
 [the feedback guide](../docs/HUMAN_AUTHOR_FEEDBACK.md).
@@ -263,7 +289,7 @@ as optional reference resources, alongside the operational
 the Decision compilation convention, the optional
 [`Narrative Understanding Graph`](../docs/NARRATIVE_UNDERSTANDING_GRAPH.md)
 protocol, and checked examples.
-`life_modeling_context` returns their SHA-256 digests and
+With `construction-archive`, `life_modeling_context` returns their SHA-256 digests and
 an operational entry for creative story, source reconstruction,
 person-reflection, observation, forecasting, counterfactual work, memory, and
 human-author feedback. The
@@ -279,8 +305,13 @@ Results do not repeat what this server already sent. A write result sends the st
 questions, the scope note and the guidance in full once, then points to them and says how
 far back the full text was sent; the full text goes out again after four pointers and after
 a read that starts the work over, and `life_context_reset` returns it at any time. The
-importance report keeps the scales a call touched in full and the others as counts. Nothing
-else is shortened. `MEANING_MODEL_LEAN_RESULTS=off` restores complete results.
+importance report keeps the scales a call touched in full and the others as counts.
+
+A write replies in short form: every count, the report's first two directions whole (where
+the pass stands, and what the new values show), every contradiction, and three of the open
+questions. Nothing is dropped from the model, and `life_model_questions` returns the whole
+report and every question at any time. `MEANING_MODEL_REPLIES=full` restores the long
+replies, and `MEANING_MODEL_LEAN_RESULTS=off` restores complete results.
 
 Every fresh agent, including a delegated agent, begins with
 `life-sim://guide/start-here` (what the tool is for and how to work in it) and the
@@ -349,6 +380,12 @@ The model tools expose immutable typed profiles:
   file that `definitionFile` names, and a summary too large on its own lists the
   first ids of each list, with `listsCut` counting them all and the whole
   summary in the file `listsComplete` names.
+  It also looks things up without reading the model whole: `ids` returns exact
+  records as the model stores them, with what each refers to and what refers to
+  it; `text` searches every record by words, one line per match; `from` and `to`
+  keep the records of a span of time; `collections` lists one kind of record;
+  `series` reads a series of readings whole (question, answers, every reading
+  and the gaps), or lists them all when empty.
 - `life_model_export` writes a snapshot of one stored model revision, its
   complete definition, to a new local JSON file (never over an existing one). It
   first checks that the file's text validates to the model's hash, and writes
@@ -501,6 +538,8 @@ authority. They neither prove causal chronology nor create executable laws.
 A `realizes_forecast` relation links a direction Cut's parent event to the
 continuation that was built; its `forecast_answer` names the Cut and the
 realized answer key, remainder included, and each Cut has at most one.
+`life_events_record` writes it from `realizes: { cut, answer }` on the Event that
+carries out the drawn answer.
 The collection is omitted by Rust when empty, preserving pre-extension model
 hashes when no event relations are supplied.
 
@@ -890,7 +929,7 @@ parallel manuscript or model. Use `life_story_author_record` for authoring
 material and concise Understanding Nodes. Numerical exploration and revision
 persist their results directly; neither accepts them as world facts.
 
-Start the server with `MEANING_MODEL_ADDONS=storytelling` to enable the
+Start the server with `MEANING_MODEL_ADDONS=storytelling-pipeline` to enable the
 bundled tools, the `life-sim://addon/storytelling` resource, and the
 `life_story_scene_start`, `life_story_structure_explore`,
 `life_story_purpose_review`, `life_story_deepen`, `life_story_feedback` and
@@ -1182,7 +1221,7 @@ Read the [storytelling add-on guide](../profiles/STORYTELLING_ADDON.md) for
 the workflow and client configuration. To enable it from a source checkout:
 
 ```sh
-LIFE_SIM_STATE_FILE=/absolute/private/path/meaning-model.sqlite MEANING_MODEL_ADDONS=storytelling npm start
+LIFE_SIM_STATE_FILE=/absolute/private/path/meaning-model.sqlite MEANING_MODEL_ADDONS=storytelling-pipeline npm start
 ```
 
 Restart the MCP server after changing its environment. The add-on is bundled
@@ -1258,7 +1297,7 @@ Coherence, equivalence and whether an idea works remain the caller's judgments.
 
 ## Opt-in forecasting add-on
 
-Forecasting is a mode any work can pull in. Pass `modes: ["forecasting"]` to
+Forecasting can be part of any work. With `construction-archive`, pass `modes: ["forecasting"]` to
 `life_modeling_context` with your purpose, and the context says what forecasting
 means there: in a story, a person's life, a market or a memory of a user.
 Forecasts themselves need no add-on.
@@ -1287,7 +1326,8 @@ serves. See the [forecasting add-on guide](../profiles/FORECASTING_ADDON.md).
 
 Start with `life_general_modeling_start`. The general workflow supports
 domain-defined processes across technology, adoption, institutions, markets,
-physical systems and other applications. `life_world_model_build` constructs
+physical systems and other applications. The `estimation` add-on provides
+`life_world_model_build`, which constructs
 the initial model and graph from a compact scaffold. Its required context review
 starts with the enclosing system and longer-term developments before focal
 processes; represented context, unknowns and justified exclusions become
@@ -1415,21 +1455,21 @@ Set `LIFE_SIM_STATE_FILE` in every client configuration to the same private
 absolute database path, outside `node_modules`. Its parent directory must exist;
 the engine creates the database on its first successful write. Keep that path
 when upgrading and run only one server process per database. Check
-`life_engine_status` to confirm durable storage before creating work you want to
-keep. Starting without the variable is an in-memory session that ends with the
+`persistence.durableGraphRecords` in the reply from `life_saved_work_list`
+before creating work you want to keep. It must be `true` for durable storage. Starting without the variable is an in-memory session that ends with the
 process.
 
 Ask the assistant to call `life_saved_work_list` with the work's original
 `accessScopes`, page through visible graph-backed branch heads, and select the
-intended exact revision. Use `life_construction_replay` and `life_model_outline`
+intended exact revision. Use `life_understanding_read` in `reenter` mode and `life_model_outline`
 before continuing. The catalog does not enumerate models without a graph or work
 hidden by those scopes; reuse the same scopes on subsequent reads and edits.
-Develop and review through MCP, including `life_story_deepen` when the storytelling
-add-on is enabled. Save text, model refinements, and reasoning in the graph, then
+Develop and review through MCP, including `life_story_deepen` with
+`storytelling-pipeline`. Save text, model refinements, and reasoning in the graph, then
 open the resulting revision with `life_model_viewer_open`. Opening a local viewer
 does not publish the model, and its link lasts only for that MCP process.
 
-For a portable backup of a substantial book, call `life_construction_export`
+For a portable backup, enable `construction-archive` and call `life_construction_export`
 with its exact `graphHash`, scopes covering the complete retained graph history,
 and `destinationPath`, for example
 `/absolute/private/path/backups/story-2026-09-27.json`. The destination must be an

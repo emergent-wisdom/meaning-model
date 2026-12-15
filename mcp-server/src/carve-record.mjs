@@ -11,10 +11,11 @@
 // divides and the process each part is (carve-index.mjs), short lines name each verdict, and the reasons, which can be
 // long, live only in the notes, since every text field of the meaning layer holds at most 1,024 bytes.
 import { createHash } from 'node:crypto';
+import { FILED_FOR_NOW } from './process-root.mjs';
 import * as z from 'zod/v4';
 import { applyModelChange } from './model-change.mjs';
 import { readGraph, recordUnderstanding } from './construction-record.mjs';
-import { rebindNarrativeGraph } from './narrative-rebind.mjs';
+import { boundGraphResult, rebindNarrativeGraph } from './narrative-rebind.mjs';
 import { resolveAppendHead } from './graph-head.mjs';
 import { boundLists } from './bounded-lists.mjs';
 import { stringifyJson } from './exact-json.mjs';
@@ -142,6 +143,8 @@ export function carveChange(previous, input) {
   const cuts = new Map((mm.abstract_cuts ?? []).map((cut) => [cut.id, cut]));
   const processes = new Set((previous.processes ?? []).map((process) => process.id));
   const parentOf = new Map((previous.decomposition ?? []).map((edge) => [edge.child, edge.parent]));
+  // A membership view says where a process sits for now (process-root.mjs): life_values_record files it elsewhere.
+  const forNow = new Set((previous.decomposition ?? []).filter((edge) => edge.kind === FILED_FOR_NOW).map((edge) => edge.child));
   const wholeId = input.concept.id;
   const label = input.concept.label ?? concepts.get(wholeId)?.label ?? clipBytes(input.frame.concept, 300);
   const cutId = input.cutId ?? `carve.${wholeId}`;
@@ -324,7 +327,7 @@ export function carveChange(previous, input) {
     if (!processes.has(part.processId)) return { ...part, process: 'to open' };
     const current = parentOf.get(part.processId) ?? null;
     if (!input.concept.process || current === input.concept.process) return { ...part, process: 'open' };
-    return { ...part, process: current ? 'to move' : 'to file', currentParent: current };
+    return { ...part, process: current && !forNow.has(part.processId) ? 'to move' : 'to file', currentParent: current };
   });
   return { change, plan: { cutId, conceptId: wholeId, label, cutRecorded, previousCut, besides, ascent, climb, parts: placed, kinds,
     frontier: others('frontier'), merged: others('merged'), routed: others('routed'), dropped: others('dropped'), judged,
@@ -582,6 +585,7 @@ async function recordWholeCarve(service, raw) {
   // id, and nothing is thrown once the model revision is registered: a failed step says what to call next.
   const scopes = [...new Set(input.graph.accessScopes)].sort();
   let graphHash = input.graph.graphHash;
+  let check;
   if (revised) {
     try {
       // A retry, even after later carves moved the graph on, rebinds from the revision its first attempt rebound (the
@@ -592,6 +596,7 @@ async function recordWholeCarve(service, raw) {
       const rebound = await rebindNarrativeGraph(service, { requestId: `${input.requestId}:rebind`, graphHash: head.graphHash, modelHash, accessScopes: scopes, reason: clipBytes(`Carve of ${plan.label}: ${input.reason}`, 4_000) })
         .catch((error) => { if (/already bound to this model/u.test(error.message)) return { graphHash: head.graphHash }; throw error; });
       graphHash = rebound.graphHash;
+      check = rebound.revisionCheck;
     } catch (error) {
       return { ...result, partial: true, failure: { stage: 'rebind', message: error.message },
         next: [`The model revision is registered (${modelHash}), but the graph was not rebound: rebind it with life_narrative_rebind to ${modelHash}, then call life_carve_record again with the same input on previousModelHash ${input.previousModelHash} and a new requestId to record the notes, or record them with life_understanding_record.`, ...next] };
@@ -619,7 +624,9 @@ async function recordWholeCarve(service, raw) {
       written = await recordUnderstanding(service, { graphHash: at, requestId: index ? `${input.requestId}:notes-${index + 1}` : `${input.requestId}:notes`, accessScopes: scopes, holder: input.holder, notes: batch });
       at = written.graphHash; noteIds.push(...written.nodeIds);
     }
-    return { ...result, graph: { graphHash: written.graphHash, previousGraphHash: input.graph.graphHash, rebound: Boolean(revised), noteIds, understandingRootId: written.understandingRootId } };
+    const done = { ...result, graph: { graphHash: written.graphHash, previousGraphHash: input.graph.graphHash,
+      rebound: Boolean(revised), noteIds, understandingRootId: written.understandingRootId } };
+    return revised ? boundGraphResult(done, check) : done;
   } catch (error) {
     const failed = { ...result, partial: true, failure: { stage: 'notes', message: error.message }, graph: { graphHash: written?.graphHash ?? graphHash, previousGraphHash: input.graph.graphHash, rebound: Boolean(revised), noteIds },
       next: [`The model revision is registered and the graph rebound, but ${noteIds.length ? 'not all of the notes were recorded' : 'the notes were not recorded'}: call life_carve_record again with exactly the same input, requestId ${input.requestId} included. It returns the stored revision and records what is missing.`, ...next] };

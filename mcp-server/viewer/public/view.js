@@ -29,7 +29,7 @@ import { typedScalarTrajectories } from './scalar-trajectories.js';
 import { buildModelGraph } from './model-graph.js';
 import { readingActs, actShares, actCounts } from './lens-readings.js';
 import { bigNamesOn, namePlace, nameHeight, screenHeight } from './character-names.js';
-import { readerInline } from './reader-markdown.js';
+import { renderReaderBlocks } from './reader-markdown.js';
 import { onPlainClick } from './pointer-click.js';
 import { curationAt, openingLevel } from './view-settings.js';
 import { createFrameGate } from './frame-gate.js';
@@ -2430,16 +2430,10 @@ function hud() {
 // Reading always opens the complete manuscript; neither playback clock filters the text.
 const readerUnits = () => data.story?.units ?? [];
 function renderReader(unitId = null) {
-  const body = document.getElementById('reader-body'); body.replaceChildren(); let target = null; const units = readerUnits(unitId); readerShown = units.length;
+  const body = document.getElementById('reader-body'); const units = readerUnits(unitId); readerShown = units.length;
   const findPart = (parts) => { for (const part of parts) { if (part.unit.id === unitId) return part; const found = findPart(part.children ?? []); if (found) return found; } return null; };
   const part = findPart(storyRoots); const targetId = part?.renderedUnitIds?.[0] ?? unitId;
-  // Paragraphs are separated by a blank line, whatever the line endings (texts imported from files often use CRLF).
-  for (const unit of units) unit.text.replace(/\r\n?/g, '\n').split(/\n[ \t]*\n\s*/).map((part) => part.trim()).filter(Boolean).forEach((block, i) => {
-    const heading = block.match(/^(#{1,4})\s+([\s\S]*)$/);
-    const element = document.createElement(heading ? `h${heading[1].length}` : 'p');
-    element.innerHTML = readerInline(heading && heading[1].length === 1 && unit.role === 'document_root' ? titleText : heading ? heading[2] : block); element.dataset.nodeId = unit.id; body.append(element);
-    if (unit.id === targetId && i === 0) target = element;
-  });
+  const target = renderReaderBlocks(body, units, { title: titleText, targetId });
   document.getElementById('reader-status').textContent = part ? `Full story · ${part.title ?? part.unit.title ?? part.unit.id}` : 'Full story · Complete manuscript';
   // A model built from an existing text reads that text: its imported pages, not prose the model wrote.
   if (data.story?.source) document.querySelector('#reader .source').textContent = `${data.story.source.title ?? 'The source text'}, as imported into the model, page by page. Both playback clocks leave every part readable.`;
@@ -2447,15 +2441,25 @@ function renderReader(unitId = null) {
   scroll.style.scrollPaddingTop = `${document.querySelector('#reader .reader-head')?.getBoundingClientRect().height ?? 0}px`;
   if (target) target.scrollIntoView({ block: 'start' }); else scroll.scrollTop = 0;
 }
-document.getElementById('read').addEventListener('click', () => { if (!temporalActive) return; document.getElementById('reader').hidden = false; renderReader(); });
-document.getElementById('reader-start').addEventListener('click', () => { if (temporalActive) renderReader(); });
-document.getElementById('reader-close').addEventListener('click', () => { if (!temporalActive) return; document.getElementById('reader').hidden = true; });
-addEventListener('keydown', (event) => { if (event.key === 'Escape') document.getElementById('reader').hidden = true; });
-// Full view: the story across the whole window. Download: the whole story as the Meaning Model renders it, as Markdown.
+document.getElementById('read').addEventListener('click', () => { if (temporalActive) openReader(); });
 const readerPanel = document.getElementById('reader');
-function fullReader(on) { readerPanel.classList.toggle('full', on); setText('reader-full', on ? 'Side view' : 'Full view'); syncURL(); }
+function openReader(unitId = null) {
+  readerPanel.hidden = false;
+  renderReader(unitId);
+  syncURL(true);
+}
+function closeReader() {
+  if (readerPanel.hidden) return;
+  readerPanel.hidden = true;
+  syncURL(true);
+}
+document.getElementById('reader-start').addEventListener('click', () => { if (temporalActive) renderReader(); });
+document.getElementById('reader-close').addEventListener('click', () => { if (temporalActive) closeReader(); });
+addEventListener('keydown', (event) => { if (temporalActive && event.key === 'Escape') closeReader(); });
+// Full view: the story across the whole window. Download: the whole story as the Meaning Model renders it, as Markdown.
+function fullReader(on) { readerPanel.classList.toggle('full', on); setText('reader-full', on ? 'Side view' : 'Full view'); syncURL(true); }
 document.getElementById('reader-full').addEventListener('click', () => { if (temporalActive) fullReader(!readerPanel.classList.contains('full')); });
-addEventListener('keydown', (event) => { if ((event.key === 'f' || event.key === 'F') && !readerPanel.hidden && !event.metaKey && !event.ctrlKey) fullReader(!readerPanel.classList.contains('full')); });
+addEventListener('keydown', (event) => { if (temporalActive && (event.key === 'f' || event.key === 'F') && !readerPanel.hidden && !event.metaKey && !event.ctrlKey) fullReader(!readerPanel.classList.contains('full')); });
 document.getElementById('reader-download').addEventListener('click', () => {
   if (!temporalActive) return;
   const units = data.story?.units ?? []; const markdown = `${units.map((unit) => String(unit.text ?? '').trim()).filter(Boolean).join('\n\n')}\n`;
@@ -2544,7 +2548,7 @@ document.getElementById('reading-track').hidden = !storyParts.length;
 const hasDocumentSpans = appendDocumentSpans(document.getElementById('strip'), data.documentProjection);
 const hasDocumentProcesses = appendDocumentProcesses(document.getElementById('strip'), data.documentProjection, {
   onSelect: (id) => window.modelViewer?.selectRecord({ kind: 'narrative', id }),
-  onRead: (id) => { document.getElementById('reader').hidden = false; renderReader(id); },
+  onRead: (id) => openReader(id),
 });
 const hasReadingPosition = storyParts.length > 0 || hasDocumentSpans || hasDocumentProcesses;
 const readingToggle = document.getElementById('reading-toggle');
@@ -2614,10 +2618,10 @@ function selectStoryPart(part) {
   publishRecord({ kind: 'narrative', id: part.unit.id });
   stop(); selectedPart = part; selectedEventIds.clear();
   for (const tell of part.unit.tells ?? []) selectedEventIds.add(tell.eventId);
-  document.getElementById('reader').hidden = true;
+  closeReader();
   showThoughts(true); apply(); syncStrip(); extrasDirty = true;
   const read = document.createElement('button'); read.className = 'tool part-read'; read.textContent = 'Read this part';
-  read.addEventListener('click', () => { document.getElementById('reader').hidden = false; renderReader(part.unit.id); });
+  read.addEventListener('click', () => openReader(part.unit.id));
   const partInfo = partLines(part, false);
   const lines = partInfo.slice(0, 2).map(([cls, text]) => tipLine(cls, text));
   lines.push(read, tipLine('a', part.children.length
@@ -2636,7 +2640,12 @@ function selectStoryPart(part) {
   lines.push(disclosure);
   showDetails(lines);
 }
-if (params.has('read')) { document.getElementById('read').click(); if (params.get('read') === 'full') fullReader(true); }
+// The shared viewer loads this module before activating it, when clicks are ignored.
+// Restore the requested reader once, without reopening it on later view changes.
+if (params.has('read') && readerUnits().length) {
+  openReader();
+  if (params.get('read') === 'full') fullReader(true);
+}
 
 const thoughtsButton = document.getElementById('thoughts');
 const showThoughts = (on, explicit = true) => { if (explicit) setLayerVisibility('notes', on); else if (on) opt.show.add('notes'); else opt.show.delete('notes'); mind.visible = on; thoughtsButton.classList.toggle('on', on); thoughtsButton.setAttribute('aria-pressed', String(on)); thoughtsButton.textContent = 'Documents & notes'; if (!on) tip.hidden = true; syncPanel(); syncURL(); dirty = true; };
@@ -3182,7 +3191,7 @@ numbersButton.addEventListener('click', () => {
 addEventListener('keydown', (event) => { if (event.key === 'Escape') hideDetails(); });
 onPlainClick(renderer.domElement, (event) => {
   if (!temporalActive) return;
-  if (litUnit) { document.getElementById('reader').hidden = false; renderReader(litUnit.id); return; }
+  if (litUnit) { openReader(litUnit.id); return; }
   pointerAt = { x: event.clientX, y: event.clientY }; hoveredAt = null; quietAt = null; hover();
   // With the panel open, a click on the field itself (a curtain, the ground) lets the selection go rather than pinning the
   // next reading, and so does the same light, bar or link again; the second click of a double-click keeps it.

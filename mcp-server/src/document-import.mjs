@@ -21,7 +21,7 @@ export const documentImportSchema = z.object({
   parentNodeId: id.optional().describe('Visible container in the exact existing graph. Required with graphHash.'),
   accessScopes: z.array(id).max(64).default([]),
   recordedBy: id.default('calling_agent'),
-  targetBytes: z.number().int().min(256).max(65_536).default(4_000).describe('Approximate segment size in UTF-8 bytes. Prefer paragraph boundaries; split long passages at words, then code points.'),
+  targetBytes: z.number().int().min(256).max(65_536).default(4_000).describe('Approximate UTF-8 bytes per segment. For close reading use a smaller target such as 1200 so different moments can take different notes. Prefer paragraph breaks, then words and code points.'),
 }).strict().refine((input) => (input.text !== undefined) !== (input.sourcePath !== undefined), 'Supply exactly one of text or sourcePath.')
   .refine((input) => Boolean(input.modelHash) !== Boolean(input.graphHash), 'Supply exactly one of modelHash or graphHash.')
   .refine((input) => Boolean(input.graphHash) === Boolean(input.parentNodeId), 'graphHash and parentNodeId must be supplied together.');
@@ -93,14 +93,19 @@ export async function importDocument(service, raw) {
     ...(distributor ? { notices: ['This text or its label names Project Gutenberg, whose license applies while its name is attached. To use the public-domain text freely, import it again without their header, footer and name, describing the source by author, title and first publication; otherwise keep their license with the text wherever it is shown.'] } : {}),
     firstSegmentId: segmentId(0), lastSegmentId: segmentId(segments.length - 1),
     accessScopes: documentScopes, worldMutation: false,
-    read: { tool: 'life_narrative_query', arguments: { graphHash: stored.graphHash, mode: 'neighborhood',
-      centerNodeId: segmentId(0), depth: 0, includeContent: true, accessScopes: documentScopes } },
-    nextStep: 'Read source segments with life_narrative_query and link interpretations or modeled processes to their IDs. Source text is excluded from manuscript rendering and training; it is not accepted world state. Preserve this import graphHash for exact reconstruction. Existing narrative edits can split segments further at blank-line boundaries while retaining their original parent text.' };
+    segmentIndex: segments.slice(0, 32).map(({ startByte, endByte }, i) => ({ nodeId: segmentId(i), startByte, endByte })),
+    moreSegments: Math.max(0, segments.length - 32),
+    read: { tool: 'life_understanding_read', arguments: { graphHash: stored.graphHash,
+      nodeIds: [segmentId(0)], accessScopes: documentScopes } },
+    nextStep: 'Use life_understanding_read with nodeIds to inspect exact segments. The index gives UTF-8 byte ranges with exclusive ends. IDs continue in order up to lastSegmentId. ' +
+      'In life_understanding_record link a local observation to the segment or segments that support it with about: [{nodeId, why}]. Use the document ID for a claim about the whole source. ' +
+      'If different paragraphs need separate notes, life_narrative_edit can split a segment at blank lines. Link to the new child IDs and use the new graphHash. ' +
+      'Keep the import graphHash for exact reconstruction. Source text is excluded from manuscript rendering and training. It is evidence to interpret, never automatically accepted world state.' };
 }
 
 export function registerDocumentImportTools(server, service, { toolResult }) {
   server.registerTool('life_document_import', {
-    description: 'Load a whole UTF-8 book or document and automatically split it into ordered, typed source nodes in one atomic graph write. Supply text or an explicit local sourcePath, a documentId and title, and either modelHash or graphHash plus parentNodeId. Paragraph grouping and long-passage splitting are deterministic and preserve every byte; no AI or estimator is used. The document.source root and document.segment nodes carry source hashes and byte positions, keep access scopes, and are excluded from manuscript rendering and training. Imported words are source material, not accepted facts or world Events. Read them with life_narrative_query; ordinary graph links and immutable narrative edits remain available.',
+    description: 'For a text you did not write, such as a book to read or a source; your own text goes in with life_passage_write, passage by passage. Load a whole UTF-8 book or document and automatically split it into ordered, typed source nodes in one atomic graph write. Supply text or an explicit local sourcePath, a documentId and title, and either modelHash or graphHash plus parentNodeId. Paragraph grouping and long-passage splitting are deterministic and preserve every byte; no AI or estimator is used. The document.source root and document.segment nodes carry source hashes and byte positions, keep access scopes, and are excluded from manuscript rendering and training. Imported words are source material, not accepted facts or world Events. Read exact segments with life_understanding_read. Choose targetBytes for the detail you need. Link notes to specific segments and split further with life_narrative_edit when warranted.',
     inputSchema: documentImportSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async (input) => toolResult(await importDocument(service, input)));

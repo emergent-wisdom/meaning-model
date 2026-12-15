@@ -810,14 +810,15 @@ The relationship between two people (met → close → strained → ended or kep
 
 ## Part 3. A person
 
-A person is a Thing whose life is its lifecycle Event, from birth to death. `person_scaffold`
-(`life_profile_compile`) gives every person the life Event and the nine slow processes at once. Use it for
-**every person** who matters to the work, principal or secondary, then go much further.
+A person is a Thing whose life is its lifecycle Event, from birth to death. `life_people_record` gives every
+person the life Event and the nine slow processes at once, in one small call with first guesses of their values;
+`person_scaffold` (`life_profile_compile`) is the alternative. Use one for **every person** who matters to the work,
+principal or secondary, then go much further.
 
 ```
 A PERSON (birth → death)
 │
-├── IS: the slow processes, values across the whole life (person_scaffold gives the first nine)
+├── IS: the slow processes, values across the whole life (life_people_record or person_scaffold gives the first nine)
 │   ├── body
 │   │   ├── health (0–10, anchored; days a month unable to work), and a Cut over their ordinary
 │   │   │   capacity: healthy functioning / illness burden
@@ -1313,7 +1314,7 @@ You may do more, and change any category, but leave at least the following.
 
 | What | At least |
 |---|---|
-| Every person who appears more than in passing | A life from birth to death (or to the end of the model). The nine slow processes (`person_scaffold` gives them) plus speech, each with values across the life. At least one process of their own. Cuts read over the life, in every period, for what they want, how they see their wants' fulfilment, what they see as threatened and what they feel. The coverage report checks this for every person in a story and names what each one lacks; the pass is not done until no one lacks anything. Every scale is anchored and every Cut divides a named pool (the number test). |
+| Every person who appears more than in passing | A life from birth to death (or to the end of the model). The nine slow processes (`life_people_record` or `person_scaffold` gives them) plus speech, each with values across the life. At least one process of their own. Cuts read over the life, in every period, for what they want, how they see their wants' fulfilment, what they see as threatened and what they feel. The coverage report checks this for every person in a story and names what each one lacks; the pass is not done until no one lacks anything. Every scale is anchored and every Cut divides a named pool (the number test). |
 | Every principal | Everything above, plus in every period and every chapter: framing, deciding, body, days and speech register. A change arc for every shock. A drawn decision Cut for every consequential choice. At least two lenses on their acts. Their reading of the other principals. Their places over time. |
 | Every relationship between principals | A relationship Thing: closeness, trust each way, what flows between them, its conflicts. |
 | Every institution, machine, document or market the story turns on | A lifecycle, opened into its parts. Its processes are followed over the story's span and before it. |
@@ -1347,13 +1348,16 @@ subcategories, read at regular intervals, the Events that moved them, and the pe
 
 | Record | Tool |
 |---|---|
-| A person's life Event and nine slow processes | `life_profile_compile` with `person_scaffold` |
+| A person's life Event and nine slow processes | `life_people_record`, or `life_profile_compile` with `person_scaffold` |
 | A shock with anticipation, focal change and adaptation | `life_profile_compile` with `change_arc_scaffold` |
-| A Thing (an institution, a machine) or a relationship | `life_profile_compile` with `thing_scaffold`, `relationship_scaffold` |
+| A Thing that is not a person (an institution, a household, a machine, a document), within the larger Thing it is part of | `life_events_record` with `things`; or `life_profile_compile` with `thing_scaffold` |
+| A place, the place an Event happens in, and where each one stands there | `life_events_record`: `things` of kind `place` (with a `frame`), `place` on the Event, `at` on each one in it |
+| A relationship as a Thing | `life_profile_compile` with `relationship_scaffold` |
 | A carve: its frame, climb, verdicts, abstract cut and synthesis | `life_carve_record` |
 | An answer to the breadth check: linked, followed by a process, or not followed and why | `life_breadth_record` |
 | A whole-tree review: the tree read whole, and what it opened or why nothing more | `life_breadth_record` with candidate `tree:whole` |
-| Events, concepts, places | `life_model_register`, `life_model_revise` |
+| An area of the review of areas: what was found there, and what is left for a later round | `life_breadth_record` with candidate `area:<key>`, answer `modeled`, `later` with `plan`, or `not_modeled` |
+| Events, concepts | `life_events_record` for Events; `life_model_register`, `life_model_revise` |
 | Values of many processes at once, including a feeling's intensity or a want's strength | `life_values_record` |
 | A series of Cuts (wants, outlook, feelings, attention…) | `life_series_record` |
 | A Cut over a change that adds up, its answers naming the cause Events | `life_series_record` with `refersTo` |

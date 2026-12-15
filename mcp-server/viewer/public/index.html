@@ -178,8 +178,8 @@
   .reader.full .reader-scroll { padding: 0 max(24px, calc((100vw - 760px) / 2)) 120px; }
   .reader.full .reader-head { margin-right: 0; }
   .reader .source { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--muted); font-size: 13px; margin-bottom: 28px; }
-  .reader h1 { font-size: 36px; line-height: 1.15; font-weight: 600; margin: 0 0 28px; } .reader h2 { font-size: 23px; font-weight: 600; margin: 2.2em 0 0.8em; }
-  .reader p { margin: 0; text-indent: 1.5em; } .reader h1 + p, .reader h2 + p { text-indent: 0; }
+  .reader h1 { white-space: normal; overflow-wrap: anywhere; text-wrap: balance; font-size: 36px; line-height: 1.15; font-weight: 600; margin: 0 0 28px; } .reader h2 { font-size: 23px; font-weight: 600; margin: 2.2em 0 0.8em; }
+  .reader p { margin: 0; text-indent: 1.5em; overflow-wrap: anywhere; } .reader h1 + p, .reader h2 + p { text-indent: 0; }
   @media (max-width: 640px) { .reader, .reader.full { font-size: 17px; } .reader .reader-scroll, .reader.full .reader-scroll { padding: 0 16px 80px; } .reader-head { margin-right: 0; } }
   .label { color: var(--ink-2); font-size: 12px; white-space: nowrap; text-shadow: 0 0 1px #000, 0 0 2px #000, 0 0 3px #000, 0 0 6px #000; }
   .label.row { font-size: 13px; color: #e9e8e2; pointer-events: auto; cursor: default; }

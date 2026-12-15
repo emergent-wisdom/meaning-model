@@ -132,7 +132,7 @@ export const meaningModelCollections = Object.freeze([
   'cause_assessments',
 ]);
 
-function meaningRecordId(collection, record) {
+export function meaningRecordId(collection, record) {
   if (collection === 'context_roots') return record.event_id;
   if (collection === 'temporal_cut_recompositions') return record.parent_cut_id;
   return record.id;
@@ -644,7 +644,7 @@ function validateMeaningFilters({ text, from, to, fields }) {
 }
 
 // The words a record says about itself: every string it holds except hashes, lower-cased, in one string.
-function recordWords(definition) {
+export function recordWords(definition) {
   const parts = [];
   const walk = (value) => {
     if (typeof value === 'string') { if (!/^[a-f0-9]{64}$/u.test(value)) parts.push(value); return; }
@@ -658,7 +658,7 @@ function recordWords(definition) {
 // Whether a record falls in the times from..to (both included). An interval is half-open, [start, end), as in the
 // grammar, so it falls in them when it starts by `to` and ends after `from`; a moment (start equal to end) when it lies
 // between them.
-function recordInTime(definition, from, to) {
+export function recordInTime(definition, from, to) {
   const low = from ?? -Infinity, high = to ?? Infinity;
   const interval = definition?.interval;
   if (interval && Number.isFinite(interval.start) && Number.isFinite(interval.end)) {
@@ -671,7 +671,7 @@ function recordInTime(definition, from, to) {
 }
 
 // One line per record: what it is called, when and where, and the start of what it says.
-function recordSummary(collection, definition) {
+export function recordSummary(collection, definition) {
   const first = (...values) => values.find((value) => typeof value === 'string' && value.trim());
   const name = first(definition.boundary, definition.label, definition.question, definition.title, definition.audience);
   const said = first(definition.description, definition.meaning, definition.contrast, definition.reason, definition.differentia?.[0]);
@@ -2463,10 +2463,22 @@ export class LifeSimulationService {
     try { return { previousGraphHash: JSON.parse(existing.canonicalPayload).previousGraphHash }; } catch { return null; }
   }
 
+  // Likewise for a revision by change; when that revision bound the graph to another model, which one.
   narrativeRevisionReceipt(requestId) {
     const existing = this.narrativeReceipts.get(`revise-narrative-graph-by-delta:${requestId}`);
     if (!existing) return null;
-    try { return { previousGraphHash: JSON.parse(existing.canonicalPayload).previousGraphHash }; } catch { return null; }
+    try {
+      const payload = JSON.parse(existing.canonicalPayload);
+      const boundTo = payload.delta?.source?.model_hash;
+      return { previousGraphHash: payload.previousGraphHash, ...(typeof boundTo === 'string' ? { sourceModelHash: boundTo } : {}) };
+    } catch { return null; }
+  }
+
+  // The model revision a request id already made here, and the revision it was made from.
+  async modelRevisionReceipt(requestId) {
+    const existing = this.modelReceipts.get(`revise-model:${requestId}`);
+    if (!existing) return null;
+    try { const { modelHash, previousModelHash } = await existing.promise; return { modelHash, previousModelHash }; } catch { return null; }
   }
 
   // Every revision of one graph (or of all graphs) in operation order, with branch points and heads.
@@ -2480,6 +2492,7 @@ export class LifeSimulationService {
     graphHash,
     mode,
     includeContent = false,
+    includeViewerHistory = false,
     centerNodeId = null,
     depth = 1,
     direction = 'both',
@@ -2502,6 +2515,11 @@ export class LifeSimulationService {
       ...(mode === 'skeleton' ? {} : { include_content: includeContent }),
       ...(expectedGraphHash === null ? {} : { expected_graph_hash: expectedGraphHash }),
     };
+    // The local viewer alone requests changes. Older engines return only the
+    // ordinary projection, so they continue to work revision by revision.
+    if (includeViewerHistory && mode === 'full' && includeContent && (await this.initialize()).narrative_understanding_graph?.viewer_history) {
+      narrativeQuery.include_viewer_history = true;
+    }
     if (mode === 'neighborhood') {
       ensureBoundedNonemptyString(centerNodeId, 'centerNodeId');
       if (!Number.isInteger(depth) || depth < 0 || depth > MAX_GRAPH_NEIGHBORHOOD_DEPTH) {

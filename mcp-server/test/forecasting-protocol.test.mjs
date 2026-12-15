@@ -11,7 +11,7 @@ const branchTools = ['life_future_fork', 'life_future_list', 'life_future_load',
 
 async function connect(t, addons) {
   const client = new Client({ name: 'forecasting-addon-protocol-test', version: '0.1.0' });
-  const env = { ...process.env };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full' };
   delete env.MEANING_MODEL_ADDONS;
   if (addons) env.MEANING_MODEL_ADDONS = addons;
   t.after(() => client.close());

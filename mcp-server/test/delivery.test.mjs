@@ -11,6 +11,7 @@ import test from 'node:test';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { readFile } from 'node:fs/promises';
+import { openingOf, toolsWithGuides } from '../src/tool-guides.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const ADDON_SETS = ['', 'storytelling', 'forecasting', 'alien', 'storytelling,forecasting,alien'];
@@ -21,7 +22,7 @@ const RESULT_CHARACTERS = { life_modeling_context: 100_000, life_modeling_read: 
 
 async function connect(t, environment = {}) {
   const client = new Client({ name: 'delivery-test', version: '1' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '', ...environment };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '', ...environment };
   delete env.LIFE_SIM_STATE_FILE;
   if (!('MEANING_MODEL_INSTRUCTIONS' in environment)) delete env.MEANING_MODEL_INSTRUCTIONS;
   delete env.MEANING_MODEL_SIMPLE;
@@ -59,10 +60,17 @@ test('the long-text tools declare a result size that holds the context and a gui
   }
   const page = await client.callTool({ name: 'life_modeling_read', arguments: { uri: 'life-sim://theory/meaning-model', maxCharacters: 90_000 } });
   assert.ok(shown(page) < 100_000, `the largest guide page fits the declared size (${shown(page)})`);
-  assert.match(page.structuredContent.continues, /^This page ends at character 90000 of \d+: read on with offset 90000\.$/u, 'a page that is not the last says so');
+  assert.match(page.structuredContent.continues, /^This page ends at character 90000 of \d+: read on with offset 90000\.( Still ahead: .+\.)?$/u, 'a page that is not the last says so');
   const breakdown = await client.callTool({ name: 'life_modeling_read', arguments: { uri: 'life-sim://guide/process-breakdown', maxCharacters: 90_000 } });
   assert.equal(breakdown.structuredContent.nextOffset, null, 'the process breakdown comes whole in one page');
   assert.equal(breakdown.structuredContent.continues, undefined);
+  // A first page of it names what lies ahead: the person's tree and the least depth are in its second half, and a
+  // reader who stops at the first page should know them by name.
+  const first = await client.callTool({ name: 'life_modeling_read', arguments: { uri: 'life-sim://guide/process-breakdown', maxCharacters: 30_000 } });
+  assert.match(first.structuredContent.continues, /^This page ends at character 30000 of \d+: read on with offset 30000\. Still ahead: /u);
+  assert.match(first.structuredContent.continues, /Part 3\. A person; Part 4\. The inner life, in numbers; /u);
+  assert.match(first.structuredContent.continues, /Part 8\. The minimum: at least this; /u);
+  assert.ok(first.structuredContent.continues.length < 700, `${first.structuredContent.continues.length} characters`);
 });
 
 const PURPOSES = ['creative_story', 'source_reconstruction', 'person_reflection', 'observation', 'forecasting', 'counterfactual', 'agent_memory', 'user_memory', 'human_author_feedback'];
@@ -131,6 +139,29 @@ test('a long description lives whole in a guide that its short description names
     const guide = await readWhole(client, uri);
     assert.ok(guide.includes(full), `${name}: its guide holds the whole of its 0.12.1 description`);
   }
+});
+
+// A description cut short by rule, with no short one written for it, is the complete description's own opening. In
+// 0.19.0 the ? of an optional field counted as the end of a sentence and the text before it was dropped, so
+// life_values_record reached agents without the shapes of its points.
+test('a description shortened by rule is the opening of the complete one, word for word', async (t) => {
+  assert.equal(openingOf('One. Two {a?, b?} three! Four?  Five', 26), 'One. Two {a?, b?} three!');
+  assert.equal(openingOf('One. Two {a?, b?} three! Four?  Five', 100), 'One. Two {a?, b?} three! Four?  Five');
+  const client = await connect(t, { MEANING_MODEL_ADDONS: 'storytelling,forecasting,alien' });
+  const { tools } = await client.listTools();
+  const byRule = tools.filter((tool) => tool.description.includes(`life-sim://tool/${tool.name}`) && !toolsWithGuides.includes(tool.name));
+  assert.ok(byRule.some((tool) => tool.name === 'life_values_record'), 'life_values_record is shortened by rule');
+  for (const tool of byRule) {
+    const tails = [' Work within the author\'s brief', ' Before your first call to it, read its complete instructions', ' Its complete instructions are at'];
+    const end = Math.min(...tails.map((tail) => tool.description.indexOf(tail)).filter((index) => index >= 0));
+    const opening = tool.description.slice(0, end);
+    const full = (await readWhole(client, `life-sim://tool/${tool.name}`)).replace(`# ${tool.name}\n\n`, '');
+    assert.ok(full.startsWith(opening), `${tool.name}: its description is the opening of its complete instructions`);
+    assert.match(opening, /[.!?]$/u, `${tool.name}: its description ends with a whole sentence`);
+  }
+  const values = tools.find((tool) => tool.name === 'life_values_record').description;
+  assert.ok(values.includes('{time, value, lower?, upper?, tag, note?}') && values.includes('{eventId, level, value | state, lower?, upper?, tag, note?}'),
+    'life_values_record shows the shape of a dated value and of a level');
 });
 
 test('the first 2,048 characters of the instructions carry what an agent needs first, and the rest is readable', async (t) => {
@@ -268,7 +299,8 @@ test('a values write on a large model returns within the result size its tool de
     mm.event_relations.push({ id: `world.contains.${id}`, kind: 'contains', source_event_id: 'event.world', target_event_id: id, description: 'Accepted-world containment.', authority: null, uncertainty: { kind: 'unknown' }, provenance: ['test'] });
     mm.event_importance.push({ id: `judged.${i}`, event_id: id, scale_id: `importance.scale-${i % 12}`, level: ['top', 'high', 'some'][i % 3], holder: 'test', provenance: ['test'] });
   }
-  const client = await connect(t);
+  // The long form is the one that grows with the model; the short form of a write's reply is far smaller.
+  const client = await connect(t, { MEANING_MODEL_REPLIES: 'full' });
   const { tools } = await client.listTools();
   const declared = tools.find((tool) => tool.name === 'life_values_record')._meta['anthropic/maxResultSizeChars'];
   const registered = await client.callTool({ name: 'life_model_register', arguments: { requestId: 'large', model } });

@@ -23,15 +23,16 @@ a sentence can address the exact record it concerns, and a revision can be made
 together with the accounts and passages that depend on it.
 
 This repository brings together the theory, its compact grammar appendix, the
-Rust engine and MCP interface, and *The Book of Conditions*, a worked
-construction with a complete twelve-chapter manuscript.
+Rust engine and MCP interface, and two complete constructions of *The Book
+of Conditions*. The [paper and examples](#papers-and-worked-examples) also
+describe the separate novel and forecast archives.
 
 See the [changelog](CHANGELOG.md) for release changes, upgrade notes, and
 unreleased work.
 
 To use the tool, follow the [package installation guide](mcp-server/NPM-README.md#install)
-and connect it to your assistant. The assistant calls `life_modeling_context`
-for purpose-specific operational guidance. Reading the papers is optional.
+and connect it to your assistant. The server supplies instructions for the active tools.
+Use the `life_modeling_start` prompt for guidance on a particular purpose. Reading the papers is optional.
 
 ## Workflows over one model
 
@@ -41,14 +42,13 @@ One MCP server supports these workflows over the same engine and graph:
   to model, such as a market, an institution or a technology, with an optional
   Jev estimator for cheap first estimates. See
   [general-purpose modeling](#general-purpose-modeling-and-optional-jev-estimation).
-- **Narration.** The storytelling add-on writes fiction from a model, with an
-  author model, whole-life character trends, scene review, alignment audits and
-  deepening passes. In story chat the user plays a character in the story's
-  world while the LLM plays everyone else, from what each of them could know at
-  that moment, with or without a book. See the
+- **Narration.** Use `storytelling` for fiction guidance on the shared tools.
+  Add `author` for an author model and `revision` for revision passes.
+  Choose `storytelling-pipeline` for dedicated scene tools, whole-life
+  character trends, story chat and deepening passes. See the
   [storytelling add-on guide](profiles/STORYTELLING_ADDON.md).
 - **Human authorship with feedback.** The human writes and decides; the LLM
-  supplies feedback. Enable `MEANING_MODEL_ADDONS=storytelling` to use
+  supplies feedback. Enable `MEANING_MODEL_ADDONS=storytelling-pipeline` to use
   `life_story_feedback`, which prepares a read-only task from supplied text or
   an exact project revision. No existing world or fictional
   author persona is required for feedback on an excerpt. See the
@@ -61,8 +61,11 @@ One MCP server supports these workflows over the same engine and graph:
   invented worlds, following *Ontology of the Alien*, and curates them into a
   revisable map of idea families. See the [alien add-on guide](profiles/ALIEN_ADDON.md).
 
-Modeling and memory are always available; the two add-ons are opt-in with
-`MEANING_MODEL_ADDONS`. Each workflow keeps what it does as revisable,
+The core has 27 tools. Set `MEANING_MODEL_ADDONS` to a comma-separated
+list of the additional workflows you need. For example, `memory` adds
+`life_memory_start`, while `construction-archive` adds import, export,
+replay and engine diagnostics. The `estimation` add-on includes
+`life_world_model_build`. Each workflow keeps what it does as revisable,
 inspectable structure. No workflow turns an estimate into an observation, a review
 into an accepted fact, or an idea into evidence that it works. All share
 macro-to-micro exploration, recursive discovery and attributed Understanding
@@ -78,9 +81,9 @@ the consequences of the human's chosen revisions. Both workflows use the same
 method: the assistant starts with a coarse account, develops the parts that
 matter, and reconsiders the whole in light of what it finds.
 
-Memory and feedback have their own `life_modeling_context` purposes:
-`agent_memory` for the agent's own work, `user_memory` for what a user reports,
-and `human_author_feedback` for writing feedback. For memory that survives a
+The `life_modeling_start` prompt accepts these purposes for memory and feedback.
+Choose `agent_memory` for the agent's own work, `user_memory` for what a user reports,
+or `human_author_feedback` for writing feedback. For memory that survives a
 restart, configure a private `LIFE_SIM_STATE_FILE`; use one server process per
 database. A correction keeps the earlier account and is distinct from a real
 change over time. Dependent interpretations need review; they do not update
@@ -119,7 +122,7 @@ was written. An agent continuing unfamiliar work recovers its history through
 replay and an outline before changing it. When the exact previously read revision
 and context are retained, the agent reads subsequent changes and the records
 relevant to the current task.
-`life_construction_export` and `life_construction_import` carry the whole history to
+With `construction-archive`, `life_construction_export` and `life_construction_import` carry the whole history to
 another engine with the same hashes, so the worked examples can be replayed anywhere.
 
 ## Choose the model your application needs
@@ -145,7 +148,8 @@ for template choices and a runnable vocabulary-revision example.
 
 Start with `life_general_modeling_start`. The general workflow supports
 domain-defined processes across technology, adoption, institutions, markets,
-physical systems and other applications. `life_world_model_build` constructs
+physical systems and other applications. The `estimation` add-on provides
+`life_world_model_build`, which constructs
 the initial model and graph from a compact scaffold. Its required context review
 starts with the enclosing system and longer-term developments before focal
 processes; represented context, unknowns and justified exclusions become
@@ -203,7 +207,7 @@ one immutable graph revision. Splitting preserves the exact rendered prose;
 editing reports affected reviews for reassessment. This tool is also available
 without the storytelling add-on, for other graph-backed documents.
 
-Set `MEANING_MODEL_ADDONS=storytelling` when starting the MCP server to expose
+Set `MEANING_MODEL_ADDONS=storytelling-pipeline` when starting the MCP server to expose
 life-trend modeling, numerical trajectory exploration and local revision,
 model-depth review, scene preparation, draft review, prose commitment, and advisory chapter or
 section purpose review. The scene workflow requires overall
@@ -313,7 +317,7 @@ textual thought experiments and transfers are ideas, not evidence. See the
 
 ### Optional forecasting add-on
 
-Forecasting is a mode any work can pull in. Pass `modes: ["forecasting"]` to
+Forecasting can be part of any work. With `construction-archive`, pass `modes: ["forecasting"]` to
 `life_modeling_context` with your purpose, and the context says what forecasting
 means there: in a story, a person's life, a market or a memory of a user.
 Forecasts themselves need no add-on.
@@ -338,9 +342,51 @@ Life Simulation paper's sections on simulating implementation and following its
 effects, in its revision of October 25, 2026, which is the companion copy the server
 serves. See the [forecasting add-on guide](profiles/FORECASTING_ADDON.md).
 
-## Papers and worked example
+### Optional revision add-on
 
-The paper was revised on November 15, 2026, and the grammar appendix on November 11, 2026.
+Set `MEANING_MODEL_ADDONS=revision` (for a story, `storytelling,author,revision`)
+to add one tool, `life_revision_pass`: one simulation-first revision pass on a
+whole draft, in four steps.
+
+- `open` writes one file for readers, holding the whole text between two short
+  instructions, and says how to have it read: by fresh readers that the caller
+  starts with whatever its harness offers (another instance, another model, a
+  person), each alone, each as strong a reader as can be started. The tool starts
+  no reader itself.
+- `notes` asks the caller to submit each reader's report word for word. It stores
+  the submitted notes in the graph and in a file without checking them against
+  the originals. It returns the open questions from `life_model_questions` and
+  asks the writer to deepen the world model before editing the text. With no way
+  to start a reader, the caller says so (`withoutReaders`), and the pass goes on
+  from the model alone.
+- `model` waits for a review of every area in the current round and, in a story,
+  for every person to have the least a life needs. After a change to the model
+  and a rebind with `life_narrative_rebind`, it runs `life_revision_check` and
+  returns up to 20 affected passages and 12 affected notes for text revision.
+  If the model is unchanged, it records a required `modelUnchangedReason` and
+  skips that check. Where a reader's note conflicts with the model, the model decides.
+- `close` counts what changed in both the model and the text, and ends the pass.
+
+At the close the tool asks the caller to open another pass only on request.
+The caller decides whether to do so.
+With the add-on on, `life_model_questions` says under `holds` whether a pass is
+recorded on the text. The `freshReaders` count is the number of submitted
+reports across those passes. The tool cannot verify who read the text or
+whether the reports are complete.
+
+## Picking up earlier work
+
+In any mode, give `life_model_questions` the saved `modelHash` and its bound
+`graphHash`. An earlier thought can return with the observation it cited.
+Check whose estimate it was and what has changed since. The optional
+`followThrough` question can draw attention to a part or a whole that has
+gone unexamined. The modeler decides what to investigate and what the
+evidence supports. After a write that revises both model and graph, keep
+both hashes from the reply. See the [upgrade notes](mcp-server/NPM-README.md#upgrading-to-0240).
+
+## Papers and worked examples
+
+The paper was revised on December 14, 2026, and the grammar appendix on November 29, 2026.
 The [Zenodo series](https://doi.org/10.5281/zenodo.22313515) provides the
 archived versions.
 
@@ -348,13 +394,30 @@ archived versions.
   construction method, examples, and numerical portrait.
 - [Grammar appendix](output/pdf/meaning-model-grammar.pdf) - a focused reference
   to the same rules, not a separate theory or additional set of requirements.
-- [The Book of Conditions](output/pdf/the-book-of-conditions.pdf)
-  - a new construction whose world model and prose were automatically generated
+- **The Book of Conditions, fourth Book.** The accompanying novel PDF is
+  `the-book-of-conditions-fourth.pdf`. Astra 6.3 at Persistent effort wrote
+  its 92,989 words in one turn on a development build of 0.23. A historical
+  note follows. The separate `the-book-of-conditions-fourth.zip` holds the
+  construction, a guide to the corrections and an offline restoration check.
+  Three pairs of events were separated after the run. The prose is unchanged.
+- [The Book of Conditions, second Book](output/pdf/the-book-of-conditions.pdf)
+  - a construction whose world model and prose were automatically generated
   and revised by Claude Opus 5.5 from a human-supplied premise and historical
   sources, with model-reader feedback; [Markdown, the construction and verification](examples/book-of-conditions/README.md)
   are included. The [earlier construction](https://github.com/emergent-wisdom/meaning-model/tree/v0.9.1/examples/book-of-conditions)
   remains archived. The [story repository](https://github.com/emergent-wisdom/story#readme)
   also distributes the books; each edition has a publication manifest.
+- [The Book of Conditions: the third Book](output/pdf/the-book-of-conditions-third.pdf)
+  - a third construction from the same premise and sources, made on version 0.20.0 by
+  Claude Opus 5.5 in three turns. After the task, each of two `Continue.` messages
+  led the writer to open a revision pass and start fresh readers.
+  [Markdown, the complete construction and verification](examples/book-of-conditions-third/README.md)
+  are included.
+- **Market Mind.** The paper follows an issued forecast through two reviews.
+  The separate research edition, `market-mind-2026-12-12.zip`,
+  preserves the issued distribution and the revised assessment
+  so readers can compare them. It excludes the underlying price series.
+  The paper gives the counts for both the full model and the selection.
 - [World history](https://github.com/emergent-wisdom/world-history#readme) - an
   account of how the present came to be, built in the Meaning Model as processes,
   Events and concepts with the reasoning behind each choice. It is available at
@@ -418,10 +481,10 @@ LIFE_SIM_STATE_FILE=/absolute/private/path/meaning-model.sqlite npm start
 Reuse this path across sessions and upgrades, with only one server process per
 database. Without it, models, stories and memory are lost when the process ends.
 Ask the assistant to find saved work with `life_saved_work_list` and select the
-intended branch. The assistant recovers unfamiliar work through replay and an
-outline; when the exact prior revision and context are retained, it reads
-subsequent changes and the records relevant now. It then deepens or reviews the
-model through the MCP tools. See
+intended branch. Use `life_understanding_read` with `mode: "reenter"` and
+`life_model_questions` with the selected graph. The `construction-archive` add-on
+also offers replay. Read subsequent changes and the records relevant now
+before developing the model further. See
 [keep and continue your work](mcp-server/NPM-README.md#keep-and-continue-your-work)
 for scope handling, persistence limits, the local viewer, and portable backups.
 
@@ -480,6 +543,7 @@ truth, psychological validity, or an advantage over ordinary writing.
 | `examples/refinement-trial/` | Small standalone construction example |
 | `examples/progressive-authoring/` | Native temporal refinement, explicit revision, and continued world history |
 | `examples/book-of-conditions/` | Agent-generated Book, native construction history, task, historical sources, and reproducible import |
+| `examples/book-of-conditions-third/` | The third Book, made on 0.20.0 with two revision passes the writer began by itself: manuscript, native construction history, task, and reproducible import |
 | `output/pdf/` | Ready-to-read paper, grammar appendix, and Book PDFs |
 
 Meaning Model owns the representation and joint construction method. The

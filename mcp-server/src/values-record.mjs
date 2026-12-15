@@ -6,6 +6,9 @@
 // the same time again replaces that value, while the model's revision history keeps the earlier one. Values live in
 // the model (`value_series`), one series per process and holder; the understanding graph is left to the reasons.
 //
+// Every process lies inside another (process-root.mjs): one opened with no parent named is filed for now under its
+// person's life, or else under the whole, and a parent named later takes it from there.
+//
 // The result reports what to do next rather than refusing: processes that still have no values, and, where a
 // parent declares how its children add up, the times at which they do not.
 
@@ -13,12 +16,16 @@ import { createHash } from 'node:crypto';
 import { importanceRanks } from './importance-rank.mjs';
 import { worldEvents } from './world-events.mjs';
 import { coverageReport } from './coverage.mjs';
-import { contextKindOf, eventDescendants, indexModel } from './model-questions.mjs';
+import { personGapText } from './people-check.mjs';
+import { contextKindOf, eventDescendants, indexModel, processCollisions, unweighedCauses, storyProfile } from './model-questions.mjs';
 import { minOf, maxOf } from './arrays.mjs';
 import { carveLine, carveReport, carvesOf, pairingId, pairingRecord, pairingRoles, DIVIDES_LINE, PART_LINE } from './carve-index.mjs';
 import { deepenCheck, deepenLine } from './deepen.mjs';
-import { breadthCheck, breadthLine, breadthTop } from './breadth.mjs';
+import { breadthAnswers, breadthCheck, breadthLine, breadthTop } from './breadth.mjs';
 import { treeReview, treeReviewLine } from './process-tree.mjs';
+import { FILED_FOR_NOW, LOOSE_CANDIDATE, edgeId, filedByDefault, isLife, lifeProcessOf, rootProcess } from './process-root.mjs';
+import { areasLine, areasReview, stretchLine } from './areas.mjs';
+import { modelStretch } from './work-stretch.mjs';
 
 export const VALUE_TAGS = Object.freeze(['source', 'inferred', 'invented', 'exploring', 'sketch']);
 export const PROCESS_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u;
@@ -40,7 +47,7 @@ const where = (p) => (p.time !== undefined ? `at ${p.time}` : `on ${p.eventId}`)
 // holder with a digest of the pair, so it is unambiguous (process ids cannot contain "~") and bounded however long or
 // non-Latin the holder is. Ids made before this keep resolving, because lookup is by the pair.
 const digest = (parts) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 16);
-const seriesIdOf = (processId, holder) => `values.${processId}~${digest([processId, holder])}`;
+export const seriesIdOf = (processId, holder) => `values.${processId}~${digest([processId, holder])}`;
 
 // Go-to state sets that serve many processes; a process may also define its own.
 export const STATE_PRESETS = Object.freeze({
@@ -57,7 +64,7 @@ const statesOf = (spec) => (spec.states ?? STATE_PRESETS[spec.preset] ?? null);
 const seededFrom = (near) => `initial value copied from the value recorded at ${near.time} (${near.tag}), the date nearest time 0`;
 
 // The process a new node becomes: a scalar with wide bounds, its first value near time zero as its initial value.
-function newProcess(entry, holder) {
+export function newProcess(entry, holder) {
   const { processId, process: spec, points } = entry;
   const states = statesOf(spec);
   if (states) {
@@ -116,17 +123,36 @@ export function valuesChange(previous, input) {
   const levelWrites = [];
   // The tree so far, with the edges this call adds, so a process can be filed under a parent opened earlier in the call.
   const edges = [...(previous.decomposition ?? [])];
-  const parentOf = (id) => edges.find((edge) => edge.child === id)?.parent ?? null;
-  const fileUnder = (processId, spec) => {
+  const edgeOf = (id) => edges.find((edge) => edge.child === id) ?? null;
+  const parentOf = (id) => edgeOf(id)?.parent ?? null;
+  const before = new Set((previous.decomposition ?? []).map((edge) => edge.id));
+  const removed = new Set();
+  // The edge a process has is replaced in place, under its own id; a process with none gets `d.<process>`.
+  const fileUnder = (processId, spec, kind = spec.edge ?? 'functional_refinement') => {
     if (!processes.has(spec.parent)) throw new Error(`${processId}: parent ${spec.parent} is not a process.`);
     for (let at = spec.parent, steps = 0; at && steps < 10_000; at = parentOf(at), steps += 1) {
       if (at === processId) throw new Error(`${processId} cannot be filed under ${spec.parent}, which is part of it.`);
+      // A whole found above this process: where the new parent sat under it for now, that filing gives way.
+      const above = edgeOf(at);
+      if (above?.parent === processId && above.kind === FILED_FOR_NOW) {
+        edges.splice(edges.indexOf(above), 1);
+        if (upsert.decomposition) upsert.decomposition = upsert.decomposition.filter((item) => item.id !== above.id);
+        if (before.has(above.id)) removed.add(above.id);
+        break;
+      }
     }
-    let id = `d.${processId}`;
-    for (let n = 2; edges.some((edge) => edge.id === id); n += 1) id = `d.${processId}.${n}`;
-    const edge = { id, parent: spec.parent, child: processId, kind: spec.edge ?? 'functional_refinement' };
-    edges.push(edge);
-    (upsert.decomposition ??= []).push(edge);
+    const current = edgeOf(processId);
+    const edge = { id: current?.id ?? edgeId(edges, processId), parent: spec.parent, child: processId, kind };
+    if (current) edges[edges.indexOf(current)] = edge; else edges.push(edge);
+    upsert.decomposition = [...(upsert.decomposition ?? []).filter((item) => item.id !== edge.id), edge];
+    removed.delete(edge.id);
+  };
+  // A process opened with no parent named still lies inside something: its person's life, or else the whole. It is
+  // filed there by a membership view, which says only where it sits for now.
+  const fileForNow = (process) => {
+    const life = lifeProcessOf(processes.values(), process.scale?.subject_referent_id);
+    const home = life && life.id !== process.id ? life : rootProcess(processes.values(), edges, process.id);
+    if (home) fileUnder(process.id, { parent: home.id }, FILED_FOR_NOW);
   };
   const referents = new Set((previous.meaning_model?.referents ?? []).map((referent) => referent.id));
   // A process about one Thing names it, and is then held only to that Thing's life in the time schedule.
@@ -179,12 +205,16 @@ export function valuesChange(previous, input) {
       added.push(process);
       processes.set(process.id, process);
       if (entry.process.parent) fileUnder(entry.processId, entry.process);
+      else fileForNow(process);
     } else {
       if (entry.process?.parent) {
-        // A process opened before its parent existed is filed under it here; moving one already filed is a revision.
-        const current = parentOf(entry.processId);
-        if (current && current !== entry.process.parent) throw new Error(`${entry.processId} is already part of ${current}; change its decomposition edge with life_model_revise to move it.`);
-        if (!current) fileUnder(entry.processId, entry.process);
+        // A process opened before its parent existed is filed under it here, and so is one that sits somewhere only for
+        // now (a membership view); moving one already filed as a part is a revision.
+        const current = edgeOf(entry.processId);
+        if (current && current.parent !== entry.process.parent && current.kind !== FILED_FOR_NOW) throw new Error(`${entry.processId} is already part of ${current.parent}; change its decomposition edge with life_model_revise to move it.`);
+        // Named as the parent, the process it sits under for now takes it as a part.
+        const asPart = current?.kind === FILED_FOR_NOW && (entry.process.edge ?? 'functional_refinement') !== FILED_FOR_NOW;
+        if (!current || current.parent !== entry.process.parent || asPart) fileUnder(entry.processId, entry.process);
       }
       // A new meaning for a process that has one already: it says what its numbers mean from now on.
       if (entry.process?.meaning) {
@@ -269,7 +299,8 @@ export function valuesChange(previous, input) {
         provenance: [lines[0] ?? `inferred: life_values_record for ${holder}`, ...lines.filter((line) => line.startsWith(DIVIDES_LINE) || line.startsWith(PART_LINE))] }));
     }
   }
-  return { reason: input.reason, provenance: ['life_values_record'], upsert };
+  if (upsert.decomposition && !upsert.decomposition.length) delete upsert.decomposition;
+  return { reason: input.reason, provenance: ['life_values_record'], upsert, ...(removed.size ? { remove: { decomposition: [...removed] } } : {}) };
 }
 
 // The time schedule and the coverage report are shared with the series of Cuts (coverage.mjs).
@@ -287,8 +318,8 @@ export function deepenTop(model) {
 
 // What the deepen and breadth checks name first, from one reading of the model, for comparing one revision with the next.
 export function reportTops(model) {
-  const { deepen, breadth } = valuesAccount(model);
-  return { deepen: deepen.ranked[0]?.process ?? null, breadth: breadthTop(breadth) };
+  const { deepen, breadth, looseKey } = valuesAccount(model);
+  return { deepen: deepen.ranked[0]?.process ?? null, breadth: breadthTop(breadth), loose: looseKey };
 }
 
 // The whole deepen check (deepen.mjs) of a model: every process with values and no parts, with its signals.
@@ -297,7 +328,8 @@ export function deepenOf(model) {
 }
 
 // The report, with the lines that keep this pass from being done and the coverage report they were judged with.
-function valuesAccount(model, { holder = null, focus = [], previousTop, previousBreadth } = {}) {
+const clipText = (text, max) => { const value = String(text).replace(/\s+/gu, ' ').trim(); return value.length > max ? `${value.slice(0, max - 1)}…` : value; };
+function valuesAccount(model, { holder = null, focus = [], focusWindow = null, previousTop, previousBreadth, previousLoose } = {}) {
   // Each holder's own values, process by process and time by time.
   const byHolder = new Map();
   for (const s of model.value_series ?? []) {
@@ -327,8 +359,14 @@ function valuesAccount(model, { holder = null, focus = [], previousTop, previous
   // A level reads its process over an Event's interval, so a process with one is not empty, though it has no dated value.
   const levelled = levelledProcesses(model);
   const stillEmpty = stated.filter((p) => !accountTimes.has(p.id) && !computed.has(p.id) && !claimed.has(p.id) && !levelled.has(p.id)).map((p) => p.id);
+  // What the quick tools filed on their own (process-root.mjs). A process that sits under the whole only for now is
+  // not one of its parts: the whole stays undivided until something is filed under it as a part.
+  const defaults = filedByDefault(model.processes ?? [], model.decomposition ?? []);
   const children = new Map();
-  for (const edge of model.decomposition ?? []) children.set(edge.parent, [...(children.get(edge.parent) ?? []), edge.child]);
+  for (const edge of model.decomposition ?? []) if (!defaults.underWhole(edge)) children.set(edge.parent, [...(children.get(edge.parent) ?? []), edge.child]);
+  // A membership view says where a process sits, not that it is one of the parts its parent adds up.
+  const summed = new Map();
+  for (const edge of model.decomposition ?? []) if (edge.kind !== FILED_FOR_NOW) summed.set(edge.parent, [...(summed.get(edge.parent) ?? []), edge.child]);
   const contradictions = [], residuals = [], notCompared = [];
   const byId = new Map((model.processes ?? []).map((p) => [p.id, p]));
   const sums = [];
@@ -336,7 +374,7 @@ function valuesAccount(model, { holder = null, focus = [], previousTop, previous
     const how = parent.scale?.aggregate;
     if (!AGGREGATES.includes(how)) continue;
     // Only parts in the parent's own unit are added up; the others are named, not compared.
-    const all = children.get(parent.id) ?? [];
+    const all = summed.get(parent.id) ?? [];
     const kids = all.filter((id) => byId.get(id)?.value_type?.kind === 'scalar' && String(byId.get(id)?.unit ?? '') === String(parent.unit ?? ''));
     for (const id of all.filter((x) => !kids.includes(x))) notCompared.push({ process: parent.id, child: id, why: byId.get(id)?.value_type?.kind !== 'scalar' ? 'not a number' : `unit ${byId.get(id)?.unit ?? 'none'} is not ${parent.unit ?? 'none'}` });
     if (kids.length) sums.push({ parent, how, kids });
@@ -373,7 +411,8 @@ function valuesAccount(model, { holder = null, focus = [], previousTop, previous
   const allTimes = [...new Set([...valued.values()].flatMap((m) => [...m.keys()]))].sort((a, b) => a - b);
   const latest = allTimes.at(-1) ?? 0;
   const spans = [];
-  for (const [id, m] of valued) { const t = [...m.keys()].sort((a, b) => a - b); for (let i = 1; i < t.length; i++) spans.push([id, t[i - 1], t[i]]); }
+  // A life's age has two dates, its birth and its end, and nothing between them to open.
+  for (const [id, m] of valued) { if (isLife(byId.get(id))) continue; const t = [...m.keys()].sort((a, b) => a - b); for (let i = 1; i < t.length; i++) spans.push([id, t[i - 1], t[i]]); }
   const sortedGaps = spans.map(([, a, b]) => b - a).sort((a, b) => a - b);
   const unit = Math.max(sortedGaps[Math.floor(sortedGaps.length / 2)] ?? 1, 1e-9);
   // How many of the model's dates lie strictly between a and b. allTimes is sorted, so two binary searches find it;
@@ -417,6 +456,8 @@ function valuesAccount(model, { holder = null, focus = [], previousTop, previous
   const between = (times, a, b) => Math.max(0, firstAtOrAbove(times, b) - firstAbove(times, a));
   const passedOver = [];
   for (const [id, times] of accountTimes) {
+    // A life's age follows from its dates, so no Event leaves it without a value.
+    if (isLife(byId.get(id))) continue;
     const relevant = concerns(id);
     const own = happenings.filter(relevant);
     const ownTimes = own.map((event) => event.t).sort((a, b) => a - b);
@@ -495,13 +536,49 @@ function valuesAccount(model, { holder = null, focus = [], previousTop, previous
   const carveText = carveLine(carves);
   // Coverage in time, and done, are judged with the series of Cuts in one report.
   const coverage = coverageReport(model, { stillEmpty, passedOver, contradictions });
-  const { done } = coverage;
+  // The review of areas (areas.mjs), and the stretch of work done since the modeler last asked itself
+  // (work-stretch.mjs). A measure cannot say where a model is weak, so a pass the coverage report finds nothing missing
+  // in is done only once every area of the review has been looked at in this round.
+  let areas = null; let stretch = null;
+  try { stretch = modelStretch(model); areas = areasReview(model, { round: stretch.round }); } catch { areas = null; stretch = null; }
+  const reviewOpen = areas ? areas.unanswered.length + areas.earlier.length : 0;
+  const done = coverage.done && !reviewOpen;
+  const status = coverage.done && reviewOpen
+    ? `By the coverage report's measure nothing is missing: every record fills the time schedule, no process is empty, none passes over the Events and no reading is left flat. This pass is not done yet: ${reviewOpen} area(s) of the review of areas ${reviewOpen === 1 ? 'has' : 'have'} not been looked at ${areas.earlier.length ? 'in this round' : 'yet'}${areas.due.length ? ', and what an earlier round left for a later one is due' : ''}. Look at each and write down what you found (life_breadth_record, candidate area:<key>; life_model_questions returns the review whole): a measure cannot say where the model is weak.`
+    : coverage.status;
+  // Once a stretch of work has been done, the next area leads the report, straight after where the pass stands, in
+  // every reply until an area has been looked at; before that it is shown as the whole-tree review is, on the
+  // revision after it, so a reply carries one of them at most. It counts what the model holds of the area and asks
+  // what a count cannot show.
+  const led = Boolean(stretch?.lead && areas?.next);
+  let areasText = null;
+  try {
+    areasText = !areas ? null : led ? stretchLine(areas, stretch) : (previousTop === undefined || (model.revision?.number ?? 0) % 3 === 1) ? areasLine(areas) : null;
+  } catch { areasText = null; }
   // What keeps this pass from being done besides the time schedule: contradictions, empty processes, passed-over Events.
   const resolveLine = contradictions.length ? `Resolve ${contradictions.length} contradiction(s) first: parts that exceed the sum they belong to, beginning with ${label(contradictions[0].process)} at ${contradictions[0].time}${byHolder.size > 1 ? ` in the values held by ${contradictions[0].holder}` : ''}.` : null;
   const emptyLine = stillEmpty.length ? `Guess the state of ${stillEmpty.length} process(es) that have none, beginning with ${stillEmpty.slice(0, 3).map(label).join(', ')}.` : null;
   const passedLine = passedOver.length ? `${passedOver.length} process(es) pass over your own Events without a value, so they say nothing about what those Events changed: ${passedOver.slice(0, 3).map((g) => `${g.label} has none between ${g.from} and ${g.to}, where ${g.events} Events happen (${g.examples.join('; ')})`).join('. ')}. Give each process a value at the Events that change it, and between them where the record allows.` : null;
-  const next = [coverage.status];
-  if (shows.length) next.push(`What your new values show: ${shows.slice(0, 3).map(describe).join('; ')}. Ask why each happens, check it against your Events and the patterns you expect, record what you learn as a note, and let it choose where to guess next: each guess you add is another test of the rest.`);
+  const collisions = focus.length ? processCollisions(model, { processIds: focus, holder, from: focusWindow?.[0] ?? null, to: focusWindow?.[1] ?? null, limit: 2 }) : [];
+  // Where people lack the least a life needs, the status says to fill those first; the line that says what the least
+  // is and who lacks what comes straight after it, so the short form of a reply keeps it.
+  const peopleLine = coverage.people?.incomplete ? coverage.next[1] : null;
+  const next = [status, ...(led && areasText ? [areasText] : []), ...(peopleLine ? [peopleLine] : [])];
+  if (shows.length || collisions.length) {
+    const showsLead = shows.length ? `What your new values show: ${shows.slice(0, 3).map(describe).join('; ')}.` : '';
+    const showsTail = ' Ask why each happens, check it against your Events and the patterns you expect, record what you learn as a note, and let it choose where to guess next: each guess you add is another test of the rest.';
+    const collidingText = (items) => items.map((item) => clipText(item.what, 170)).join(' ');
+    if (shows.length && !collisions.length) {
+      next.push(`${showsLead}${showsTail}`);
+    } else if (!shows.length) {
+      next.push(`Numbers colliding in what you just recorded: ${collidingText(collisions)}`);
+    } else {
+      const twoWithTail = `${showsLead} Numbers colliding here: ${collidingText(collisions)}${showsTail}`;
+      const oneWithTail = `${showsLead} Numbers colliding here: ${collidingText(collisions.slice(0, 1))}${showsTail}`;
+      const one = `${showsLead} Numbers colliding here: ${collidingText(collisions.slice(0, 1))}`;
+      next.push(twoWithTail.length <= 880 ? twoWithTail : oneWithTail.length <= 880 ? oneWithTail : one);
+    }
+  }
   if (unexplained.length || unmeant.length) {
     const parts = [unexplained.length ? `${unexplained.length} turn(s), jump(s) or change(s) of state say nothing about why, such as ${unexplained.slice(0, 3).map((u) => `${u.label} at ${u.at} (${u.from} to ${u.to})`).join('; ')}: give each of those values a note saying why (the point's note), or name the Event that moved it in that Event's process_ids` : null,
       unmeant.length ? `${unmeant.length} process(es) do not say what their numbers mean, such as ${unmeant.slice(0, 3).map((process) => label(process.id)).join(', ')}: say it in each one's meaning (process.meaning when you open one, its scale with life_model_revise after)` : null].filter(Boolean);
@@ -509,7 +586,19 @@ function valuesAccount(model, { holder = null, focus = [], previousTop, previous
   }
   if (resolveLine) next.push(resolveLine);
   if (emptyLine) next.push(emptyLine);
-  if (roots.length > 3) next.push(`${roots.length} processes have nothing above them, among them ${roots.slice(0, 5).map(label).join(', ')}. Open the whole they are parts of as one process with a measure of its own, open the dimensions of your carve under it, and file each of these under the dimension it belongs to (process {parent} in life_values_record).`);
+  const rootsLine = roots.length > 1 ? `${roots.length} processes have nothing above them, among them ${roots.slice(0, 5).map(label).join(', ')}. Open the whole they are parts of as one process with a measure of its own, open the dimensions of your carve under it, and file each of these under the dimension it belongs to (process {parent} in life_values_record).` : null;
+  if (rootsLine) next.push(rootsLine);
+  // What sits directly inside the whole only for now, filed there because no parent was named: the question is what
+  // each is part of, and whether a whole between connects several of them. Shown when the list changes and every third
+  // revision, as the deepen line is. An answer that they belong there (life_breadth_record, candidate tree:loose)
+  // settles it until half as many again sit there, or two more, as an answer to the breadth check does.
+  const loose = (model.decomposition ?? []).filter((edge) => defaults.underWhole(edge) && byId.has(edge.child)).map((edge) => edge.child);
+  const looseKey = loose.join('\n');
+  const looseShown = previousLoose === undefined || looseKey !== previousLoose || (model.revision?.number ?? 0) % 3 === 0;
+  const settledAt = breadthAnswers(model).get(LOOSE_CANDIDATE)?.signals?.processes;
+  const looseSettled = Number.isFinite(settledAt) && loose.length < Math.max(settledAt * 1.5, settledAt + 2);
+  const looseLine = loose.length > 1 && looseShown && !looseSettled ? `${loose.length} processes sit directly inside ${label(defaults.root)} with nothing between, among them ${loose.slice(0, 5).map(label).join(', ')}. Ask what each is part of. File it under that process (process {parent} in life_values_record), or open the whole that connects several of them as one process with a measure of its own and file them under it. Where they belong directly inside ${label(defaults.root)}, record why with life_breadth_record (candidate "${LOOSE_CANDIDATE}", not_modeled), so it is not asked again until more sit there.` : null;
+  if (looseLine) next.push(looseLine);
   // The deepen line is shown when what it names changes, and every third revision, so a question the agent is not
   // answering yet is not repeated with every write. Without a previous model to compare with, it is shown.
   const top = deepen.ranked[0]?.process ?? null;
@@ -529,15 +618,35 @@ function valuesAccount(model, { holder = null, focus = [], previousTop, previous
   const treeText = review.due && (previousTop === undefined || (model.revision?.number ?? 0) % 3 === 0) ? treeReviewLine(review) : null;
   if (treeText) next.push(treeText);
   if (carveText) next.push(carveText);
+  // The cause check asks why the most important thing that happened came about, where nothing in the model weighs
+  // its causes (unweighedCauses in model-questions.mjs). Shown as the whole-tree review is.
+  const unweighed = unweighedCauses(index)[0] ?? null;
+  const causeText = unweighed && (previousTop === undefined || (model.revision?.number ?? 0) % 3 === 0) ? `Cause check: ${unweighed.text}` : null;
+  if (causeText) next.push(causeText);
+  // The review of areas, where it does not lead the report: one area at a time, while any has not been looked at in
+  // this round.
+  if (areasText && !led) next.push(areasText);
   if (oneDate.length) next.push(`Give a second date to ${oneDate.length} process(es) that have only one, so each shows as a line over time: ${oneDate.slice(0, 5).map(label).join(', ')}.`);
-  next.push(...coverage.next.slice(1));
+  next.push(...coverage.next.slice(peopleLine ? 2 : 1));
   if (passedLine) next.push(passedLine);
-  if (coarsest.length && !coverage.schedule?.next) next.push(`Open the coarsest stretches with dates inside them: ${coarsest.slice(0, 5).map((g) => `${g.label} ${g.from} to ${g.to}`).join('; ')}.`);
+  const coarsestLine = coarsest.length && !coverage.schedule?.next ? `Open the coarsest stretches with dates inside them: ${coarsest.slice(0, 5).map((g) => `${g.label} ${g.from} to ${g.to}`).join('; ')}.` : null;
+  if (coarsestLine) next.push(coarsestLine);
+  // The lines that point down the two trees: what has nothing above it, what sits under the whole only for now, the
+  // process most worth examining, what changes that no process follows, the tree read whole, the divisions with no
+  // recorded carve, the Event whose causes nothing weighs, the next area of the review, and the coarsest stretches of
+  // time. The report names them by their place in next, so the short form of a reply (lean-results.mjs) keeps them
+  // whatever else it leaves out.
+  const downLines = [rootsLine, looseLine, deepenText, breadthText, treeText, carveText, causeText, areasText, coarsestLine].filter(Boolean);
+  const down = downLines.map((text) => next.indexOf(text)).filter((index) => index >= 0);
+  // Where the review of areas leads the report, its place in next: the short form keeps it besides its first lines,
+  // so it never takes the place of what the new values show.
+  const leads = led && areasText ? next.indexOf(areasText) : -1;
   const report = { done, ...(coverage.people ? { people: coverage.people } : {}), processes: stated.length, valued: valued.size, points, stillEmpty: stillEmpty.slice(0, 50), stillEmptyCount: stillEmpty.length,
     contradictions: contradictions.slice(0, 50), contradictionCount: contradictions.length, residualCount: residuals.length, residuals: residuals.slice(0, 20),
     ...(notCompared.length ? { notCompared: notCompared.slice(0, 20) } : {}),
     ...(coverage.schedule ? { schedule: coverage.schedule } : {}), coverage: { tracks: coverage.tracks, holders: coverage.holders, flatCount: coverage.flatCount, steadyCount: coverage.steadyCount, ...(coverage.flat ? { flat: coverage.flat } : {}) },
     ...(shows.length ? { shows: shows.slice(0, 10).map(({ weight, ...item }) => item) } : {}),
+    ...(collisions.length ? { colliding: collisions.map(({ kind, at, processes, eventIds, what }) => ({ kind, at, processes, eventIds, what })) } : {}),
     ...(unexplained.length ? { unexplained: unexplained.slice(0, 20).map(({ weight, ...item }) => item), unexplainedCount: unexplained.length } : {}), ...(unmeant.length ? { unmeantCount: unmeant.length } : {}),
     ...(passedOver.length ? { passedOver: passedOver.slice(0, 20), passedOverCount: passedOver.length } : {}), roots: roots.slice(0, 20), rootCount: roots.length, undivided: undivided.slice(0, 20), undividedCount: undivided.length,
     ...(deepen.ranked.length ? { deepen: deepen.ranked.slice(0, 10).map(({ depth: _depth, ...item }) => item) } : {}),
@@ -546,16 +655,41 @@ function valuesAccount(model, { holder = null, focus = [], previousTop, previous
     tree: { processes: review.processes, levels: review.levels, due: review.due, ...(review.why ? { why: review.why } : {}), ...(review.last ? { lastRead: { processes: review.last.processes, revision: review.last.revision } } : {}) }, ...(deepen.keptWhole.length ? { keptWhole: deepen.keptWhole.slice(0, 20), keptWholeCount: deepen.keptWhole.length } : {}),
     ...(carves.uncarved.length ? { uncarved: carves.uncarved.slice(0, 20).map(({ depth: _depth, ...item }) => item), uncarvedCount: carves.uncarved.length } : {}),
     ...(carves.unopened.length ? { unopenedParts: carves.unopened.slice(0, 20), unopenedPartCount: carves.unopened.length } : {}),
-    ...(carves.outside.length ? { untestedParts: carves.outside.slice(0, 20), untestedPartCount: carves.outside.length } : {}), ...(oneDate.length ? { oneDate: oneDate.slice(0, 50), oneDateCount: oneDate.length } : {}), coarsest, next };
-  return { report, coverage, deepen, deepenText, breadth, breadthText, treeText, blocking: [resolveLine, emptyLine, passedLine].filter(Boolean) };
+    ...(carves.outside.length ? { untestedParts: carves.outside.slice(0, 20), untestedPartCount: carves.outside.length } : {}), ...(oneDate.length ? { oneDate: oneDate.slice(0, 50), oneDateCount: oneDate.length } : {}), coarsest, next, ...(down.length ? { down } : {}),
+    ...(leads >= 0 ? { leads } : {}) };
+  return { report, coverage, status, led, deepen, deepenText, breadth, breadthText, treeText, carveText, causeText, areasText, rootsLine, looseLine, looseKey, coarsestLine, blocking: [resolveLine, emptyLine, passedLine].filter(Boolean) };
+}
+
+// The checklist as the report words it now, every line shown: the questions that are answered by adding to the model,
+// those about its tree of processes and the one about why. Each stretch of a text waits on them
+// (checklist-hold.mjs). The coarsest stretches are left out: they ask for dates, not for an addition. `divide` are the
+// lines of `tree` that ask where something can be divided: who lacks the least a life needs, the deepen check, the
+// divisions with no recorded carve.
+export function checklistLines(model) {
+  const { rootsLine, looseLine, deepenText, breadthText, treeText, carveText, causeText, coverage } = valuesAccount(model);
+  // Who lacks the least a life needs, in short: the report's own line says what the least is at full length. As in the
+  // coverage report, the people check is named wherever a model holds people and holds work open only for a story.
+  const people = coverage?.people;
+  const peopleText = storyProfile() && people?.incomplete ? `People check: ${people.incomplete} of ${people.count} people lack the least a life needs, such as ${(people.gaps ?? []).slice(0, 2).map(personGapText).join(' and ')}.` : null;
+  return { tree: [peopleText, deepenText, looseLine, rootsLine, breadthText, treeText, carveText].filter(Boolean), why: [causeText].filter(Boolean),
+    divide: [peopleText, deepenText, carveText].filter(Boolean), people: [peopleText].filter(Boolean) };
 }
 
 // The coverage part of the report alone, for the series tool and the model's questions: whether this pass is done, how
 // far the time schedule is filled, and every line that keeps it from being done, so done:false always says why.
-export function coverageSummary(model, { previousTop, previousBreadth } = {}) {
-  const { report, coverage, blocking, deepenText, breadthText, treeText } = valuesAccount(model, { previousTop, previousBreadth });
+export function coverageSummary(model, { previousTop, previousBreadth, previousLoose } = {}) {
+  const { report, coverage, status, led, blocking, deepenText, breadthText, treeText, carveText, causeText, areasText, rootsLine, looseLine, coarsestLine } = valuesAccount(model, { previousTop, previousBreadth, previousLoose });
+  const peopleLine = coverage.people?.incomplete ? coverage.next[1] : null;
+  // Where it stands and what the people lack come first, as in the values report; then what keeps the pass from being
+  // done, the lines down the two trees, and the rest of the coverage report.
+  const next = [status, ...(led && areasText ? [areasText] : []), ...(peopleLine ? [peopleLine] : []), ...blocking, ...(rootsLine ? [rootsLine] : []), ...(looseLine ? [looseLine] : []), ...(deepenText ? [deepenText] : []), ...(breadthText ? [breadthText] : []),
+    ...(treeText ? [treeText] : []), ...(carveText ? [carveText] : []), ...(causeText ? [causeText] : []), ...(areasText && !led ? [areasText] : []), ...coverage.next.slice(peopleLine ? 2 : 1), ...(coarsestLine ? [coarsestLine] : [])];
+  const down = [rootsLine, looseLine, deepenText, breadthText, treeText, carveText, causeText, areasText, coarsestLine].filter(Boolean).map((text) => next.indexOf(text)).filter((index) => index >= 0);
   return { done: report.done, ...(report.schedule ? { schedule: report.schedule } : {}), tracks: coverage.tracks, holders: coverage.holders, flatCount: coverage.flatCount, steadyCount: coverage.steadyCount,
     ...(coverage.flat ? { flat: coverage.flat } : {}), ...(report.stillEmptyCount ? { stillEmptyCount: report.stillEmptyCount } : {}),
     ...(report.passedOverCount ? { passedOverCount: report.passedOverCount } : {}), ...(report.contradictionCount ? { contradictionCount: report.contradictionCount } : {}),
-    ...(coverage.people ? { people: coverage.people } : {}), next: [coverage.status, ...blocking, ...(deepenText ? [deepenText] : []), ...(breadthText ? [breadthText] : []), ...(treeText ? [treeText] : []), ...coverage.next.slice(1)] };
+    ...(coverage.people ? { people: coverage.people } : {}),
+    // Where people lack the least a life needs, the status says to fill those first; the line that says what the
+    // least is and who lacks what comes straight after it, so the short form of a reply keeps it.
+    next, ...(down.length ? { down } : {}), ...(led && areasText ? { leads: next.indexOf(areasText) } : {}) };
 }

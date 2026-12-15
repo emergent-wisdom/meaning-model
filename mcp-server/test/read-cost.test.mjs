@@ -30,7 +30,7 @@ async function frozenBookModel() {
 // A server of this tree, its results measured in the characters a client receives.
 async function server(t, environment = {}) {
   const client = new Client({ name: 'read-cost-test', version: '1' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '', ...environment };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '', ...environment };
   delete env.LIFE_SIM_STATE_FILE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(here, '..', 'src', 'server.ts')], env }));
   t.after(() => client.close());

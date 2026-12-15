@@ -34,7 +34,7 @@ async function connect(t, environment = {}) {
   const client = new Client({ name: 'large-models-test', version: '1' });
   const results = await mkdtemp(join(tmpdir(), 'large-models-results-'));
   t.after(() => rm(results, { recursive: true, force: true }));
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '', MEANING_MODEL_RESULTS_DIR: results };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '', MEANING_MODEL_RESULTS_DIR: results };
   delete env.LIFE_SIM_STATE_FILE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(here, '..', 'src', 'server.ts')], env: { ...env, ...environment } }));
   t.after(() => client.close());
@@ -236,7 +236,8 @@ test('a store that takes longer to reopen than one call may take still opens', {
 
 test('a write whose open questions list 50,000 processes returns a result that fits, and so does reading the questions', { timeout: 300_000 }, async (t) => {
   const directory = await scratch(t);
-  const { ok } = await connect(t);
+  // The long form of a write's reply lists the processes of each question; the short form names three questions only.
+  const { ok } = await connect(t, { MEANING_MODEL_REPLIES: 'full' });
   const { model } = await example();
   model.id = 'many-unobserved';
   delete model.meaning_model;

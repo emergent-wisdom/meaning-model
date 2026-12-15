@@ -63,7 +63,7 @@ test('a setting that cannot be honoured says why, instead of falling back to our
 });
 
 async function connect(t, instructions) {
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '' };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '' };
   delete env.LIFE_SIM_STATE_FILE; delete env.MEANING_MODEL_SIMPLE;
   if (instructions === undefined) delete env.MEANING_MODEL_INSTRUCTIONS; else env.MEANING_MODEL_INSTRUCTIONS = instructions;
   const client = new Client({ name: 'agent-instructions-test', version: '0.1.0' });

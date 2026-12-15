@@ -14,7 +14,7 @@ test('the MCP opens a complete browser snapshot from its own model and graph', a
   const [, registerRequest, graphRequest] = [...markdown.matchAll(/```json\n([\s\S]*?)```/g)].map((match) => JSON.parse(match[1]));
   const client = new Client({ name: 'viewer-integration-test', version: '0.1.0' });
   t.after(() => client.close());
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '' };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '' };
   delete env.LIFE_SIM_STATE_FILE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [serverPath], env }));
   const call = async (name, args) => {

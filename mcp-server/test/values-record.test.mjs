@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { coverageSummary, timeSchedule, valuesChange, valuesReport } from '../src/values-record.mjs';
 import { applyModelChange } from '../src/model-change.mjs';
+import { begunHere, reviewedHere } from './areas-helper.mjs';
 import { projectScalarSeries } from '../src/viewer-scalar-series.mjs';
 import { buildViewerData } from '../src/viewer-data.mjs';
 import { LifeSimulationService } from '../src/service.mjs';
@@ -265,7 +266,11 @@ test('many processes with nothing above them are pointed to a top and the dimens
     { processId: 'history', process: { label: 'History', unit: 'index' }, points: [{ time: 1900, value: 1, tag: 'sketch' }] },
     ...['pop', 'energy', 'gdp'].map((id) => ({ processId: id, process: { parent: 'history' } })),
   ] })).successor;
+  // Two are still outside the whole: the line stays until every process is inside one tree.
   assert.equal(valuesReport(model).rootCount, 3);
+  assert.match(valuesReport(model).next.join('\n'), /3 processes have nothing above them, among them CO2, WAR, History/);
+  model = applyModelChange(model, HASH, valuesChange(model, { holder: 'c', reason: 'r', values: ['co2', 'war'].map((id) => ({ processId: id, process: { parent: 'history' } })) })).successor;
+  assert.equal(valuesReport(model).rootCount, 1);
   assert.doesNotMatch(valuesReport(model).next.join('\n'), /nothing above them/);
 });
 
@@ -321,7 +326,7 @@ test('the report says what the values just recorded show: a peak, a trough, the 
   let model = base();
   const points = [[1300, 0.45], [1350, 0.25], [1400, 0.5], [1600, 0.55], [1800, 1], [1900, 1.6]].map(([time, value]) => ({ time, value, tag: 'sketch' }));
   model = applyModelChange(model, HASH, valuesChange(model, { holder: 'c', reason: 'r', values: [{ processId: 'pop', points }] })).successor;
-  const report = valuesReport(model, { focus: ['pop'] });
+  const report = valuesReport(begunHere(model), { focus: ['pop'] });
   assert.deepEqual(report.shows.map((item) => [item.kind, item.at ?? item.from]), [['rise', 1800], ['trough', 1350]]);
   assert.match(report.next[0], /^By the coverage report's measure this pass is not done/u);
   assert.match(report.next[1], /^What your new values show: pop rises most between 1800 and 1900 \(1 to 1\.6\); pop bottoms out at 1350 \(0\.25\) and turns\./u);
@@ -334,7 +339,13 @@ test('the report says done once the schedule is filled, no process is empty and 
   let model = base();
   const times = timeSchedule(1843, 1871).levels.at(-1).boundaries;
   model = applyModelChange(model, HASH, valuesChange(model, { holder: 'c', reason: 'r', values: [{ processId: 'pop', points: times.map((time, i) => ({ time, value: 1 + i / 100, tag: 'sketch' })) }] })).successor;
-  let report = valuesReport(model);
+  // Nothing is missing by the measure, and a measure cannot say where a model is weak: the pass is done once every
+  // area of the review has been looked at in this round as well.
+  let report = valuesReport(begunHere(model));
+  assert.equal(report.done, false);
+  assert.match(report.next[0], /^By the coverage report's measure nothing is missing: every record fills the time schedule, no process is empty, none passes over the Events and no reading is left flat\. This pass is not done yet: 3 area\(s\) of the review of areas have not been looked at yet\./u);
+  model = reviewedHere(model);
+  report = valuesReport(model);
   assert.equal(report.done, true);
   assert.match(report.next.join('\n'), /This pass is done by the coverage report's measure/u);
   // An empty process keeps it open.
@@ -423,7 +434,7 @@ test('a state read again is the same state: repeated readings do not crowd out a
 test('done is judged on every holder\'s values together, the same in every tool, and a holder\'s sums only against its own parts', () => {
   const finest = timeSchedule(0, 100).levels.at(-1).boundaries;
   const point = (time, value = 1) => ({ time, value, tag: 'sketch' });
-  const shared = { ...base(), value_series: [
+  const shared = { ...reviewedHere(begunHere(base())), value_series: [
     { id: 'values.pop~a', process_id: 'pop', holder: 'alice', points: finest.slice(0, 28).map((t) => point(t)), provenance: ['life_values_record'] },
     { id: 'values.pop~b', process_id: 'pop', holder: 'bob', points: finest.slice(28).map((t) => point(t)), provenance: ['life_values_record'] }] };
   const verdicts = [valuesReport(shared, { holder: 'alice' }), valuesReport(shared, { holder: 'bob' }), valuesReport(shared), coverageSummary(shared)].map((report) => report.done);

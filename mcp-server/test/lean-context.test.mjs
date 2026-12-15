@@ -279,7 +279,12 @@ test('a pointer says how far back the full text was sent, and the agent\'s reset
   leanRepeats({ read: 'two' }, 10_400);
   const pointed = leanRepeats(result(), 900).openQuestions;
   assert.match(pointed.alwaysAsk, /^Sent in full by this server 3 results and about 25k characters ago, and unchanged since\./u);
-  assert.match(pointed.alwaysAsk, /If it is not in your context now.*call life_context_reset, which returns it/u);
+  // The pointer names a read the agent has: life_model_questions on the lean core, life_context_reset where the surface offers it.
+  assert.match(pointed.alwaysAsk, /If it is not in your context now.*read life_model_questions, which returns it in full\.$/u);
+  const addons = process.env.MEANING_MODEL_ADDONS;
+  process.env.MEANING_MODEL_ADDONS = 'construction-archive';
+  try { assert.match(leanRepeats(result(), 900).openQuestions.alwaysAsk, /If it is not in your context now.*call life_context_reset, which returns it; life_model_questions also returns it in full\.$/u); }
+  finally { if (addons === undefined) delete process.env.MEANING_MODEL_ADDONS; else process.env.MEANING_MODEL_ADDONS = addons; }
   leanRepeats(result(['Ask something else.']), 700);
   const back = resetContext();
   assert.deepEqual(back.parts, { alwaysAsk: ['Ask something else.'], scope: { interpretation: 'fixed' } }, 'the most recent copy of each part');
@@ -344,7 +349,7 @@ test('the importance report keeps the scales a call touched in full and the othe
 
 test('through the real server: the values query is offered and a second write points to guidance it already sent', async (t) => {
   const client = new Client({ name: 'lean-context-test', version: '0.1.0' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '' };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '' };
   delete env.LIFE_SIM_STATE_FILE; delete env.MEANING_MODEL_LEAN_RESULTS;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(here, '..', 'src', 'server.ts')], env }));
   t.after(() => client.close());

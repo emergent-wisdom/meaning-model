@@ -9,7 +9,8 @@ import { rebindNarrativeGraph } from '../src/narrative-rebind.mjs';
 import { editNarrativeGraph } from '../src/narrative-editing.mjs';
 import { replayConstruction } from '../src/construction-record.mjs';
 import { listSavedWork } from '../src/saved-work.mjs';
-import { readOpenQuestions } from '../src/model-questions.mjs';
+import { questionContext } from '../src/question-context.mjs';
+import { questionModel, readOpenQuestions, readQuestionsWithView } from '../src/model-questions.mjs';
 import { memoryStartSchema, memoryRecordSchema, memoryQuerySchema, queryMemory, recordMemory, registerMemoryTools, startMemory } from '../src/memory-workflow.mjs';
 
 const accessScopes = ['memory:alex:project'];
@@ -347,4 +348,25 @@ test('public memory tools are small, strict and read-only only for query', () =>
   assert.throws(() => memoryQuerySchema.parse(query({ limit: 101 })));
   const input = preference({ graphHash: 'a'.repeat(64), nativeTargets: [{ record: 'process:work' }] }); delete input.entries[0].source;
   assert.throws(() => memoryRecordSchema.parse(input), /actual source/);
+});
+
+test('a fresh scoped read can reconsider an attributed report without treating it as a timeless fact', async (t) => {
+  const { start } = await sessions(t);
+  const service = await start();
+  const started = await startMemory(service, declaration);
+  const request = preference(started);
+  request.entries[0].validUntil = '2026-10-10T00:00:00Z';
+  const saved = await recordMemory(service, request);
+  const { model } = await service.inspectModel({ modelHash: started.modelHash, includeDefinition: true });
+  const input = { model, modelHash: started.modelHash, graphHash: saved.graphHash, accessScopes };
+  const { open, view } = await readQuestionsWithView(service, input);
+  const result = questionContext(questionModel(model, accessScopes), view, { ...input, questions: open.questions });
+  const thought = result.revisit?.thoughts.find(t => t.id === 'preference.short');
+  assert.equal(thought?.kind, 'report');
+  assert.equal(thought.holder, 'user:alex');
+  assert.equal(thought.subject, 'user:alex');
+  assert.equal(thought.validUntil, request.entries[0].validUntil);
+  assert.equal(thought.observedAt, request.entries[0].observedAt);
+  assert.equal(thought.recordedBy, 'agent:researcher');
+  assert.deepEqual((await queryMemory(service, query())).entries.map(e => e.nodeId), ['preference.short']);
 });

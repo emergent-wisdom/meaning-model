@@ -1,0 +1,179 @@
+{
+  "schema": "meaning-model-current-example/v1",
+  "title": "The Book of Conditions",
+  "edition": "third Book",
+  "editionDate": "2026-12-11",
+  "proseEditionDate": "2026-12-11",
+  "graphId": "book-of-conditions-graph",
+  "graphHash": "23bae8e46bbbeb0f5a8377ef65d01ee18fd9b5eca26bce44ab4f5a13a51a33b3",
+  "graphRevision": 274,
+  "modelId": "book-of-conditions",
+  "modelHash": "f341941886c72a265d652a265d4966fee02f345d0ad0c7c7d7433e5998007a62",
+  "modelRevision": 186,
+  "rootId": "book",
+  "accessScopes": [
+    "author"
+  ],
+  "proseFile": "BOOK-DRAFT.md",
+  "proseSha256": "4960bbd4f1adb62493e89404117a69ea5440a499a69902810bb3caefd3bdb8cf",
+  "bundleFile": "the-book-of-conditions-third.meaning-model.json",
+  "fileSha256": "df8905c9faa5fceee8fe398670758e30bdcd52df88154f5e11fa4d42e4a17bf0",
+  "bundleSha256": "bea5be9936eab75eff35e756217e92c94a971ed88905797193142ecb5adc7032",
+  "bundleSchema": "meaning-model-construction-history/v2",
+  "minimumImportVersion": "0.20.0",
+  "verifiedWithVersion": "0.20.0",
+  "inventory": {
+    "events": 674,
+    "processes": 501,
+    "normalizedCuts": 315,
+    "concepts": 72,
+    "referents": 88,
+    "eventRelations": 876,
+    "dependencies": 23,
+    "laws": 0,
+    "revisionPassReaders": 5,
+    "renderedWords": 22161
+  },
+  "holds": {
+    "note": "From the tool's own report of what the work holds. The import check does not recount these. The inventory's 501 processes are the 422 here and the 79 positions, each of which the engine stores as a process. The inventory's 22,161 rendered words are the 22,111 words of prose and the headings.",
+    "people": 18,
+    "processes": 422,
+    "processesOfPeople": 350,
+    "processesOfWorld": 72,
+    "processesUnderAnother": 421,
+    "deepestLevel": 4,
+    "positionsWithCoordinates": 79,
+    "datedValues": 1961,
+    "causesBetweenEvents": 171,
+    "directionDraws": 19,
+    "renderedChapters": 12,
+    "wordsOfProse": 22111
+  },
+  "constructionHistory": {
+    "graphRevisions": 275,
+    "storedModelDefinitions": 195,
+    "clockTimes": "Order only; no wall-clock construction times are recorded or invented."
+  },
+  "authorDependencies": [
+    {
+      "name": "Dennis Holloway",
+      "modelId": "author-dennis-holloway",
+      "modelHash": "472f6920c70b29a4157f88abc34faf5a989de459132538f10151f49cffeadbba",
+      "note": "The invented author's life, a separate model the construction file carries with it, at its newest revision."
+    }
+  ],
+  "authorPersonas": [
+    {
+      "nodeId": "author.dennis-holloway",
+      "modeledAuthorId": "person.dennis",
+      "mode": "fictional_author",
+      "label": "Dennis Holloway, toolmaker and works manager, writing at 77"
+    }
+  ],
+  "generation": {
+    "writer": "claude-opus-5-5",
+    "effort": "extra-high",
+    "method": "One command-line session in a clean environment, on one frozen package, with three human messages: the task, \"Continue.\" and \"Continue.\" No human supplied prose, notes on the text, a list of faults or a request to revise.",
+    "task": "CONSTRUCTION-TASK.md",
+    "historicalSources": "../book-of-conditions/HISTORICAL-SOURCES.md",
+    "tool": "Meaning Model 0.20.0",
+    "addOns": ["storytelling", "author", "revision"],
+    "sourceCommit": "3bf5095",
+    "withheld": [
+      "The paper, the earlier Book's modeling example and the Life Simulation companion",
+      "Sema"
+    ],
+    "client": "File access confined to the run's folder, the client's memory switched off, no second model advising the writer. From the second turn the client offered the writer a way to start other model instances."
+  },
+  "revisionPass": {
+    "passes": 2,
+    "readers": [
+      "claude-opus-5-5",
+      "claude-opus-5-5",
+      "claude-opus-5-5",
+      "claude-opus-5-5",
+      "claude-opus-5-5"
+    ],
+    "startedBy": "The writer, through its own client, in answer to the message \"Continue.\" The tool starts no reader.",
+    "readersSaw": "The draft and the tool's requests. No model, no notes, no earlier Book.",
+    "notes": "The graph keeps what the writer submitted. At 3bf5095 the tool automatically labeled submissions as word for word. The writer omitted the last point of one report in the first pass and shortened all three reports in the second. Counts follow the revision tool and exclude Markdown headings.",
+    "notesWords": 16470,
+    "byPass": [
+      {
+        "turn": 2,
+        "readers": 2,
+        "notesWords": 6361,
+        "chaptersChanged": 12,
+        "wordsOfProse": [17339, 19690],
+        "modelAtOpenAndAfterItsModelStep": {
+          "people": [17, 18],
+          "processes": [397, 422],
+          "datedValues": [1758, 1937],
+          "events": [585, 649],
+          "concepts": [66, 72],
+          "directionDraws": [19, 19]
+        }
+      },
+      {
+        "turn": 3,
+        "readers": 3,
+        "notesWords": 10109,
+        "chaptersChanged": 9,
+        "wordsOfProse": [19690, 22111],
+        "modelAtOpenAndAfterItsModelStep": {
+          "people": [18, 18],
+          "processes": [422, 422],
+          "datedValues": [1937, 1961],
+          "events": [649, 674],
+          "concepts": [72, 72],
+          "directionDraws": [19, 19]
+        }
+      }
+    ]
+  },
+  "evaluation": {
+    "kind": "A blind reading of three texts by language-model readers: this Book, the second Book, and another writer's construction of the same task on the same release. They judge literary preference only.",
+    "readings": [
+      {
+        "readers": "Six fresh readers, Gemini 4 Carbon (high effort), one in each of the six reading orders",
+        "placedThirdBookFirst": 5,
+        "placedSecondBookFirst": 1,
+        "placedTheOtherTextThird": 6,
+        "meanOverall": {
+          "thirdBook": 9.33,
+          "secondBook": 8.67,
+          "otherText": 6.83
+        },
+        "limits": "One model family, that of the writer whose text they placed third. The reader who placed the second Book first read the third Book last. The readers' reports are not in this folder."
+      },
+      {
+        "readers": "Two fresh readers of a second model family, GPT-6.2 Astra (high effort), reading this Book and the second Book as a blind pair, one in each reading order",
+        "preferredThirdBook": 2,
+        "preferredSecondBook": 0,
+        "overall": {
+          "thirdBook": 9.0,
+          "secondBook": 8.5
+        },
+        "limits": "Quick readings, about three minutes each. Both called the margin narrow. The readers' reports are not in this folder."
+      }
+    ],
+    "summary": "Across the two comparisons, seven of eight readers placed the third Book above the second. The one who did not had read the third Book last. No reader was human."
+  },
+  "limitations": [
+    "In the second pass the prose grew by 12.3% while the model gained 24 dated values and 25 Events, with no new person or process.",
+    "The third Book has 315 normalized Cuts against the second Book's 540. These include choices as well as readings of people. The median number of dated values per process is three against eight.",
+    "No laws, no telling processes.",
+    "Readers found slips of arithmetic and continuity in the text. None was corrected by hand.",
+    "The client saved two long replies, including a revision check, to files the writer never opened. Its session summary retained the findings of a separate continuity reader in outline. The construction does not contain that report.",
+    "Model readers of preference are not human readers, and a preference does not show that the model's records caused it."
+  ],
+  "publicationProjection": {
+    "kind": "complete-native-construction",
+    "redactions": [],
+    "scope": "The complete graph lineage of the run and every model revision it is bound to, as the tool exported them. Two model revisions the run abandoned, which nothing later builds on, are not on that lineage and are not included. The run's database, conversation records, harness files and working notes are not included. Every exported string, including embedded record JSON, was screened for local paths, account names, addresses, credentials and private coordination. None required replacement."
+  },
+  "previousEdition": {
+    "note": "The second Book is a separate construction and stays published beside this one.",
+    "path": "../book-of-conditions/"
+  }
+}

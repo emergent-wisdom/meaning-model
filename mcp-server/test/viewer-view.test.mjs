@@ -37,7 +37,7 @@ test('view targets reject model and path qualifiers at every level instead of se
 
 test('a view refuses undisplayed containment and about links before recording, while ordinary links still work', async (t) => {
   const client = new Client({ name: 'viewer-view-target-test', version: '0.1.0' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '' };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '' };
   delete env.LIFE_SIM_STATE_FILE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL('../src/server.ts', import.meta.url))], env }));
   t.after(() => client.close());
@@ -113,7 +113,7 @@ test('an address opens the model\'s view unless the reader has chosen, and a new
 
 test('life_model_viewer_view records the view as a decision about what it names and supersedes the previous one', async (t) => {
   const client = new Client({ name: 'viewer-view-test', version: '0.1.0' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '' };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '' };
   delete env.LIFE_SIM_STATE_FILE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL('../src/server.ts', import.meta.url))], env }));
   t.after(() => client.close());

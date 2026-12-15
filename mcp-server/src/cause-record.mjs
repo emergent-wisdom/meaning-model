@@ -32,6 +32,8 @@ const questionIdOf = (outcome, contrast, holder, measure, explicitProcess = fals
   return `why.${digest(parts)}`;
 };
 const relationIdOf = (cause, outcome, kind) => `relation.cause.${digest([cause, outcome, kind])}`;
+// The id of a causal link, shared with life_events_record so its links are the ones life_cause_record weighs.
+export const causeRelationId = relationIdOf;
 const assessmentIdOf = (questionId, relationId, removedWith) => `cause.${digest([questionId, relationId, [...removedWith].sort()])}`;
 const TEXT_BYTES = 1_024;
 const bytes = (text) => Buffer.byteLength(String(text), 'utf8');

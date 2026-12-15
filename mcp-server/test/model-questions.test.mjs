@@ -7,6 +7,9 @@ import { withLives } from './storytelling-life-fixture.mjs';
 
 // Whole lives, optional interpretive lenses and drawn open choices belong to the storytelling profile adopted here.
 process.env.MEANING_MODEL_ADDONS = 'storytelling';
+// The author is asked about where the surface has the tools that record one: here the full surface, where the
+// storytelling add-on brings them. On the default surface that takes the author add-on (test/any-mode.test.mjs).
+process.env.MEANING_MODEL_SURFACE = 'full';
 
 const cut = (id, parent, question, unit, answers) => ({ id, parent_event_id: parent, question, unit, answers: Object.entries(answers).map(([key, weight]) => ({ key, weight })), provenance: ['authored'] });
 const event = (id, start, end, extra = {}) => ({ id, boundary: id, description: `What happens in ${id}.`, interval: { start, end }, ...extra });
@@ -444,4 +447,63 @@ test('questions that do not go away: regularities as relations answer laws-missi
   assert.ok(kinds(model).has('weights-unestimated'));
   for (const item of mm.normalized_cuts) item.provenance = ['sketch: how Leo sees it then'];
   assert.ok(!kinds(model).has('weights-unestimated'));
+});
+
+test('dated value trajectories are not called starting-value-only, and non-frame Events open life_people_record slow processes', () => {
+  const model = lived();
+  const mm = model.meaning_model;
+  model.processes = [
+    ...(model.processes ?? []),
+    { id: 'world.traced', initial_value: { kind: 'scalar', value: 1 } },
+    { id: 'world.still', initial_value: { kind: 'scalar', value: 1 } },
+    { id: 'leo.work', scale: { subject_referent_id: 'leo' }, initial_value: { kind: 'scalar', value: 5 } },
+  ];
+  model.value_series = [
+    ...(model.value_series ?? []),
+    { process_id: 'world.traced', holder: 'writer', points: [{ time: 1830, value: 1 }, { time: 1840, value: 3 }] },
+  ];
+  const workHolder = mm.events.find((item) => item.id.endsWith('.is.work'));
+  if (workHolder) workHolder.process_ids = ['leo.work'];
+  mm.events.push(event('ev.leo.promotion', 2, 3, { participants: { subject: 'leo' }, process_ids: ['leo.work'] }));
+  const open = modelQuestions(model, { people: [{ id: 'leo', name: 'Leo' }], limit: 200 });
+  const unobs = open.questions.find((item) => item.kind === 'process-unobserved');
+  assert.ok(unobs && unobs.processes.includes('world.still') && !unobs.processes.includes('world.traced'),
+    `world.traced has dated points and must not be flagged as starting-value-only: ${JSON.stringify(unobs?.processes)}`);
+  const empty = open.questions.find((item) => item.kind === 'process-empty');
+  assert.ok(!empty?.processes?.includes('work'), `work is moved by ev.leo.promotion and must not be flagged empty: ${JSON.stringify(empty?.processes)}`);
+});
+
+test('a number that changes while no Event moves it is asked about, with the change it made', () => {
+  const model = lived();
+  const mm = model.meaning_model;
+  model.processes = [
+    ...(model.processes ?? []),
+    { id: 'world.traced', initial_value: { kind: 'scalar', value: 1 } },
+    { id: 'world.level', initial_value: { kind: 'scalar', value: 4 } },
+    { id: 'world.moved', initial_value: { kind: 'scalar', value: 2 } },
+    { id: 'world.driven', initial_value: { kind: 'scalar', value: 2 } },
+    { id: 'world.still', initial_value: { kind: 'scalar', value: 1 } },
+  ];
+  model.value_series = [
+    ...(model.value_series ?? []),
+    { process_id: 'world.traced', holder: 'writer', points: [{ time: 1840, value: 3 }, { time: 1830, value: 1 }, { time: 1845, value: 3.5 }] },
+    { process_id: 'world.level', holder: 'writer', points: [{ time: 1830, value: 4 }, { time: 1840, value: 4 }] },
+    { process_id: 'world.moved', holder: 'writer', points: [{ time: 1830, value: 2 }, { time: 1840, value: 6 }] },
+    { process_id: 'world.driven', holder: 'writer', points: [{ time: 1830, value: 2 }, { time: 1840, value: 8 }] },
+  ];
+  model.dependencies = [...(model.dependencies ?? []), { id: 'd.traced-driven', source: 'world.traced', target: 'world.driven', kind: 'causes' }];
+  mm.events.push(event('ev.world.shift', 2, 3, { process_ids: ['world.moved'] }));
+  const asked = () => modelQuestions(model, { people: [{ id: 'leo', name: 'Leo' }], limit: 200 }).questions;
+  const unmoved = asked().find((item) => item.kind === 'process-unmoved');
+  // A value held level needs no Event, an Event moves world.moved, and world.driven has a process recorded as causing it.
+  assert.deepEqual(unmoved.processes, ['world.traced']);
+  assert.equal(unmoved.tool, 'life_events_record');
+  assert.match(unmoved.question, /^1 process changes value over time, and no Event moves it \(for example world\.traced 1 at 1830 to 3 at 1840\)\. A number that moves has something moving it\. For each: what happened between those two values, to whom, and what else did it change\?/u);
+  // It is asked apart from a process with no trajectory at all, and beside it in the order of the questions.
+  const kindsInOrder = asked().map((item) => item.kind);
+  assert.ok(asked().find((item) => item.kind === 'process-unobserved').processes.includes('world.still'));
+  assert.equal(kindsInOrder.indexOf('process-unmoved'), kindsInOrder.indexOf('process-unobserved') + 1, kindsInOrder.join(', '));
+  // An Event that moves the process answers it.
+  mm.events.push(event('ev.world.traced', 4, 5, { levels: [{ process_id: 'world.traced', level: 'after', value: 3 }] }));
+  assert.equal(asked().find((item) => item.kind === 'process-unmoved'), undefined);
 });

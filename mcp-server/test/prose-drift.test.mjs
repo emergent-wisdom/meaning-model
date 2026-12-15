@@ -48,3 +48,18 @@ test('record quotations require both word boundaries but preserve literal punctu
     { id: 'literal', quotes: ['the sum was (a+b)'] },
   ]);
 });
+
+test('long passages remain searchable literally, with Unicode boundaries on both sides', () => {
+  const long = 'a sentence with (a+b) and ' + 'no punctuation '.repeat(25_000) + 'until now';
+  assert.deepEqual(removedFragments([long], [long]), []);
+  const gone = removedFragments([long], ['Something else.']);
+  assert.equal(gone.length, 1);
+  assert.equal(gone[0], long);
+  const hits = recordsQuoting([{ kind: 'event', id: 'later', text: 'Here was “' + long + '”.' }], gone);
+  assert.deepEqual(hits.map((v) => v.quotes), [[long.slice(0, 160)]]);
+  const phrase = 'he did not say it';
+  for (const boundary of ['𐐀', '𐒠', '\u0301', '_']) {
+    assert.deepEqual(removedFragments([phrase], [boundary + phrase, phrase + boundary]), [phrase]);
+  }
+  assert.deepEqual(removedFragments([phrase], ['🍎' + phrase + '🍎']), []);
+});

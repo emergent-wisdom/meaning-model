@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { resolveAppendHead } from './graph-head.mjs';
 import * as z from 'zod/v4';
 import { prepareAuthorRecord } from './storytelling-authoring.mjs';
+import { surfaceModes } from './addon-config.mjs';
 import { readOpenQuestions } from './model-questions.mjs';
 import { readWorldState } from './storytelling-world.mjs';
 import { grammarReadingInstructions } from './construction-principles.mjs';
@@ -173,5 +174,6 @@ export async function direct(service, raw) {
   return { ...stored, ...record.receipt, ...(head.advancedFrom ? { advancedFrom: head.advancedFrom } : {}), schema: 'meaning-model-story-direction-record/v1', directionNodeId: input.nodeId, stage: input.stage, failing: failing.map((item) => item.principleId),
     nextStep: failing.length
       ? `Repair each failure where it belongs: modelChange requires a model revision and graph rebind; proseChange requires revised prose and a fresh passing draft direction. Record what changed with answers pointing to ${input.nodeId}. A prose-only repair does not require a world change. Release still checks outstanding failures and the exact reviewed prose.`
-      : 'No unresolved failure was found in this direction. Keep the work if that is the supported judgment; label self-review honestly and seek a fresh reader at a substantial milestone where available.' };
+      : 'No unresolved failure was found in this direction. Keep the work if that is the supported judgment; label self-review honestly and seek a fresh reader at a substantial milestone where available.'
+        + (surfaceModes().has('life_revision_pass') ? ' life_revision_pass prepares that reading.' : '') };
 }

@@ -133,6 +133,8 @@ pub enum NarrativeAnchorKind {
     Dependency,
     Law,
     Claim,
+    /// A dated value series by its stable id; a path such as `/points/0` addresses one dated point.
+    ValueSeries,
     Concept,
     AbstractRelation,
     AbstractCut,
@@ -442,6 +444,9 @@ pub enum NarrativeGraphQuery {
     Full {
         #[serde(default)]
         include_content: bool,
+        /// With content, request the complete, scoped changes for the local viewer.
+        #[serde(default)]
+        include_viewer_history: bool,
         #[serde(default)]
         access_scopes: Vec<String>,
         #[serde(default)]
@@ -1959,6 +1964,21 @@ pub(crate) fn narrative_edge_is_visible(
                             .get(&claim.subject)
                             .is_none_or(|process| visible_to(&process.access_scopes, access_scopes))
                 }),
+                NarrativeEndpoint::Anchor {
+                    anchor_kind: NarrativeAnchorKind::ValueSeries,
+                    anchor_id,
+                    ..
+                } => model
+                    .definition
+                    .value_series
+                    .iter()
+                    .find(|series| series.id == *anchor_id)
+                    .is_none_or(|series| {
+                        model
+                            .processes
+                            .get(&series.process_id)
+                            .is_none_or(|process| visible_to(&process.access_scopes, access_scopes))
+                    }),
                 NarrativeEndpoint::Anchor { .. } => true,
             })
 }
@@ -2004,6 +2024,12 @@ pub(crate) fn validate_narrative_anchor_references(
             NarrativeAnchorKind::Claim => snapshot
                 .claims
                 .get(id)
+                .and_then(|record| serde_json::to_value(record).ok()),
+            NarrativeAnchorKind::ValueSeries => model
+                .definition
+                .value_series
+                .iter()
+                .find(|record| record.id == id)
                 .and_then(|record| serde_json::to_value(record).ok()),
             NarrativeAnchorKind::Concept => meaning
                 .and_then(|layer| layer.concepts.iter().find(|record| record.id == id))
@@ -2103,6 +2129,18 @@ pub(crate) fn validate_narrative_anchor_references(
                         if let Some(claim) = snapshot.claims.get(anchor_id) {
                             required_scope_groups.push(claim.access_scopes.as_slice());
                             if let Some(subject) = model.processes.get(&claim.subject) {
+                                required_scope_groups.push(subject.access_scopes.as_slice());
+                            }
+                        }
+                    }
+                    NarrativeAnchorKind::ValueSeries => {
+                        if let Some(series) = model
+                            .definition
+                            .value_series
+                            .iter()
+                            .find(|record| record.id == *anchor_id)
+                        {
+                            if let Some(subject) = model.processes.get(&series.process_id) {
                                 required_scope_groups.push(subject.access_scopes.as_slice());
                             }
                         }
@@ -2394,5 +2432,230 @@ mod materialization_tests {
             assert!(positional.contains(message), "{positional}");
             assert_eq!(positional, persistent);
         }
+    }
+
+    #[test]
+    fn value_series_anchors_validate_subpaths_and_enforce_process_scopes() {
+        use crate::model::{compile_model, ValuePoint, ValueSeries};
+        use crate::test_support::{scalar_process, test_model};
+
+        let mut model_def = test_model();
+        let mut secret = scalar_process("person.secret_fear", 0.3);
+        secret.access_scopes = vec!["private".to_owned()];
+        model_def.processes.push(secret);
+        model_def.value_series = vec![
+            ValueSeries {
+                id: "values.person.stress~pub".to_owned(),
+                process_id: "person.stress".to_owned(),
+                holder: "author".to_owned(),
+                reason: None,
+                points: vec![
+                    ValuePoint {
+                        time: 1.0,
+                        value: Some(0.2),
+                        state: None,
+                        lower: None,
+                        upper: None,
+                        tag: "inferred".to_owned(),
+                        note: None,
+                    },
+                    ValuePoint {
+                        time: 2.0,
+                        value: Some(0.8),
+                        state: None,
+                        lower: None,
+                        upper: None,
+                        tag: "inferred".to_owned(),
+                        note: None,
+                    },
+                ],
+                provenance: vec!["unit-test".to_owned()],
+            },
+            ValueSeries {
+                id: "values.person.secret_fear~priv".to_owned(),
+                process_id: "person.secret_fear".to_owned(),
+                holder: "author".to_owned(),
+                reason: None,
+                points: vec![ValuePoint {
+                    time: 1.0,
+                    value: Some(0.6),
+                    state: None,
+                    lower: None,
+                    upper: None,
+                    tag: "invented".to_owned(),
+                    note: None,
+                }],
+                provenance: vec!["unit-test".to_owned()],
+            },
+        ];
+        let compiled_model = compile_model(model_def).unwrap();
+        let snapshot = NarrativeSourceSnapshot {
+            model_hash: compiled_model.model_hash.clone(),
+            model_revision: 0,
+            source_kind: "model".to_owned(),
+            source_hash: compiled_model.model_hash.clone(),
+            world_id: None,
+            world_version: None,
+            time: None,
+            candidate_status: None,
+            state: BTreeMap::new(),
+            claims: BTreeMap::new(),
+            occurrences: vec![],
+            candidate_anchors: BTreeMap::new(),
+        };
+        let empty_candidates = BTreeSet::new();
+
+        let make_graph = |series_id: &str, path: Option<&str>, edge_scopes: Vec<&str>| {
+            let mut g = definition(
+                vec!["root".to_owned()],
+                vec![node("root", "thought")],
+                vec![],
+            );
+            g.edges.push(NarrativeEdge {
+                id: "edge.vs".to_owned(),
+                source: NarrativeEndpoint::Node {
+                    node_id: "root".to_owned(),
+                },
+                target: NarrativeEndpoint::Anchor {
+                    anchor_kind: NarrativeAnchorKind::ValueSeries,
+                    anchor_id: series_id.to_owned(),
+                    path: path.map(str::to_owned),
+                },
+                family: NarrativeEdgeFamily::Grounding,
+                relation: "questions".to_owned(),
+                order: None,
+                explanation: Some("why did stress jump at t=2".to_owned()),
+                access_scopes: edge_scopes.into_iter().map(str::to_owned).collect(),
+                provenance: vec!["unit-test".to_owned()],
+            });
+            compile_narrative_graph(g).unwrap()
+        };
+
+        // Valid public value_series point anchor succeeds.
+        let valid = make_graph("values.person.stress~pub", Some("/points/1"), vec![]);
+        validate_narrative_anchor_references(&compiled_model, &valid, &snapshot, &empty_candidates)
+            .unwrap();
+
+        // Out-of-bounds point subpath fails.
+        let bad_path = make_graph("values.person.stress~pub", Some("/points/5"), vec![]);
+        let err = validate_narrative_anchor_references(
+            &compiled_model,
+            &bad_path,
+            &snapshot,
+            &empty_candidates,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("unresolved subpath"), "{err}");
+
+        // Private process value_series without required scope fails validation.
+        let unscoped = make_graph(
+            "values.person.secret_fear~priv",
+            Some("/points/0"),
+            vec!["public"],
+        );
+        let err = validate_narrative_anchor_references(
+            &compiled_model,
+            &unscoped,
+            &snapshot,
+            &empty_candidates,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("private ValueSeries anchor"), "{err}");
+
+        // Private process value_series with required scope succeeds and is hidden from public readers.
+        let scoped = make_graph(
+            "values.person.secret_fear~priv",
+            Some("/points/0"),
+            vec!["private"],
+        );
+        validate_narrative_anchor_references(
+            &compiled_model,
+            &scoped,
+            &snapshot,
+            &empty_candidates,
+        )
+        .unwrap();
+        let visible_nodes = BTreeSet::from(["root".to_owned()]);
+        assert!(!narrative_edge_is_visible(
+            &scoped.definition.edges[0],
+            &visible_nodes,
+            &["public".to_owned()],
+            &compiled_model,
+            &snapshot,
+        ));
+        assert!(narrative_edge_is_visible(
+            &scoped.definition.edges[0],
+            &visible_nodes,
+            &["private".to_owned()],
+            &compiled_model,
+            &snapshot,
+        ));
+    }
+
+    #[test]
+    fn engine_description_lists_every_narrative_anchor_kind() {
+        let all = [
+            NarrativeAnchorKind::Model,
+            NarrativeAnchorKind::Process,
+            NarrativeAnchorKind::Decomposition,
+            NarrativeAnchorKind::Dependency,
+            NarrativeAnchorKind::Law,
+            NarrativeAnchorKind::Claim,
+            NarrativeAnchorKind::ValueSeries,
+            NarrativeAnchorKind::Concept,
+            NarrativeAnchorKind::AbstractRelation,
+            NarrativeAnchorKind::AbstractCut,
+            NarrativeAnchorKind::Referent,
+            NarrativeAnchorKind::EncapsulationCut,
+            NarrativeAnchorKind::Event,
+            NarrativeAnchorKind::EventRelation,
+            NarrativeAnchorKind::EventReferentBinding,
+            NarrativeAnchorKind::PhysicalCut,
+            NarrativeAnchorKind::Realization,
+            NarrativeAnchorKind::NormalizedCut,
+            NarrativeAnchorKind::World,
+            NarrativeAnchorKind::Candidate,
+            NarrativeAnchorKind::Occurrence,
+        ];
+        // Exhaustiveness check so adding a new NarrativeAnchorKind forces updating this test and description.rs.
+        for kind in all {
+            match kind {
+                NarrativeAnchorKind::Model
+                | NarrativeAnchorKind::Process
+                | NarrativeAnchorKind::Decomposition
+                | NarrativeAnchorKind::Dependency
+                | NarrativeAnchorKind::Law
+                | NarrativeAnchorKind::Claim
+                | NarrativeAnchorKind::ValueSeries
+                | NarrativeAnchorKind::Concept
+                | NarrativeAnchorKind::AbstractRelation
+                | NarrativeAnchorKind::AbstractCut
+                | NarrativeAnchorKind::Referent
+                | NarrativeAnchorKind::EncapsulationCut
+                | NarrativeAnchorKind::Event
+                | NarrativeAnchorKind::EventRelation
+                | NarrativeAnchorKind::EventReferentBinding
+                | NarrativeAnchorKind::PhysicalCut
+                | NarrativeAnchorKind::Realization
+                | NarrativeAnchorKind::NormalizedCut
+                | NarrativeAnchorKind::World
+                | NarrativeAnchorKind::Candidate
+                | NarrativeAnchorKind::Occurrence => {}
+            }
+        }
+        let expected: BTreeSet<String> = all
+            .into_iter()
+            .map(|kind| serde_json::to_value(kind).unwrap().as_str().unwrap().to_owned())
+            .collect();
+        let described: BTreeSet<String> = crate::machine_description()["narrative_understanding_graph"]
+            ["model_anchor_kinds"]
+            .as_array()
+            .expect("model_anchor_kinds array")
+            .iter()
+            .map(|value| value.as_str().expect("string anchor kind").to_owned())
+            .collect();
+        assert_eq!(described, expected);
     }
 }

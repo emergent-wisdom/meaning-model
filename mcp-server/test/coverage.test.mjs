@@ -6,11 +6,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { coverageReport, timeSchedule } from '../src/coverage.mjs';
 import { flatStretches } from '../src/model-questions.mjs';
-import { coverageSummary, valuesChange } from '../src/values-record.mjs';
+import { coverageSummary as summaryOf, valuesChange } from '../src/values-record.mjs';
+import { begunHere, reviewedHere } from './areas-helper.mjs';
 import { seriesChange } from '../src/series-record.mjs';
 import { applyModelChange } from '../src/model-change.mjs';
 
 const HASH = 'a'.repeat(64);
+// These tests are about coverage in time. A pass is done only once the review of areas has been answered as well
+// (values-record.mjs), so each summary is read from a model whose areas were looked at in a round this process began;
+// the first test of done below reads it both ways.
+const coverageSummary = (m) => summaryOf(reviewedHere(begunHere(m)));
 const flatStretchesOf = (m) => flatStretches(m, null, 100);
 const event = (id, start, end = start + 1, extra = {}) => ({ id, boundary: id, interval: { start, end }, process_ids: [], observation_process_ids: [], participants: {}, substrate: null, region: null, provenance: ['sketch: fixture'], ...extra });
 const scalar = (id, extra = {}) => ({ id, value_type: { kind: 'scalar', bounds: { minimum: 0, maximum: 1e12 } }, initial_value: { kind: 'scalar', value: 1 }, unit: 'u',
@@ -99,6 +104,10 @@ test('a world told in Cuts reaches done once its one declared process has its va
   assert.match(summary.next[0], /^By the coverage report's measure this pass is not done: 1 process\(es\) have no state\./u);
   assert.match(summary.next[1], /^Guess the state of 1 process\(es\) that have none, beginning with population/u);
   m.value_series = [values('population', finest)];
+  // Nothing is missing by the measure, and the pass is done once every area of the review has been looked at as well.
+  const unreviewed = summaryOf(begunHere(m));
+  assert.equal(unreviewed.done, false);
+  assert.match(unreviewed.next[0], /^By the coverage report's measure nothing is missing: .* This pass is not done yet: 3 area\(s\) of the review of areas have not been looked at yet\. Look at each and write down what you found \(life_breadth_record, candidate area:<key>; life_model_questions returns the review whole\): a measure cannot say where the model is weak\.$/u);
   summary = coverageSummary(m);
   assert.equal(summary.done, true);
   assert.match(summary.next[0], /^This pass is done by the coverage report's measure/u);

@@ -313,3 +313,19 @@ test('the bare address lists the open views only for the browser that opened one
   assert.ok(!forged.text.includes(new URL(first.url).pathname));
   assert.equal((await read(bare, { headers: { host: 'example.com' } })).status, 403);
 });
+
+test('large snapshots serve the same JSON with and without gzip', async (t) => {
+  const data = { modelHash, long: 'An extended story. '.repeat(65_000) };
+  const f = await fixture(t, { buildData: async () => data });
+  const opened = await f.viewer.open({ modelHash });
+  const url = new URL('data/model.json', opened.url);
+  const zipped = await fetch(url, { headers: { 'Accept-Encoding': 'gzip' } });
+  assert.equal(zipped.headers.get('content-encoding'), 'gzip');
+  assert.ok(Number(zipped.headers.get('content-length')) > 0);
+  assert.equal(zipped.headers.get('vary'), 'Accept-Encoding');
+  assert.deepEqual(await zipped.json(), data);
+  const plain = await read(url, { headers: { 'Accept-Encoding': 'gzip;q=0, identity' } });
+  assert.equal(plain.headers['content-encoding'], undefined);
+  assert.deepEqual(JSON.parse(plain.text), data);
+  assert.equal((await read(url, { method: 'HEAD' })).text, '');
+});

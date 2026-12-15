@@ -4,9 +4,11 @@ The bundled storytelling add-on supplies an author model, overall character life
 random-word naming and structure exploration, numerical trajectory exploration
 and local revision, model-depth review, a scene workflow, chapter purpose review,
 and a mode for deepening an existing work.
-All authoring uses the Meaning Model's existing narrative graph. Enable the add-on for a storytelling MCP session with
-`MEANING_MODEL_ADDONS=storytelling`. When it is unset, the server retains its
-default tools, resources, and prompts.
+All authoring uses the Meaning Model's existing narrative graph.
+`MEANING_MODEL_ADDONS=storytelling` gives the core tools fiction guidance.
+For the dedicated scene, chat and feedback tools in this guide, use
+`MEANING_MODEL_ADDONS=storytelling-pipeline`. The `author`, `route` and
+`revision` add-ons can also be used independently on the core.
 
 The add-on does not change the shared model, record schemas, or executable
 laws. Company valuation processes, physical processes, and other applications
@@ -97,7 +99,7 @@ and Life Simulation papers remain optional references. With the add-on enabled, 
 [Story Modeling Profile](STORY_MODELING.md) describes the broader authoring
 convention; this add-on makes life-trend modeling, numerical exploration,
 local revision, model-depth review, preparation, review, and prose commitment explicit. It exposes
-nineteen tools and the six prompts listed above.
+the story tools and six prompts described in this guide.
 
 ## Initial settings and ongoing involvement
 
@@ -252,17 +254,21 @@ when the current account is sufficient. A run may pause with open branches
 recorded; local sufficiency neither closes inquiry nor demands endless work. After
 a substantive opening, follow its connections and choose the next investigation
 for what it could explain or make possible in the story. Keep the whole work in
-view when selecting smaller units. When you pause, record the explored
-scope, what it opened and the promising questions left open, then go on: as
-start-here says, nothing is ever finished, and a story can always gain
-backstory. A story's pass is done when the agreed prose is delivered and every
-gap in the world the story depends on, such as those the coverage report names,
-is filled in the model and reflected in the prose: stating a gap does not fill
-it. Record the backstory and questions you leave for another pass, each with why
-it can wait; another pass can always add backstory and revise the story with it.
-Pausing to report is not stopping. A local improvement is not evidence that the whole book was deeply
-reviewed. Use the existing Understanding Nodes; there is no required count of
-openings, numerical changes or review rounds.
+view when selecting smaller units. When you pause within a pass, record the
+explored scope, what it opened and the promising questions left open, then go
+on: as start-here says, nothing is ever finished, and a story can always gain
+backstory. A story is many passes. The first write no prose: the author as a
+whole life, then the world and every person in it as a whole life. After them a
+pass is a scene or a chapter, read from the world at that moment and followed by
+what it changed; it is done when that prose is delivered and every gap in the
+world it depends on, such as those the coverage report names, is filled in the
+model and reflected in the prose: stating a gap does not fill it. When a pass is
+done, stop: record the backstory and questions you leave for another pass, each
+with why it can wait; another pass can always add backstory and revise the story
+with it. Within a pass, pausing to report is not stopping. A local improvement
+is not evidence that the whole book was deeply reviewed. Use the existing
+Understanding Nodes; there is no required count of openings, numerical changes
+or review rounds.
 
 ## The process, from author to release
 
@@ -286,7 +292,8 @@ its author lived through, what they could not settle, and why they write this
 now. So model the author's life first, as its own life model:
 
 - Give the author a lifecycle Event over the whole life, holding the
-  processes the life runs through. Templates are suggestions: look at the
+  processes the life runs through (`life_people_record` gives one in a
+  single call). Templates are suggestions: look at the
   person template (`person_scaffold`, the Book's nine slow processes) and ask
   whether this person is understood better through it, through processes
   invented for them, or through subcategories of either. Register the life and
@@ -480,6 +487,31 @@ still adapting to, what they decided and what is still undecided. It also
 returns the model's questions for this scene, including any decision the scene
 renders that the model has not drawn. Write each person from that state. After every commit, go back to the model's open questions
 before the next scene.
+
+Writing and modelling alternate. Draw the large lines first, quickly: the
+world's long developments, and every person the story meets as a whole life,
+sketched from birth to death before their first scene. A sketch is enough to
+begin, and you do not need the whole story before you write. Write a scene
+from the state the model gives, then go back into the model and record what
+the scene changed for everyone in it, with `life_values_record` and
+`life_series_record`, guessing what you do not know. Once the author and the
+route through the model's largest jumps are recorded, text goes in as small
+passages under their chapter and scene with `life_passage_write`, each linked
+to the Events it tells; a file is only an export, written from the graph by
+`saveTo` on that call or by `life_narrative_save`, never by hand. A passage can carry what its
+Event changed and what someone concluded from it, so writing a beat and
+updating the model are one call. When the story reaches a
+person, a place or a thing the model holds only as a sketch, or not at all,
+sketch the whole of it first and then open the part the scene stands in, so
+that what the scene shows follows from the larger lines already drawn. Then
+read the world again at the next moment and see what it now implies: what each
+person wants and can do, what has run out, what is on its way from somewhere
+else. The next scene is written from that. A thread the story opened is kept
+the same way, as a process with a value at every scene that touches it, so it
+is still there much later. Each round leaves the world larger than the scene
+needed: the reader meets a few lines, and the whole life is underneath them.
+Going back into the model costs no review: a recorded depth review keeps
+holding while the model grows and is revised.
 
 **8. The director on the draft** (`life_story_direct`, stage `draft`), after
 each completed part. The draft principles come from the Book's own passes:
@@ -1021,10 +1053,11 @@ old depth-review nodes as historical assessments and removes only their
 model-anchor edges identifying the predecessor model. A manual
 `life_narrative_revise` remains possible for the same purpose. The earlier immutable graph keeps
 those exact anchors and evidence. Never retarget old findings to new values or
-rewrite their historical model hash. Record a fresh depth assessment with a
-new node and new model anchors before committing affected scenes; the old
-assessment is stale for the successor source. This uses the existing model
-and graph revision operations, without changing anchor semantics.
+rewrite their historical model hash. The old assessment keeps holding for the
+successor while every model record it read is still there; record a fresh one,
+with a new node and new model anchors, when a record it read was removed. This
+uses the existing model and graph revision operations, without changing anchor
+semantics.
 
 The model read is an administrative read of the static model definition; it
 is not filtered by narrative `accessScopes`. Do not treat initial process
@@ -1055,9 +1088,9 @@ reveals new questions, preserving those candidates in the graph.
 2. Before preparing the scene for acceptance, use `life_story_model_depth_review`
    to inspect the bound model and stored story focus, life trends, and relevant context.
    Record the assessment with `life_story_model_depth_record`. Where an
-   explanation needs more detail, make the smallest useful explicit refinement
-   and review again. Reuse sufficient abstractions for this commitment;
-   another question may still make opening them worthwhile.
+   explanation needs more detail, open it in the model and guess its values,
+   then review again so the record shows the gap closed. A recorded review
+   keeps holding while the model grows and is revised between scenes.
 3. Use `life_story_scene_prepare` to select the narrative context for a scene
    and provide its required `lifeTrendsNodeId` and `modelDepthReviewNodeId`.
    Supply `authorModelNodeId` and `scene.authorApplication` to connect the
@@ -1095,9 +1128,12 @@ character voice findings described above as Understanding Nodes. Purpose and
 voice findings may share an assessment record when their evidence and
 conclusions remain explicit.
 
-After a consequential model, life-trajectory, causal, or disclosure revision,
-repeat the depth review before preparing affected scenes. Update the graph,
-record the new assessment, and review any affected prose again.
+After a model revision, bind the story to it with `life_narrative_rebind`
+and use `life_revision_check` to find the prose it affects. The depth review
+need not be repeated for what you added or revised: it holds while the plan,
+dossier and context it read are unchanged and the model records it read are
+still there. Repeat it when the plan or a disclosure plan changes, or when a
+record it read was removed.
 
 Packets and reviews are reproducible values, not session-local handles. Review
 receives the complete preparation input and its expected packet hash. Commit
@@ -1412,7 +1448,7 @@ the turn's time.
 
 The world remembers the play. When an exchange changes the world (something
 happens, a feeling or a relationship moves, a cause takes effect), put the
-change in the model: add Events with `life_model_revise`, bind the chat graph
+change in the model: add Events with `life_events_record`, bind the chat graph
 to the new model with `life_narrative_rebind`, and list the Events in the turn
 record. When someone learns something, record it as a fact and a learned
 declaration, so that later turns know who knows it. An ordinary exchange needs

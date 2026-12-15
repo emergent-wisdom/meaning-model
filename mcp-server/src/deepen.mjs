@@ -3,7 +3,8 @@
 // The process breakdown's step 7 asks, at every process the work reaches, whether carving it into parts would pay
 // (the marginal-value rule): deepen where the expected gain beats the cost, above all where uncertainty, brittle
 // dependencies and impact are high, and give a process never examined a credit of its own. The check ranks the processes
-// that have values and no parts by signals the model already holds, and names each one's reasons; it never blocks.
+// that have values and no parts by signals the model already holds, and names each one's reasons; it refuses no write. A
+// stretch of a text waits on the checklist as a whole (checklist-hold.mjs), not on this ranking.
 // - impact: the Events that name the process, weighted by how important they are judged (top level 8, then 4, 2, 1);
 // - unexplained: turns, jumps and changes of state with no note and no Event naming the process (from the values report);
 // - rough: the share of its values tagged sketch or exploring, or with a band wider than the value itself;

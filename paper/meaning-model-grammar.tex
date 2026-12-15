@@ -35,7 +35,7 @@
 \title{The Meaning Model:\\Minimized Grammar}
 \author{Henrik Westerberg\\Emergent Wisdom\\
   \texttt{henrik.westerberg@emergentwisdom.org}}
-\ewreviseddates{September 4, 2026}{November 11, 2026}
+\ewreviseddates{September 4, 2026}{November 29, 2026}
 \begin{document}
 \maketitle
 
@@ -549,14 +549,28 @@ DocumentNode \{ id, role, text, discourse position, optional narrator and viewpo
 \begin{description}
   \item[S1] Understanding links: \texttt{about}, \texttt{supports},
     \texttt{contradicts}, \texttt{refines}, \texttt{answers},
-    \texttt{learned-from}, \texttt{supersedes}. Document links:
-    \texttt{renders} (story passage to Events), \texttt{shaped-by} (to Understanding Nodes),
+    \texttt{learned-from}, \texttt{supersedes}, \texttt{questions},
+    \texttt{validates}, \texttt{invalidates}, \texttt{contextualizes},
+    \texttt{abstracts-from}, \texttt{diverse-from}, \texttt{implements},
+    and \texttt{expresses}, each optionally carrying a natural-language
+    rationale (\emph{why} the link holds) and structural \texttt{contains}
+    for recursive thought nesting. Document links:
+    \texttt{renders} (story passage to Events), \texttt{shaped-by} or
+    \texttt{inspired-by} (to Understanding Nodes),
     document-scoped \texttt{contains} and \texttt{next}.
   \item[S2] An Understanding Node is not an Event and carries no simplex or
     story-time interval. Its perspective and clock follow the unambiguous
-    authority-parent paths to its named understanding-process root. Its
+    authority-parent paths to its named understanding-process root (including
+    when nested inside another Understanding Node). Its
     governing interval may be derived from the commits that create and
-    supersede it.
+    supersede it. Same-holder \texttt{supersedes} and \texttt{invalidates}
+    retire the holder's own prior commitment while leaving competing holders'
+    accounts visible; superseding the sole answer to a question reopens it.
+    A node may anchor directly to a dated point of a process's value series
+    (addressable by series identifier and timestamp-tracked path, remapped on
+    rebind if earlier points shift indices) subject to that process's access
+    scopes; cutoff-bounded moment reads exclude future dated points and future
+    story-clock thoughts.
   \item[S3] A Document Node with role \textsf{story-passage} is not the record
     it renders. Document
     \texttt{contains} is not the Event containment of Section~2.

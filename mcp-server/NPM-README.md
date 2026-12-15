@@ -19,10 +19,61 @@ divided under a question among exclusive answers and an explicit remainder.
 Measurements retain their external units.
 
 Start with [installation](#install), connect the server to your assistant, and
-ask it to begin. The assistant calls `life_modeling_context` for purpose-specific
-operational guidance. Reading the papers is optional.
+ask it to begin. The server supplies instructions for the active tools.
+Use the `life_modeling_start` prompt for guidance on a particular purpose. Reading the papers is optional.
 
 See the [changelog](https://github.com/emergent-wisdom/meaning-model/blob/main/CHANGELOG.md) for release changes and upgrade notes.
+
+## Reviewing new evidence
+
+The third *Book of Conditions* was written on Meaning Model 0.20.0 (commit `3bf5095`). Version 0.24.0 can import its saved history and render the same manuscript. The later review features played no part in writing that Book.
+
+With `at` and `moment: true`, `life_model_questions` shows whose readings appear under each person. A shared holder is named once. If several holders record the same process, the short view shows up to three accounts side by side and counts any others. Use `life_values_query` for the fuller history.
+
+When resuming work, pass the saved `modelHash` and its bound `graphHash` to `life_model_questions`. The optional `revisit` field brings back up to three thoughts with their holders and anchors. It can follow a recorded cause, enabling event, constraint or prevention back one step from a moment. A `change` compares the point a thought cited with a later point in the same holder’s series. Inspect the full thought and the competing evidence before adopting it. Link a correction or a test to the earlier thought with `life_understanding_record`. Reading changes no record and answers no question.
+
+When a long note begins with a repeated introduction, select the key words in `data.bodyQuote`. A single assessment nested directly in `data` may also supply the quote. Compact views check the selected words against the note, ignoring whitespace. Ambiguous or absent quotations leave the opening in place. Use `life_understanding_read` with `nodeIds` for the full text.
+
+An unfocused, untimed `revisit` can fill spare places with recent interpretations that have such a quote and a visible link to a passage or segment. Where the assessment supplies `sourceQuote`, the linked text must contain those words. If the quotation is on a linked question instead, the tool looks for a single matching passage linked from both notes. Check the original context before drawing a conclusion.
+
+The optional `explore` field gives a few related records to follow. Use `focus.processId` to move from a process to its wider setting, dependencies and parts. Use `focus.conceptId` to test a distinction against neighboring kinds, a recorded division or a concrete example. Use `focus.cutId` to reopen a distribution and any recorded outcome. A later estimate belongs in a separate record. Divide one quantity at one time into exclusive shares with a remainder. Keep overlapping influences separate. A hierarchy alone says nothing about how values add up.
+
+Full and short reads can offer one optional `followThrough` question, even without a graph. The lookup writes nothing and requires no response.
+
+- At a moment, a completed Event leading into it can bring back an earlier reading. The Event may name the process explicitly. Otherwise, `words` shows a possible connection to its label. Check the original Event. Shared words can be coincidental.
+- A `change` compares one holder’s latest two dated readings. A `via` shows a recorded dependency or a division into parts where the same holder’s reading for the other process is older. A fresh reading can retire the question even if the value stays the same. With `at`, the tool skips checks on subjects whose recorded intervals have ended. An earlier change can still matter to a subject active at that time.
+- With no such link to follow, `alongside` can show a second change for that holder over the same dates in the same declared unit. Shared dates establish no causal relationship. Use `focus.processId` to investigate either process.
+
+What kept changing outside your focus? You can set the clue aside and name a process of your own. If it matters, follow it across dates and scales. Give estimates a holder, a basis and an uncertainty band where meaningful. If you cannot tell, link a testable question to the evidence. Keep observations, hypotheses and imagined continuations distinct.
+
+For example, a rise in rent might change a household’s options. Check the household budget, the competing demands on it and the earlier estimate. Does the conclusion change if income moved too? Follow the part that would decide between those accounts. Use `at` to bound dated observations and use a revision available at the time to avoid hindsight in later notes.
+
+For a judgment, an interval spanning several events, or a change between two readings, `life_model_questions` can return an `evidenceHash`. After investigating, use `life_understanding_record` to store a note. Link it to the process or every named Cut using `about`. Set `data` to the following shape, copying `kind` and `evidenceHash` from the question.
+
+```json
+{
+  "schema": "meaning-model-evidence-review/v1",
+  "kind": "concept-undivided",
+  "evidenceHash": "<the hash returned with the question>",
+  "reason": "We checked all four parts of this judgment on the same dates."
+}
+```
+
+Read questions again using the bound graph and the same access scopes. The note covers only matching evidence. A process review includes visible descendants, their definitions and their value series. An interval review includes the reading and events inside it. A comparison includes both Cuts and their parent events. Changes outside these records, including new external information, need a fresh investigation by the modeler. A `supersedes` link can reopen a question at any time. Older clients ignore this new review form.
+
+For a declared forecast with a settlement rule, `life_events_record` accepts `source` or `inferred`. Verify the source and time window yourself. To correct a result, keep its event and supply a new event with `realizes.corrects` holding the old `event` id, old `answer` key and `reason`. An ordinary story draw keeps its prior behavior. Direct low-level model revisions remain possible.
+
+## Keeping notes on the same graph
+
+When `life_events_record`, `life_breadth_record` or `life_carve_record` revises the model and writes its graph, continue with the returned `modelHash` and `graphHash`. Those hashes already go together. Use `revisionCheck.arguments` when supplied. If a call reports a partial result, follow its recovery instructions before continuing.
+
+If a later change revises only the model, use `life_narrative_rebind` with the current graph head. A new rebind from a past revision would put subsequent notes on a different branch. The tool now stops before creating that branch. Check `life_saved_work_list` with the same scopes, then select the intended head. To branch from the earlier revision deliberately, pass `allowBranch: true`. The scope and model ancestry checks still apply.
+
+## Upgrading to 0.24.0
+
+Install or rebuild the matching 0.24.0 engine with this package. The default `core` surface exposes 27 tools. Add `storytelling`, `author`, `route` or `revision` as needed, or set `MEANING_MODEL_SURFACE=full` for the legacy surface. When continuing a construction, use the model and graph hashes returned by the latest write. Set `allowBranch: true` only if you mean to branch from an earlier graph.
+
+Existing 0.19.0 models and graphs keep their hashes. The 0.20.0 engine introduced `value_series` anchors for thoughts about dated process values. Older engines cannot read graphs that use those anchors. The evidence and forecast review changes followed in 0.21. The 0.22 and 0.23 changes let the modeler revisit evidence and explore possible consequences in any mode. Earlier histories need no conversion for these reads. Version 0.24.0 changes one write: `life_events_record` now refuses an Event id that already names an Event at other dates. Use a new id for another occurrence, or give the existing start and end in `revises` to move the same Event with its links. An update within the same or an overlapping interval works as before.
 
 ## Upgrading to 0.19.0
 
@@ -138,6 +189,9 @@ questions, the scope note and the guidance in full once, then points to them; ea
 says how far back the full text was sent, the full text goes out again after four pointers
 and after a read that starts the work over, and `life_context_reset` returns it whenever
 the agent's context was compacted or it is unsure what it still holds.
+A write replies in short form (every count, what to do first, every contradiction and three
+of the open questions); `life_model_questions` returns the whole report, and
+`MEANING_MODEL_REPLIES=full` restores the long replies.
 `MEANING_MODEL_LEAN_RESULTS=off` restores complete results. New reads answer what agents
 used to export whole models for: `life_values_query` for dated values, word and time
 filters and one-line summaries in `life_meaning_query`, the outline's skeleton and reads of
@@ -261,14 +315,13 @@ One MCP server supports these workflows over the same engine and graph:
   to model, such as a market, an institution or a technology, with an optional
   Jev estimator for cheap first estimates. See
   [general-purpose modeling](#general-purpose-modeling-and-optional-jev-estimation).
-- **Narration.** The storytelling add-on writes fiction from a model, with an
-  author model, whole-life character trends, scene review, alignment audits and
-  deepening passes. In story chat the user plays a character in the story's
-  world while the LLM plays everyone else, from what each of them could know at
-  that moment, with or without a book. See the
+- **Narration.** Use `storytelling` for fiction guidance on the shared tools.
+  Add `author` for an author model and `revision` for revision passes.
+  Choose `storytelling-pipeline` for dedicated scene tools, whole-life
+  character trends, story chat and deepening passes. See the
   [storytelling add-on guide](https://github.com/emergent-wisdom/meaning-model/blob/main/profiles/STORYTELLING_ADDON.md).
 - **Human authorship with feedback.** The human writes and decides; the LLM
-  supplies feedback. Enable `MEANING_MODEL_ADDONS=storytelling` to use
+  supplies feedback. Enable `MEANING_MODEL_ADDONS=storytelling-pipeline` to use
   `life_story_feedback`, which prepares a read-only task from supplied text or
   an exact project revision. No existing world or fictional
   author persona is required for feedback on an excerpt. See the
@@ -281,8 +334,11 @@ One MCP server supports these workflows over the same engine and graph:
   invented worlds, following *Ontology of the Alien*, and curates them into a
   revisable map of idea families. See the [alien add-on guide](https://github.com/emergent-wisdom/meaning-model/blob/main/profiles/ALIEN_ADDON.md).
 
-Modeling and memory are always available; the two add-ons are opt-in with
-`MEANING_MODEL_ADDONS`. Each workflow keeps what it does as revisable,
+The core has 27 tools. Set `MEANING_MODEL_ADDONS` to a comma-separated
+list of the additional workflows you need. For example, `memory` adds
+`life_memory_start`, while `construction-archive` adds import, export,
+replay and engine diagnostics. The `estimation` add-on includes
+`life_world_model_build`. Each workflow keeps what it does as revisable,
 inspectable structure. No workflow turns an estimate into an observation, a review
 into an accepted fact, or an idea into evidence that it works. All share
 macro-to-micro exploration, recursive discovery and attributed Understanding
@@ -298,9 +354,9 @@ the consequences of the human's chosen revisions. Both workflows use the same
 method: the assistant starts with a coarse account, develops the parts that
 matter, and reconsiders the whole in light of what it finds.
 
-Memory and feedback have their own `life_modeling_context` purposes:
-`agent_memory` for the agent's own work, `user_memory` for what a user reports,
-and `human_author_feedback` for writing feedback. For memory that survives a
+The `life_modeling_start` prompt accepts these purposes for memory and feedback.
+Choose `agent_memory` for the agent's own work, `user_memory` for what a user reports,
+or `human_author_feedback` for writing feedback. For memory that survives a
 restart, configure a private `LIFE_SIM_STATE_FILE`; use one server process per
 database. A correction keeps the earlier account and is distinct from a real
 change over time. Dependent interpretations need review; they do not update
@@ -324,7 +380,7 @@ was written. An agent continuing unfamiliar work recovers its history through
 replay and an outline before changing it. When the exact previously read revision
 and context are retained, the agent reads subsequent changes and the records
 relevant to the current task.
-`life_construction_export` and `life_construction_import` carry the whole history to
+With `construction-archive`, `life_construction_export` and `life_construction_import` carry the whole history to
 another engine with the same hashes, so the worked examples can be replayed anywhere.
 
 ## Model what your application needs
@@ -346,7 +402,8 @@ experimental behavioural assumptions. Choose them deliberately. See the
 
 Start with `life_general_modeling_start`. The general workflow supports
 domain-defined processes across technology, adoption, institutions, markets,
-physical systems and other applications. `life_world_model_build` constructs
+physical systems and other applications. The `estimation` add-on provides
+`life_world_model_build`, which constructs
 the initial model and graph from a compact scaffold. Its required context review
 starts with the enclosing system and longer-term developments before focal
 processes; represented context, unknowns and justified exclusions become
@@ -385,7 +442,7 @@ can use the explicit source build below.
 In a directory where you want to keep the installation, run:
 
 ```sh
-npm install @emergent-wisdom/meaning-model-mcp@0.19.0
+npm install @emergent-wisdom/meaning-model-mcp@0.24.0
 npx meaning-model-mcp --install-engine
 ```
 
@@ -458,7 +515,8 @@ package upgrades.** The engine creates the SQLite database on the first successf
 write, but its parent directory must already exist. Run only one MCP server
 process per database; stop the previous process before another client uses that
 file. Without a state file, models, stories and memory are lost when the process ends.
-Ask the assistant to check `life_engine_status` to confirm persistence is enabled.
+Ask the assistant to call `life_saved_work_list` with `{"limit": 1}`. Confirm that
+`persistence.durableGraphRecords` is `true`. An empty list is normal in a fresh store.
 
 The database retains Rust-owned models and their revisions, narrative and
 Understanding Graphs and their recorded history, worlds, and candidates. MCP
@@ -469,7 +527,7 @@ proposal or chat conversation alone is not a saved construction record.
 
 The 32-entry Node model-summary cache does not limit saved history to 32
 revisions. Rust enforces storage limits, currently 512 model revisions and
-256 MiB of model definitions; `life_engine_status.engine.nativeLimits` reports the
+256 MiB of model definitions; `life_engine_status.engine.nativeLimits` (with the `construction-archive` add-on) reports the
 running engine's limits.
 
 To continue, ask **“Find my saved work and continue this story.”** The assistant
@@ -479,16 +537,17 @@ should:
    through the results, and select the intended exact graph revision. Alternative
    branch heads remain separate choices. The list covers graph-backed work only;
    it does not enumerate models without a graph or work hidden by those scopes.
-2. Use `life_construction_replay` and `life_model_outline` to recover unfamiliar
-   work. When the exact prior revision and context are retained, read subsequent
+2. Use `life_understanding_read` in `reenter` mode and `life_model_questions`
+   with the selected graph hash. For a full replay, enable `construction-archive`
+   and use `life_construction_replay`. When the exact prior revision and context are retained, read subsequent
    changes and the records relevant now before deepening or reviewing it. Reuse those
    scopes in subsequent calls; an empty or different scope may hide private work.
 3. Develop and review through the MCP tools, saving model revisions, story text,
-   and reasoning in the graph. With the storytelling add-on, `life_story_deepen`
+   and reasoning in the graph. With `storytelling-pipeline`, `life_story_deepen`
    helps choose useful depth, and scene review checks the proposed continuation.
 4. Use `life_model_viewer_open` on the resulting revision to read and inspect it.
    The local viewer link ends with the MCP process; opening it does not publish.
-5. Ask for a portable backup with `life_construction_export`, using
+5. Enable `construction-archive` for portable backups. Call `life_construction_export` with
    `destinationPath` for an absolute private JSON path outside the installation,
    such as `/absolute/private/path/backups/story-2026-09-27.json`. Create its
    parent directory first and choose a new filename: exports never overwrite.
@@ -525,6 +584,10 @@ the book's statements accepted facts. See the
 
 ### Optional storytelling add-on
 
+Use `storytelling` for fiction guidance on the core tools. Add `author` to
+model the writer, `route` to plan jumps, or `revision` to review the draft.
+The dedicated scene tools described below use `storytelling-pipeline`.
+
 The authoring workflow below describes delegated story generation. For a human
 writing their own work, use [human-author feedback](https://github.com/emergent-wisdom/meaning-model/blob/main/docs/HUMAN_AUTHOR_FEEDBACK.md)
 instead; feedback alone does not create a project or rewrite the manuscript.
@@ -548,21 +611,22 @@ them, add `MEANING_MODEL_ADDONS` to the server configuration:
       "args": ["/absolute/path/to/node_modules/@emergent-wisdom/meaning-model-mcp/mcp-server/bin/meaning-model-mcp.mjs"],
       "env": {
         "LIFE_SIM_STATE_FILE": "/absolute/private/path/meaning-model.sqlite",
-        "MEANING_MODEL_ADDONS": "storytelling"
+        "MEANING_MODEL_ADDONS": "storytelling-pipeline"
       }
     }
   }
 }
 ```
 
-Use `"storytelling,alien"` to enable the alien ideation add-on as well, or
+Use `"storytelling-pipeline,alien"` to enable the alien ideation add-on as well, or
 `"alien"` alone. Keep the same `LIFE_SIM_STATE_FILE` and any existing
 `LIFE_SIM_ENGINE_BIN` in the `env` object, and restart the MCP server. To let
-TypeSafe's Jev score the estimator tools
+TypeSafe's Jev score the tools in the `estimation` add-on
 (`life_estimate_cut_shares`, `life_model_ingest`, `life_narrative_alignment_audit`) instead of
 returning their questions to you, add `MEANING_MODEL_ESTIMATOR: "typesafe"` and
 `TYPESAFE_API_KEY` to the same `env`; with that setting the text given to those
-tools is sent to TypeSafe. Everything else stays local. The storytelling add-on exposes nineteen tools: `life_story_structure_explore`,
+tools is sent to TypeSafe. Everything else stays local. The `storytelling-pipeline` add-on includes
+`life_story_revision_diagnose`, `life_story_structure_explore`,
 `life_story_trajectory_explore`, `life_story_trajectory_revise`,
 `life_story_author_record`, `life_story_life_trends`,
 `life_story_model_depth_review`, `life_story_model_depth_record`,
@@ -805,7 +869,7 @@ It also adds the `life-sim://addon/alien` guide, the bundled paper as
 
 ### Optional forecasting add-on
 
-Forecasting is a mode any work can pull in. Pass `modes: ["forecasting"]` to
+Forecasting can be part of any work. With `construction-archive`, pass `modes: ["forecasting"]` to
 `life_modeling_context` with your purpose, and the context says what forecasting
 means there: in a story, a person's life, a market or a memory of a user.
 Forecasts themselves need no add-on.
@@ -854,7 +918,7 @@ configuration looks like this:
   "mcpServers": {
     "meaning-model": {
       "command": "npx",
-      "args": ["--yes", "@emergent-wisdom/meaning-model-mcp@0.19.0"],
+      "args": ["--yes", "@emergent-wisdom/meaning-model-mcp@0.24.0"],
       "env": {
         "LIFE_SIM_ENGINE_BIN": "/absolute/path/to/life-sim-engine",
         "LIFE_SIM_STATE_FILE": "/absolute/private/path/meaning-model.sqlite"
@@ -874,6 +938,34 @@ operational guidance, tools, quotas, persistence limits, and the boundary betwee
 implemented mechanisms and research proposals. This remains experimental
 software; a released package does not establish the papers' learning claims.
 
+### Optional revision add-on
+
+Set `MEANING_MODEL_ADDONS=revision` (for a story, `storytelling,author,revision`)
+to add one tool, `life_revision_pass`: one simulation-first revision pass on a
+whole draft, in four steps.
+
+- `open` writes one file for readers, holding the whole text between two short
+  instructions, and says how to have it read: by fresh readers that the caller
+  starts with whatever its harness offers (another instance, another model, a
+  person), each alone, each as strong a reader as can be started. The tool starts
+  no reader itself.
+- `notes` takes what each reader wrote, word for word, keeps it in the graph and
+  in a file, and returns Phase 1 only: the open simulation gaps from
+  `life_model_questions` and the task to deepen the world model before editing
+  text. With no way to start a reader, the caller says so (`withoutReaders`), and
+  the pass goes on from the model alone.
+- `model` is required after deepening the world model and rebinding with
+  `life_narrative_rebind`. It verifies that the model changed (unless an explicit
+  `modelUnchangedReason` is recorded), automatically runs `life_revision_check`,
+  and returns the affected passages and notes for Phase 2 text revision. Where a
+  reader's note conflicts with the revised model, the model decides.
+- `close` counts what changed in both the model and the text, and ends the pass.
+
+It is one pass; another is opened only when the person the work is for asks.
+With the add-on on, `life_model_questions` says under `holds` whether a pass is
+recorded on the text. Every figure the tool returns is a count: nothing in it
+judges the text.
+
 ## Prepare platform engines
 
 The source repository includes `.github/workflows/engine-release.yml`. It builds
@@ -883,13 +975,12 @@ x64 and Windows x64. Each job checks packaging and offline installation behavior
 starts the real Rust engine, then checks an MCP connection and engine status.
 Only passing jobs upload the version-named executable and its `.sha256` file.
 
-Once the reviewed source, workflow and matching tag are pushed, select **Build
-engine release** in the repository's Actions tab. Run it with `tag: v0.10.0` and
-leave `create_draft` false for a build and smoke run that only uploads workflow
-artifacts. Set it true to create a draft release after all four platforms pass.
-Pushing a new `v*` tag also runs the workflow and prepares a draft release.
-Existing releases are never overwritten by the workflow. Only its final draft
-job receives `contents: write`; build jobs have read access and action revisions
+Pushing a new `v*` tag starts **Build engine release** and prepares a draft
+after all four platform checks pass. To repeat the checks manually, select
+the workflow in the repository's Actions tab, enter the exact release tag
+in `tag` and leave `create_draft` false. Set it to true to prepare a draft.
+The workflow never overwrites an existing release. Only the final draft job
+receives `contents: write`. Build jobs have read access and action revisions
 are pinned to full commit IDs.
 
 Review the four platform jobs, all eight release assets and checksums. Publish
@@ -928,7 +1019,7 @@ for release.
 Record the reviewed tarball's checksum and inspect the publication preview:
 
 ```sh
-release_tarball="/absolute/path/to/emergent-wisdom-meaning-model-mcp-0.19.0.tgz"
+release_tarball="/absolute/path/to/emergent-wisdom-meaning-model-mcp-0.24.0.tgz"
 shasum -a 256 "$release_tarball"
 npm publish "$release_tarball" --dry-run --access public --ignore-scripts --registry=https://registry.npmjs.org/
 ```
@@ -940,7 +1031,7 @@ exact tarball, authenticate with an npm account that can publish to
 ```sh
 npm whoami --registry=https://registry.npmjs.org/
 npm publish "$release_tarball" --access public --ignore-scripts --registry=https://registry.npmjs.org/
-npm view @emergent-wisdom/meaning-model-mcp@0.19.0 version dist.integrity --registry=https://registry.npmjs.org/
+npm view @emergent-wisdom/meaning-model-mcp@0.24.0 version dist.integrity --registry=https://registry.npmjs.org/
 ```
 
 A dry run does not establish registry authentication or scope access. Any change

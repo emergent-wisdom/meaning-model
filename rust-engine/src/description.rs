@@ -368,6 +368,7 @@ pub fn machine_description() -> serde_json::Value {
     });
     description["narrative_understanding_graph"] = serde_json::json!({
         "optional": true,
+        "viewer_history": "include_viewer_history with a full content query requests all visible changes for one model-bound lineage, or null when revision-by-revision reads are needed",
         "authority": "rust_session",
         "canonical_artifact_units": true,
         "node_roles": [
@@ -385,10 +386,10 @@ pub fn machine_description() -> serde_json::Value {
         "edge_families": ["structural", "grounding", "semantic", "provenance", "revision"],
         "structural_relations": ["contains", "next"],
         "model_anchor_kinds": [
-            "model", "process", "decomposition", "dependency", "law", "claim",
+            "model", "process", "decomposition", "dependency", "law", "claim", "value_series",
             "concept", "abstract_relation", "abstract_cut", "referent",
             "encapsulation_cut", "event", "event_relation", "event_referent_binding",
-            "physical_cut", "realization", "world", "candidate", "occurrence"
+            "physical_cut", "realization", "normalized_cut", "world", "candidate", "occurrence"
         ],
         "anchor_subpaths": "optional_rfc6901_json_pointer_validated_against_the_exact_stable_object",
         "source_binding": "exact_model_world_or_candidate_snapshot",

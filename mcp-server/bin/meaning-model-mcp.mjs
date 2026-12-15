@@ -11,6 +11,7 @@ Usage:
   meaning-model-mcp                 Start the stdio MCP server
   meaning-model-mcp --install-engine  Download and verify the matching release engine
   meaning-model-mcp --build-engine  Build the bundled Rust engine with Cargo
+  meaning-model-mcp --viewer        Open the viewer on saved work, with no assistant connected
 
 To keep models and stories between sessions, set LIFE_SIM_STATE_FILE in your MCP
 configuration to a private absolute database path outside node_modules. Create its
@@ -20,13 +21,23 @@ MCP request receipts, world handles and pending writer/estimator work are still
 process-local. Use life_saved_work_list and life_construction_replay to resume
 saved graph-backed work with the same accessScopes.
 
+By default the server exposes the lean unified Meaning Model + embedded Understanding Graph core surface (MEANING_MODEL_SURFACE=core).
+Set MEANING_MODEL_SURFACE=full to expose all legacy world/roll, estimation, and archive tools.
+
 Optional addons are disabled by default. Set MEANING_MODEL_ADDONS to a
-comma-separated list to enable bundled addons. Available: storytelling, alien, forecasting.
-Example: MEANING_MODEL_ADDONS=storytelling,alien meaning-model-mcp
+comma-separated list to enable bundled addons.
+Available: storytelling, author, route, storytelling-pipeline, legacy-world, lenses, memory, estimation, construction-archive, alien, forecasting, revision.
+Example: MEANING_MODEL_ADDONS=storytelling meaning-model-mcp
 
 To view a saved model, ask your connected assistant to open it. The bundled
 life_model_viewer_open tool returns a read-only local browser link; no separate
 viewer installation or storytelling add-on is needed. Reopen after changes.
+
+Between sessions, meaning-model-mcp --viewer shows the newest saved work of the
+store named by LIFE_SIM_STATE_FILE. It reads a copy taken at that moment and
+never opens the store itself, so it can run beside a server that is working.
+It prints a local link and stays until you stop it; run it again for newer work.
+Options: --scopes=author,reader (default author), --graph=<graphHash>.
 
 An external estimator is off by default. Set MEANING_MODEL_ESTIMATOR=typesafe and
 TYPESAFE_API_KEY to let TypeSafe's Jev answer the estimator tools' questions (Cut
@@ -64,6 +75,27 @@ ordinary server startup never download or build an engine.`);
     console.error(`Cannot build the Rust engine: ${result.error.message}. Install Cargo and native build tools, then retry.`);
   }
   process.exitCode = result.status ?? 1;
+} else if (args[0] === '--viewer') {
+  try {
+    // npm packages ship JavaScript: Node does not strip TypeScript in node_modules.
+    const { startViewer } = await import('../src/viewer-command.mjs');
+    const viewer = await startViewer({ args: args.slice(1) });
+    // The viewer's listener does not hold a process open by itself; this command stays until it is stopped.
+    const stay = setInterval(() => {}, 2 ** 30);
+    let stopping = false;
+    const stop = async () => {
+      if (stopping) return;
+      stopping = true;
+      clearInterval(stay);
+      await viewer.stop();
+      process.exit(0);
+    };
+    process.on('SIGINT', stop);
+    process.on('SIGTERM', stop);
+  } catch (error) {
+    console.error(`Cannot open the viewer: ${error.message}`);
+    process.exitCode = 1;
+  }
 } else if (args.length > 0) {
   console.error('Unknown arguments. Run meaning-model-mcp --help.');
   process.exitCode = 1;

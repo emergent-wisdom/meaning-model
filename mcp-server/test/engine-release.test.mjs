@@ -18,6 +18,7 @@ test('release publication requires four version-matched binaries with valid chec
   await mkdir(join(root, 'mcp-server', 'src'));
   const script = join(root, 'mcp-server', 'scripts', 'package-engine-release.mjs');
   await copyFile(fileURLToPath(new URL('../scripts/package-engine-release.mjs', import.meta.url)), script);
+  await copyFile(fileURLToPath(new URL('../scripts/smoke-engine.mjs', import.meta.url)), join(root, 'mcp-server', 'scripts', 'smoke-engine.mjs'));
   await copyFile(fileURLToPath(new URL('../src/install-engine.mjs', import.meta.url)), join(root, 'mcp-server', 'src', 'install-engine.mjs'));
   await writeFile(join(root, 'package.json'), JSON.stringify({ name: '@emergent-wisdom/meaning-model-mcp', version: '0.2.3' }));
   const assets = [];

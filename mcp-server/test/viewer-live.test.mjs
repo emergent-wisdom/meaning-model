@@ -175,3 +175,43 @@ test('lineage resolver ignores unrelated branches and refuses missing or cyclic 
   assert.deepEqual(followedGraphHead(rows([['a', 'b'], ['b', 'a']]), 'a'), { status: 'unavailable' });
   assert.deepEqual(followedGraphHead(rows([['a', null]]), 'missing'), { status: 'unavailable' });
 });
+
+test('the graph viewer can replay more model history than it holds at once', async (t) => {
+  const { exportConstructionHistory, viewerGraphHistory } = await import('../src/construction-record.mjs');
+  const { buildViewerData } = await import('../src/viewer-data.mjs');
+  const f = fixture(t);
+  const initial = f.models.get(modelHash);
+  initial.description = 'A long chapter. '.repeat(5_000);
+  f.record(hash(2), modelHash, [{ id: 'later', boundary: 'Second step', interval: { start: 0, end: 1 } }]);
+  f.record(hash(3), hash(2), [{ id: 'later', boundary: 'Third step', interval: { start: 0, end: 1 } }]);
+  f.add(hash(102), rootHash, { model: hash(2) });
+  f.add(hash(103), hash(102), { model: hash(3) });
+  const input = { graphHash: hash(103), accessScopes: [] };
+  const full = await exportConstructionHistory(f.service, input);
+  const maximumBytes = 120_000;
+  await assert.rejects(exportConstructionHistory(f.service, input, { maximumBytes }), /exceeds/);
+  const streamed = await viewerGraphHistory(f.service, input, { maximumBytes });
+  assert.equal(streamed.history.models.length, 3);
+  assert.ok(streamed.history.models.every((m) => !m.definition));
+  assert.ok(Buffer.byteLength(JSON.stringify(streamed.history)) < maximumBytes);
+  const generatedAt = '2026-01-01T00:00:00.000Z';
+  assert.deepEqual(await buildViewerData({ ...streamed, generatedAt }), await buildViewerData({ history: full, generatedAt }));
+  const live = await f.viewer.open({ ...input, mode: 'live' });
+  assert.equal(live.modelHash, hash(3));
+  assert.equal((await f.json(live, 'model')).inspection.model.description, initial.description);
+  f.record(hash(4), hash(3), [{ id: 'last', boundary: 'Fourth step', interval: { start: 3, end: 4 } }]);
+  assert.equal((await f.json(live, 'live')).modelHash, hash(4));
+  const next = await f.json(live, 'model');
+  assert.deepEqual(next.steps.filter((step) => step.kind === 'model').map((step) => step.rev), [0, 1, 2, 3]);
+  assert.equal(next.inspection.model.meaning_model.events[0].id, 'last');
+});
+
+test('scopes on earlier model revisions still apply when opening a later graph', async (t) => {
+  const f = fixture(t);
+  f.record(hash(2), modelHash, []);
+  f.models.get(modelHash).processes = [{ id: 'old', access_scopes: ['earlier'] }];
+  f.add(hash(102), rootHash, { model: hash(2) });
+  await assert.rejects(f.viewer.open({ graphHash: hash(102), mode: 'live' }), /accessScopes are insufficient/);
+  const live = await f.viewer.open({ graphHash: hash(102), mode: 'live', accessScopes: ['earlier'] });
+  assert.equal(live.modelHash, hash(2));
+});

@@ -20,7 +20,9 @@
 // Values are judged as the model's one account, whoever holds them: Cut series have no holder, so a holder-by-holder
 // schedule could not judge the two together. Contradictions are judged within each holder's own values (values-record).
 import { contextKindOf, flatStretches, indexModel, readingSeries, storyProfile } from './model-questions.mjs';
+import { isLife } from './process-root.mjs';
 import { peopleCheck, personGapText } from './people-check.mjs';
+import { surfaceModes } from './addon-config.mjs';
 import { calendar } from './series-plan.mjs';
 import { isSeriesReadingEvent, isSteadyReading } from './series-mark.mjs';
 import { worldEvents } from './world-events.mjs';
@@ -121,7 +123,8 @@ function tracksOf(model, index) {
       if (!valued.has(level.process_id)) valued.set(level.process_id, []);
     }
   }
-  const tracks = [...valued].map(([id, times]) => ({ kind: 'values', id, label: byId.get(id)?.scale?.label ?? id, subject: byId.get(id)?.scale?.subject_referent_id ?? null, times: unique(times),
+  // A life's age follows from its dates (process-root.mjs), so the schedule asks no more dates of it.
+  const tracks = [...valued].filter(([id]) => !isLife(byId.get(id))).map(([id, times]) => ({ kind: 'values', id, label: byId.get(id)?.scale?.label ?? id, subject: byId.get(id)?.scale?.subject_referent_id ?? null, times: unique(times),
     ...(levelled.has(id) ? { levels: levelled.get(id) } : {}) }));
   for (const list of readingSeries(index).values()) {
     const first = list[0];
@@ -136,13 +139,26 @@ function tracksOf(model, index) {
   return tracks;
 }
 
+// The people of a model by this report's own measure, on the model as every reply reads it: who has the least a life
+// needs and who lacks it. What waits on the people (checklist-hold.mjs, revision-pass.mjs) counts as the report does.
+export function peopleStanding(model) {
+  const index = indexModel(model);
+  return peopleCheck(model, index, tracksOf(model, index));
+}
+
 export function coverageReport(model, { stillEmpty = [], passedOver = [], contradictions = [] } = {}) {
   const mm = model?.meaning_model ?? {};
   const index = indexModel(model);
   const tracks = tracksOf(model, index);
   const story = storyProfile();
-  const people = story ? peopleCheck(model, index, tracks) : { people: 0, incomplete: [] };
-  const peopleNext = () => `Every person in the story needs at least what the process breakdown (life-sim://guide/process-breakdown, Part 3 and Part 8) gives a life: the nine slow processes (body, kin, partnership, work, place, means, knowledge, standing, meaning) with values across the life, one process of their own, and comparable Cuts read across the life for what they want, how they see their wants' fulfilment, what they see as threatened and what they feel. ${people.incomplete.length} of ${people.people} do not yet: ${people.incomplete.slice(0, 8).map(personGapText).join('. ')}${people.incomplete.length > 8 ? `, and ${people.incomplete.length - 8} more` : ''}. Compile person_scaffold for each person who has no slow processes (life_profile_compile), give every process values (life_values_record, with each process's subject), and record the Cuts as series about the person (life_series_record).`;
+  // The people check runs wherever the model holds people, in any mode, and names what each lacks. Only the
+  // storytelling profile holds a pass open for it: elsewhere a pass with a narrower aim is done when that aim is met.
+  const people = peopleCheck(model, index, tracks);
+  const withPeople = story || people.people > 0;
+  // What the least is and how to record it come before who lacks what: a short reply keeps the head of this line.
+  // A tool is named only where the surface offers it: the default surface has neither of the two asked about here.
+  const offered = surfaceModes().has;
+  const peopleNext = () => `Every person in the ${story ? 'story' : 'model'} needs at least what the process breakdown (life-sim://guide/process-breakdown, Part 3 and Part 8) gives a life: the nine slow processes (body, kin, partnership, work, place, means, knowledge, standing, meaning) with values across the life, one process of their own, Events moving their processes, and comparable Cuts read across the life for what they want, how they see their wants' fulfilment, what they see as threatened and what they feel. Record each person who has no slow processes with life_people_record${offered('life_profile_compile') ? ' (or compile person_scaffold with life_profile_compile)' : ''}, give every process values (life_values_record, with each process's subject), record Events moving them (life_events_record), and record the Cuts as series about the person (life_series_record). ${people.incomplete.length} of ${people.people} do not yet: ${people.incomplete.slice(0, 8).map(personGapText).join('. ')}${people.incomplete.length > 8 ? `, and ${people.incomplete.length - 8} more` : ''}.`;
   const peopleResult = () => ({ count: people.people, incomplete: people.incomplete.length, gaps: people.incomplete.slice(0, 20) });
   const holders = new Set((model?.value_series ?? []).map((series) => series.holder)).size;
   const world = worldEvents(mm);
@@ -180,7 +196,7 @@ export function coverageReport(model, { stillEmpty = [], passedOver = [], contra
       ? 'Every record so far sits at one moment, so there is no span to divide into a time schedule: record values or readings at other dates, or date the life or the Events they belong to.'
       : 'Nothing is followed over time yet: give the processes dated values (life_values_record) and the shares that compete for a unit their series (life_series_record).';
     return { done: false, tracks: tracks.length, holders, ...(schedule ? { schedule: { from: schedule.from, to: schedule.to, scale: schedule.scale, reached: 0 } } : {}), flatCount: flat.length, steadyCount: 0,
-      ...(story ? { people: peopleResult() } : {}), status, next: [status, ...(people.incomplete.length ? [peopleNext()] : [])] };
+      ...(withPeople ? { people: peopleResult() } : {}), status, next: [status, ...(people.incomplete.length ? [peopleNext()] : [])] };
   }
   // A schedule boundary is met anywhere between its exact point and its printed date, give or take what is forgiven
   // there; a life's ends and its own Events are met only where they are.
@@ -236,7 +252,7 @@ export function coverageReport(model, { stillEmpty = [], passedOver = [], contra
   // In a story, every person must have at least the least a life needs (docs/PROCESS-BREAKDOWN.md, Part 8): the nine
   // slow processes followed over time, one of their own, and Cuts for wants, outlook, threat and feelings.
   const done = reached === schedule.levels.length && !stillEmpty.length && !passedOver.length && !contradictions.length && !flat.length
-    && !people.incomplete.length;
+    && !(story && people.incomplete.length);
   const steadyCount = tracks.reduce((n, track) => n + (track.readings ?? []).filter((r) => r.steady).length, 0);
   // The pass's standing first, in plain words and one count each, so it is never read as done while it is not. For a
   // story the same measure names gaps the story may depend on; it does not hold the story to the grid.
@@ -258,10 +274,10 @@ export function coverageReport(model, { stillEmpty = [], passedOver = [], contra
     const example = (item) => (item.kind === 'values' ? `${item.label} at ${item.at.slice(0, 6).join(', ')}` : `"${item.label}" over ${item.at.slice(0, 4).join(', ')}`);
     next.push(`${story ? 'Where the story depends on them, fill the gaps the time schedule shows, level by level' : 'Fill the time schedule level by level'}: level ${upcoming.level} of ${schedule.levels.length} divides ${schedule.from} to ${schedule.to} into ${upcoming.blocks} blocks${schedule.scale === 'log' ? ', finer toward the latest date' : ''}, at the rounded dates in schedule.next.boundaries rather than exact fractions of the span, and ${upcoming.tracks} record(s) still lack ${upcoming.missing} value(s) or reading(s) at this level, such as ${upcoming.examples.slice(0, 2).map(example).join('; ')}. In all, ${remaining} remain, counted at the finest level. Values go in at the dates as printed, a series' readings start and end at them; guess each within the ones around it, and mark a reading steady, with why, where its shares truly hold across a longer stretch: it then covers the finer blocks inside it. A record about one Thing is held only to that Thing's life, its ends and its own Events: name the Thing as a process's subject, or record the series about it.`);
   }
-  if (flat.length) next.push(`${flat.length} reading(s) span a stretch of a life where Events happen that no finer reading opens, first "${flat[0].question}" from ${flat[0].from} to ${flat[0].to} over ${flat[0].events} Events (${flat[0].examples.join('; ')}); open them with life_series_plan and life_series_record.`);
+  if (flat.length) next.push(`${flat.length} reading(s) span a stretch of a life where Events happen that no finer reading opens, first "${flat[0].question}" from ${flat[0].from} to ${flat[0].to} over ${flat[0].events} Events (${flat[0].examples.join('; ')}); open them with ${offered('life_series_plan') ? 'life_series_plan and ' : ''}life_series_record.`);
   return { done, tracks: tracks.length, holders, schedule: { from: schedule.from, to: schedule.to, scale: schedule.scale, levels: schedule.levels.map(({ level, blocks }) => ({ level, blocks })), reached, remaining,
     ...(upcoming ? { next: upcoming } : {}), ...(later.length ? { later } : {}) }, flatCount: flat.length, ...(flat.length ? { flat: flat.slice(0, 10) } : {}), steadyCount,
-    ...(story ? { people: peopleResult() } : {}), status, next };
+    ...(withPeople ? { people: peopleResult() } : {}), status, next };
 }
 
 // Every Event a lifecycle contains, at any depth.

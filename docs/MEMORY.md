@@ -1,10 +1,9 @@
 # Agent and user memory
 
 Memory uses the same model, Understanding Graph and recursive construction
-method as the other workflows. It is available in the core server. Begin with
-`life_modeling_context`, purpose `agent_memory` or `user_memory`, and follow its
-reading order. These purposes do not replace `sessionMode`, which still says
-whether this is first use or continuation.
+method as the other workflows. Enable `MEANING_MODEL_ADDONS=memory`.
+Choose the `agent_memory` or `user_memory` purpose in the `life_modeling_start`
+prompt. Use `sessionMode` to distinguish first use from continuation.
 
 ## Model development, not just recall
 
@@ -32,8 +31,9 @@ inventory, numeric score or prescribed depth is required.
 
 ## Start, record and continue
 
-1. Check `life_engine_status`. Set `LIFE_SIM_STATE_FILE` before starting the MCP
-   if the work must survive a restart. Otherwise it is session-only memory.
+1. Set `LIFE_SIM_STATE_FILE` before starting the MCP if the work must survive
+   a restart. Call `life_saved_work_list` and confirm that
+   `persistence.durableGraphRecords` is `true` before relying on it.
 2. Declare the context, subjects and scope with `life_memory_start`. A new model
    also needs `time.unit` and `time.origin`, defining the modeled timeline and
    time zero separately from the recording order. Reuse a

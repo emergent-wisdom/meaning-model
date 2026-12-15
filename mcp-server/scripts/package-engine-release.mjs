@@ -6,39 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { installEngine, readEnginePackageVersion, selectEngineArtifact } from '../src/install-engine.mjs';
-
-async function smokeEngine(binaryPath, version, root) {
-  const { RustEngineProcess } = await import('../src/rust-engine-process.mjs');
-  const backend = new RustEngineProcess({ binaryPath });
-  try {
-    const description = await backend.initialize();
-    assert.equal(description.engine, 'life-sim-engine');
-    assert.equal(description.schemas.command, 'life-sim-rust-command/v1');
-    assert.ok(description.operations.includes('compile_profiles'));
-  } finally {
-    await backend.close();
-  }
-
-  const { Client } = await import('@modelcontextprotocol/client');
-  const { StdioClientTransport } = await import('@modelcontextprotocol/client/stdio');
-  const client = new Client({ name: 'meaning-model-platform-release-smoke', version });
-  try {
-    await client.connect(new StdioClientTransport({
-      command: process.execPath,
-      args: [join(root, 'mcp-server', 'bin', 'meaning-model-mcp.mjs')],
-      env: { ...process.env, LIFE_SIM_ENGINE_BIN: binaryPath },
-    }));
-    const { tools } = await client.listTools();
-    assert.ok(tools.some(({ name }) => name === 'life_engine_status'));
-    const status = await client.callTool({ name: 'life_engine_status', arguments: {} });
-    assert.notEqual(status.isError, true, JSON.stringify(status));
-    const contents = JSON.parse(status.content.find(({ type }) => type === 'text').text);
-    assert.equal(contents.engine.ready, true);
-    assert.equal(contents.engine.engineVersion, version);
-  } finally {
-    await client.close();
-  }
-}
+import { smokeEngine } from './smoke-engine.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const output = join(root, 'build', 'engine-release');

@@ -156,7 +156,8 @@ test('the values report carries the breadth check: its line on the same rule as 
 test('through the real server: linked is refused while Events stay loose, an answer with a long reason is one revision with one concept, and the next report leaves the candidate out', async (t) => {
   const here = dirname(fileURLToPath(import.meta.url));
   const client = new Client({ name: 'breadth-test', version: '0.1.0' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '' };
+  // This test reads the whole values report in a write's reply, so it asks for the long form.
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '', MEANING_MODEL_REPLIES: 'full' };
   delete env.LIFE_SIM_STATE_FILE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(here, '..', 'src', 'server.ts')], env }));
   t.after(() => client.close());

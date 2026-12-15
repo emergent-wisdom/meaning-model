@@ -11,9 +11,16 @@ export async function resolveAppendHead(service, graphHash, requestId, exact = f
   if (prior) return { graphHash: prior.previousGraphHash, advancedFrom: prior.previousGraphHash === graphHash ? null : graphHash };
   let listing;
   try { listing = await service.listNarrativeRevisions({}); } catch { return { graphHash, advancedFrom: null }; }
+  const { self, heads } = descendantHeads(listing, graphHash);
+  if (!self || self.is_head) return { graphHash, advancedFrom: null };
+  if (heads.length === 1) return { graphHash: heads[0], advancedFrom: graphHash };
+  throw new Error(`Graph ${self.graph_id} has branched after ${graphHash.slice(0, 12)}: its heads are ${heads.map((hash) => hash.slice(0, 12)).join(', ')}. Pass the head to add to.`);
+}
+
+// Resolve descendants, never a sibling with the same graph id.
+export function descendantHeads(listing, graphHash) {
   const revisions = new Map((listing?.revisions ?? []).map((revision) => [revision.graph_hash, revision]));
   const self = revisions.get(graphHash);
-  if (!self || self.is_head) return { graphHash, advancedFrom: null };
   const heads = []; const queue = [graphHash]; const seen = new Set();
   while (queue.length) {
     const hash = queue.shift();
@@ -24,6 +31,5 @@ export async function resolveAppendHead(service, graphHash, requestId, exact = f
     if (revision.is_head) heads.push(hash);
     pushAll(queue, revision.child_hashes ?? []);
   }
-  if (heads.length === 1) return { graphHash: heads[0], advancedFrom: graphHash };
-  throw new Error(`Graph ${self.graph_id} has branched after ${graphHash.slice(0, 12)}: its heads are ${heads.map((hash) => hash.slice(0, 12)).join(', ')}. Pass the head to add to.`);
+  return { self, heads };
 }

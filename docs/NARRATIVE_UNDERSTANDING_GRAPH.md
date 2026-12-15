@@ -46,6 +46,20 @@ required subdivision count or word quota. Keep enough context to understand
 each unit's relationships. Rendered files remain projections of this source
 text, not a second place to maintain it.
 
+Write your own text with `life_passage_write`: passages of one to three
+paragraphs that each do one job, under the parts that hold their order (a
+chapter, a section, a scene; a part may hold parts). A passage is a rendered
+`story_passage` node of type `document.passage`; a part is a `story_passage`
+container of type `document.part`, whose title renders as a heading before
+its passages. The Events a passage tells are `grounding`/`renders` links, the
+people and processes it shows `grounding`/`about` links, and the notes it draws
+on `inspired_by` links. A passage can also carry what its Event changed
+(`changes`, as moves in `life_events_record`) and what someone concluded from it
+(`concluded`), so writing a passage and updating the model are one call.
+`life_narrative_save`, or `saveTo` on `life_passage_write`, writes the document and
+each top-level part from the graph to Markdown files, so the text is sent once.
+`life_document_import` is for text you did not write.
+
 Edges use the families `structural`, `grounding`, `semantic`, `provenance`, and `revision`, plus a specific open-vocabulary relation and required provenance. `contains` and `next` are the structural relations: they must connect narrative nodes, structural cycles are rejected, and `contains` siblings require unique order values. The generic relation `relates` is rejected.
 
 ## Stable model anchors

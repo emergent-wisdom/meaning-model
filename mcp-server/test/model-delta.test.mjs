@@ -90,6 +90,9 @@ test('randomized revisions are always rebuilt exactly', () => {
     const delta = computeModelDelta(base, target);
     assert.ok(delta, `no delta for ${JSON.stringify(base)} -> ${JSON.stringify(target)}`);
     assert.deepEqual(applyModelDelta(base, delta), target);
+    const saved = structuredClone(base);
+    assert.deepEqual(applyModelDelta(base, delta, { shareRecords: true }), target);
+    assert.deepEqual(base, saved);
   }
 });
 

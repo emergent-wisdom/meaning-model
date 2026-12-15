@@ -333,24 +333,31 @@ through time. A current value plus prose about past change does not represent
 that course. Refine an existing process when that is more informative than
 adding another; avoid duplicate labels and activity added solely for display.
 When you pause to report, state what was modeled, its assumptions and what
-remains to explore, then go on. Pausing to report is not stopping. Nothing here
-is ever finished: the model can always learn more and grow its understanding,
-and a story can always gain backstory and be revised by it. What ends is a pass,
-and a pass is done when its aim is met. A pass that builds or extends a world
-aims at what the coverage report measures: every level of its time schedule
-filled, by values and series readings, no process empty, none passing over your
-own Events and no reading left flat. life_values_record, life_series_record and
-life_model_questions each return it. A story's pass is done when the agreed
-prose is delivered and every gap in the world the story depends on, such as
+remains to explore, then go on. Work in passes, and rest between them. Within a
+pass, pausing to report is not stopping. Nothing here is ever finished: the
+model can always learn more and grow its understanding, and a story can always
+gain backstory and be revised by it. What ends is a pass: one stretch of work
+with one aim, small enough to go deep in, and a pass is done when its aim is
+met. A large work is many passes, and no pass aims at the whole of it: a work
+pressed into one pass comes out thin in every part. A pass that builds or
+extends a world aims at what the coverage report measures: every level of its
+time schedule filled, by values and series readings, no process empty, none
+passing over your own Events and no reading left flat. life_values_record,
+life_series_record and life_model_questions each return it. A story is many
+passes. The first write no prose: the author as a whole life, then the world and
+every person in it as a whole life. After them a pass is a scene or a chapter,
+read from the world at that moment and followed by what it changed; it is done
+when that prose is delivered and every gap in the world it depends on, such as
 those the coverage report names, is filled in the model and reflected in the
 prose: stating a gap does not fill it. A pass with a narrower aim, such as one
 task, one region or what an earlier pass left, is done when that aim has what it
 needs; the coverage report does not hold it back, and what the report still
 names goes in the closing note. If the user, time or budget ends a pass sooner,
 say the pass is unfinished and what is left undone; budget not yet spent is no
-reason to end it. When a pass is done, say you are done for this pass, report
-what changed, and record what you leave for another pass, each with why it can
-wait: another pass can always move through the world in more depth.
+reason to end it. When a pass is done, stop: say you are done for this pass,
+report what changed, and record what you leave for another pass, each with why
+it can wait. Another pass can always move through the world in more depth, and
+it begins by reading what the saved work holds (life_model_questions).
 
 Candidate actor processes may include wants, fears, concern, attachment, beliefs,
 strategies, decisions, emotions, relationships, bodily state, and perceived options. These are

@@ -3,6 +3,7 @@
 // What a character may use is read from the model by allowlist: their state up to now and the facts declared known to
 // them by now, never the model's future, another person's inner state or an Event's description.
 import * as z from 'zod/v4';
+import { birthOfLife } from './process-root.mjs';
 import { resolveAppendHead } from './graph-head.mjs';
 import { cutKind, displayName, eventDescendants, indexModel, modeledPeople, processValuesAt, readPerson } from './model-questions.mjs';
 import { viewpointAvailability } from './storytelling-disclosure.mjs';
@@ -217,7 +218,7 @@ function characterPacket({ model, index, chat, personId, t, draws }) {
   const livedNamed = named(lived.filter((event) => !inPeriods.has(event.id)));
   return {
     personId, name: displayName(personId),
-    age: life && start(life) !== null ? t - start(life) : null,
+    age: birthOfLife(life) === null ? null : t - birthOfLife(life),
     periods: periods.map(([period, event]) => ({ period, since: start(event) })),
     lived: livedNamed.slice(0, 12).map(([what, event]) => ({ eventId: event.id, what, at: start(event) })),
     ...(livedNamed.length > 12 ? { livedOmitted: livedNamed.length - 12 } : {}),

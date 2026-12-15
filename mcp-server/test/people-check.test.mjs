@@ -30,7 +30,9 @@ function complete(m) {
   m.processes.push(scalar('ada.betting_debt', 'ada')); m.value_series.push(values('ada.betting_debt', [1849, 1852]));
   for (const [period, start, end] of [['early', 1815, 1843], ['late', 1843, 1852]]) {
     const parent = `ada.${period}`;
-    m.meaning_model.events.push(event(parent, start, end));
+    const ev = event(parent, start, end);
+    if (period === 'early') ev.process_ids = ['ada.work'];
+    m.meaning_model.events.push(ev);
     m.meaning_model.event_relations.push(contains(`c.${parent}`, 'ada.life', parent));
     m.meaning_model.normalized_cuts.push(
       cut(`ada.wants.${period}`, parent, 'one unit of Ada\'s motivational attention', 'What does Ada want?'),
@@ -48,13 +50,21 @@ test('a person with only a life is named with everything a life lacks, and an in
   assert.deepEqual(ada.missingSlow, SLOW_PROCESSES);
   assert.equal(ada.ownProcesses, 0);
   assert.deepEqual(ada.missingFamilies.sort(), ['feelings', 'outlook', 'threat', 'wants']);
-  assert.match(personGapText(ada), /^Ada Lovelace: no body, kin, partnership, work, place, means, knowledge, standing, meaning; no process of their own; no Cuts for/u);
+  assert.match(personGapText(ada), /^Ada Lovelace \(no body, kin, partnership, work, place, means, knowledge, standing, meaning; no process of their own; no Cuts for/u);
 });
 
 test('a person with the nine slow processes over time, one of their own and the four kinds of Cut is complete', () => {
   const m = complete(model());
   const result = peopleCheck(m, indexModel(m), tracksFor(m));
   assert.equal(result.incomplete.length, 0, JSON.stringify(result.incomplete));
+});
+
+test('a person whose processes have only static values and zero Events moving them is not complete', () => {
+  const m = complete(model());
+  for (const ev of m.meaning_model.events) ev.process_ids = [];
+  const [ada] = peopleCheck(m, indexModel(m), tracksFor(m)).incomplete;
+  assert.equal(ada.noEventsMovingProcesses, true);
+  assert.match(personGapText(ada), /no Events moving their processes/u);
 });
 
 test('a slow process with one value is not yet followed over time, and a missing kind of Cut is named', () => {
@@ -73,7 +83,7 @@ test('a threatened-fulfilment reading is what is threatened, not the outlook', (
   assert.equal(cutFamily({ unit: 'emotional attention', question: 'Which emotional appraisals occupy this moment?' }), 'feelings');
 });
 
-test('in a story the pass is not done while a person lacks the least a life needs, and other modes are not held to it', () => {
+test('in a story the pass is not done while a person lacks the least a life needs; other modes are told what each person lacks and are not held to it', () => {
   const before = process.env.MEANING_MODEL_ADDONS;
   try {
     const m = model();
@@ -86,8 +96,10 @@ test('in a story the pass is not done while a person lacks the least a life need
     assert.match(story.next[1], /^Every person in the story needs at least what the process breakdown/u);
     delete process.env.MEANING_MODEL_ADDONS;
     const general = coverageReport(m);
-    assert.equal(general.people, undefined);
-    assert.doesNotMatch(general.status, /people lack/u);
+    assert.equal(general.people.count, 1);
+    assert.equal(general.people.incomplete, 1);
+    assert.match(general.next.join(' '), /Every person in the model needs at least what the process breakdown/u);
+    assert.doesNotMatch(general.status, /Every person must have the least a life needs before this pass is done/u);
   } finally {
     if (before === undefined) delete process.env.MEANING_MODEL_ADDONS; else process.env.MEANING_MODEL_ADDONS = before;
   }
@@ -132,7 +144,7 @@ test('people gaps are returned before any value track exists, and undated life s
     const report = coverageReport(model());
     assert.equal(report.tracks, 0);
     assert.equal(report.people.incomplete, 1);
-    assert.match(report.next.join('\n'), /Ada Lovelace: no body/u);
+    assert.match(report.next.join('\n'), /Ada Lovelace \(no body/u);
     const m = complete(model());
     m.meaning_model.events.find((e) => e.id === 'ada.life').interval = null;
     const [ada] = peopleCheck(m, indexModel(m), tracksFor(m)).incomplete;
@@ -188,4 +200,54 @@ test('one opened slow-process child or one Cut is not temporal development; date
   assert.deepEqual(peopleCheck(m, indexModel(m), tracksFor(m)).incomplete[0].unvaluedSlow, ['body']);
   m.meaning_model.events.find((e) => e.id === 'body.same_time').interval = { start: 1840, end: 1841 };
   assert.equal(peopleCheck(m, indexModel(m), tracksFor(m)).incomplete.length, 0);
+});
+
+// The status of a report can say "N of M people lack the least a life needs … fill those first". The line that says
+// what the least is, how to record it and who lacks what must then be among the lines the short form of a reply keeps:
+// on 30 November a writer was told in every reply that 21 of 21 people lacked it, and was never shown what it was.
+test('where people lack the least a life needs, the short form of a reply keeps the line that says what that is and how to record it', async (t) => {
+  const { coverageSummary } = await import('../src/values-record.mjs');
+  const { BRIEF_DIRECTIONS, BRIEF_LINE, briefWriteReply } = await import('../src/lean-results.mjs');
+  const before = { addons: process.env.MEANING_MODEL_ADDONS, replies: process.env.MEANING_MODEL_REPLIES, lean: process.env.MEANING_MODEL_LEAN_RESULTS };
+  t.after(() => { for (const [key, value] of [['MEANING_MODEL_ADDONS', before.addons], ['MEANING_MODEL_REPLIES', before.replies], ['MEANING_MODEL_LEAN_RESULTS', before.lean]]) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  process.env.MEANING_MODEL_REPLIES = 'brief'; delete process.env.MEANING_MODEL_LEAN_RESULTS;
+  const m = model();
+  m.processes.push(scalar('world.population', null)); m.value_series.push(values('world.population', [1800, 1900]));
+  // A process with no state as well, so the report also has a gap to guess.
+  m.processes.push(scalar('world.harvest', null));
+  for (const [addons, where] of [['storytelling', 'story'], ['', 'model']]) {
+    process.env.MEANING_MODEL_ADDONS = addons;
+    const whole = coverageSummary(m);
+    assert.match(whole.next[0], /1 of 1 people lack the least a life needs/u);
+    assert.match(whole.next[1], new RegExp(`^Every person in the ${where} needs at least what the process breakdown`, 'u'), 'straight after the status that points at it');
+    const short = briefWriteReply({ stored: true, modelHash: 'a'.repeat(64), coverage: whole }).coverage;
+    // The first three lines, and besides them the lines that point down the two trees.
+    const lead = [...whole.next.keys()].slice(0, BRIEF_DIRECTIONS);
+    assert.equal(short.next.length, new Set([...lead, ...(whole.down ?? [])]).size);
+    // What the least is, and the tools that record it, are inside what the short form keeps of the line.
+    assert.match(short.next[1], /comparable Cuts read across the life for what they want, how they see their wants' fulfilment, what they see as threatened and what they feel\./u);
+    assert.match(short.next[1], /record the Cuts as series about the person \(life_series_record\)\./u);
+    assert.match(short.next[1], /1 of 1 do not yet: Ada Lovelace \(no body, kin, [^)]*; no Cuts for [^)]*\)\.$/u, 'the first person comes whole, with what they lack');
+    assert.ok(short.next[1].length <= BRIEF_LINE + 5, `${short.next[1].length} characters`);
+    // The default surface offers neither life_profile_compile nor life_series_plan, so the report does not send anyone to them.
+    assert.doesNotMatch(whole.next.join(' '), /life_profile_compile|life_series_plan/u);
+    // The first gap to guess is still among the lines kept.
+    assert.ok(short.next.some((line) => /^Guess the state of 1 process\(es\) that have none/u.test(line)), JSON.stringify(short.next.map((line) => line.slice(0, 60))));
+  }
+});
+
+test('the report names a tool only where the surface offers it', (t) => {
+  const before = { addons: process.env.MEANING_MODEL_ADDONS, surface: process.env.MEANING_MODEL_SURFACE };
+  t.after(() => { for (const [key, value] of [['MEANING_MODEL_ADDONS', before.addons], ['MEANING_MODEL_SURFACE', before.surface]]) {
+    if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+  const m = model();
+  m.processes.push(scalar('world.population', null)); m.value_series.push(values('world.population', [1800, 1900]));
+  delete process.env.MEANING_MODEL_ADDONS; delete process.env.MEANING_MODEL_SURFACE;
+  assert.match(coverageReport(m).next[1], /with life_people_record, give every process values \(life_values_record, with each process's subject\)/u);
+  assert.doesNotMatch(coverageReport(m).next[1], /life_profile_compile/u);
+  process.env.MEANING_MODEL_SURFACE = 'full';
+  assert.match(coverageReport(m).next[1], /with life_people_record \(or compile person_scaffold with life_profile_compile\), give every process values/u);
+  delete process.env.MEANING_MODEL_SURFACE; process.env.MEANING_MODEL_ADDONS = 'construction-archive';
+  assert.match(coverageReport(m).next[1], /\(or compile person_scaffold with life_profile_compile\)/u, 'the add-on that holds the tool brings its name back');
 });

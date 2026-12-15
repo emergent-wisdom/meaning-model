@@ -1,12 +1,13 @@
 // Rebind a model-bound narrative graph to a successor model as one complete immutable
 // revision: keep every node, drop only edges anchored to predecessor model hashes.
 import * as z from 'zod/v4';
+import { descendantHeads } from './graph-head.mjs';
 
 const id = z.string().trim().min(1).max(1_024);
 const hash = z.string().length(64);
 import { stripEdgeForRevision, stripNodeForRevision } from './narrative-fields.mjs';
 import { definitionFromCompleteView, narrativeDefinitionDelta } from './narrative-delta.mjs';
-import { anchoredModelRecord } from './construction-record.mjs';
+import { anchoredModelRecord, parseValueSeriesPointPath, valueAtFromProvenance } from './construction-record.mjs';
 import { branchesAlong, modelLineageSteps } from './model-lineage.mjs';
 export { NODE_FIELDS, EDGE_FIELDS, stripNodeForRevision, stripEdgeForRevision } from './narrative-fields.mjs';
 
@@ -54,7 +55,44 @@ export async function preflightNarrativeRebind(service, { graphHash, modelHash, 
   return view;
 }
 
-export function buildRebindSuccessor(view, { graphHash, modelHash, modelId = null, reason, provenance }) {
+function remapValueSeriesEndpoint(endpoint, edge, previousModel, successorModel, remapped, removed) {
+  if (endpoint?.kind !== 'anchor' || endpoint.anchor_kind !== 'value_series' || !successorModel) {
+    return { endpoint, extraProvenance: [] };
+  }
+  const parsedPath = parseValueSeriesPointPath(endpoint.path);
+  if (!parsedPath) return { endpoint, extraProvenance: [] };
+  const { index: oldIndex, suffix } = parsedPath;
+  const seriesId = endpoint.anchor_id;
+  const previousSeries = (previousModel?.value_series ?? []).find((series) => series.id === seriesId);
+  const successorSeries = (successorModel?.value_series ?? []).find((series) => series.id === seriesId);
+  if (!successorSeries) return { endpoint, extraProvenance: [] };
+  const targetTime = valueAtFromProvenance(edge, seriesId) ?? previousSeries?.points?.[oldIndex]?.time ?? null;
+  if (targetTime === null || !Number.isFinite(targetTime)) return { endpoint, extraProvenance: [] };
+  const newIndex = (successorSeries.points ?? []).findIndex((point) => point.time === targetTime);
+  if (newIndex >= 0) {
+    const newPath = `/points/${newIndex}${suffix}`;
+    const marker = `value-at:${seriesId}=${targetTime}`;
+    const missingMarker = !(edge.provenance ?? []).includes(marker);
+    if (newIndex === oldIndex && !missingMarker) return { endpoint, extraProvenance: [] };
+    if (newIndex !== oldIndex) {
+      remapped.push({ edgeId: edge.id, seriesId, time: targetTime, fromPath: endpoint.path, toPath: newPath });
+    }
+    return {
+      endpoint: newIndex === oldIndex ? endpoint : { ...endpoint, path: newPath },
+      extraProvenance: missingMarker ? [marker] : [],
+    };
+  }
+  // The anchored point was removed while the series still exists: keep the series anchor without a stale index
+  // and mark the removal so life_revision_check flags dependent thoughts.
+  removed.push({ edgeId: edge.id, seriesId, time: targetTime, formerPath: endpoint.path });
+  const { path: _dropped, ...withoutPath } = endpoint;
+  return {
+    endpoint: withoutPath,
+    extraProvenance: [`value-point-removed:${seriesId}@${targetTime}`],
+  };
+}
+
+export function buildRebindSuccessor(view, { graphHash, modelHash, modelId = null, previousModel = null, successorModel = null, reason, provenance }) {
   if (view.graph_hash !== graphHash) throw new Error('Rebind must read the exact requested graph revision.');
   if (!view.content_included) throw new Error('Rebind requires a content-included full graph read.');
   assertCompleteNarrativeView(view, graphHash);
@@ -64,6 +102,16 @@ export function buildRebindSuccessor(view, { graphHash, modelHash, modelId = nul
   const dropped = view.edges.filter((edge) => edge.target?.kind === 'anchor' && edge.target?.anchor_kind === 'model'
     && edge.target?.anchor_id !== modelHash && (modelId === null || edge.target?.anchor_id !== modelId)).map((edge) => edge.id);
   const droppedSet = new Set(dropped);
+  const remappedValueSeriesAnchors = [];
+  const removedValuePointAnchors = [];
+  const edges = view.edges.filter((edge) => !droppedSet.has(edge.id)).map((rawEdge) => {
+    const edge = stripEdgeForRevision(rawEdge);
+    const src = remapValueSeriesEndpoint(edge.source, edge, previousModel, successorModel, remappedValueSeriesAnchors, removedValuePointAnchors);
+    const tgt = remapValueSeriesEndpoint(edge.target, edge, previousModel, successorModel, remappedValueSeriesAnchors, removedValuePointAnchors);
+    const extra = [...src.extraProvenance, ...tgt.extraProvenance];
+    if (!extra.length && src.endpoint === edge.source && tgt.endpoint === edge.target) return edge;
+    return { ...edge, source: src.endpoint, target: tgt.endpoint, provenance: [...new Set([...(edge.provenance ?? []), ...extra])] };
+  });
   const successor = {
     schema: 'life-sim-rust-narrative-graph/v1',
     id: view.graph.id,
@@ -71,19 +119,70 @@ export function buildRebindSuccessor(view, { graphHash, modelHash, modelId = nul
     source: { kind: 'model', model_hash: modelHash },
     roots: view.roots,
     nodes: view.nodes.map(stripNodeForRevision),
-    edges: view.edges.filter((edge) => !droppedSet.has(edge.id)).map(stripEdgeForRevision),
+    edges,
   };
-  return { successor, droppedModelAnchorEdgeIds: dropped, previousModelHash: source.model_hash };
+  return { successor, droppedModelAnchorEdgeIds: dropped, remappedValueSeriesAnchors, removedValuePointAnchors, previousModelHash: source.model_hash };
 }
 
-export async function rebindNarrativeGraph(service, raw) {
+// A compound write first rebinds and can then add several batches of notes. Only
+// the last graph includes them all. Keep the original receipt under graph.
+export function boundGraphResult(result, check) {
+  const { modelHash, graph: { graphHash } } = result;
+  return { modelHash, graphHash,
+    nextStep: 'Continue with this graphHash and modelHash. They are already bound.' + (check ? ' Run life_revision_check with revisionCheck.arguments.' : ''),
+    ...(check ? { revisionCheck: { ...check, arguments: { ...check.arguments, graphHash } } } : {}),
+    ...result };
+}
+
+// A public rebind names an exact revision. Never advance it behind the caller's
+// back. Successful retries go through the engine's full payload equality check.
+async function checkRebindHead(service, input, view) {
+  if (service.narrativeRevisionReceipt(input.requestId)) return;
+  const listing = await service.listNarrativeRevisions({ graphId: view.graph.id });
+  const { self, heads } = descendantHeads(listing, input.graphHash);
+  if (self?.is_head) return;
+  let hint = 'Check life_saved_work_list with the same accessScopes and select the intended head.';
+  if (heads.length === 1) {
+    const current = await service.queryNarrativeGraph({ graphHash: heads[0], expectedGraphHash: heads[0],
+      mode: 'skeleton', includeContent: false, accessScopes: input.accessScopes });
+    if (current.visible_node_count > 0) {
+      hint = `Check graphHash ${heads[0]}. ` + (current.graph.source?.model_hash === input.modelHash
+        ? 'It is already bound to this model. Continue from it and run life_revision_check.'
+        : 'If that is the work to keep, rebind from it.');
+    }
+  }
+  const why = heads.length > 1 ? 'The graph has branched.' : 'This graph revision is no longer a head.';
+  throw new Error(`${why} Rebinding it would fork the graph. Nothing was written. ${hint} To branch deliberately from this earlier revision, set allowBranch: true.`);
+}
+
+export async function rebindNarrativeGraph(service, raw, { requireHead = false } = {}) {
   const input = narrativeRebindSchema.parse(raw);
   const accessScopes = [...new Set(input.accessScopes)].sort();
   const view = await service.queryNarrativeGraph({ graphHash: input.graphHash, expectedGraphHash: input.graphHash, mode: 'full', includeContent: true, accessScopes });
+  if (requireHead) {
+    assertCompleteNarrativeView(view, input.graphHash);
+    await checkRebindHead(service, input, view);
+  }
   const provenance = ['Meaning Model narrative rebind v1', `rebind:${input.graphHash.slice(0, 12)}->model:${input.modelHash.slice(0, 12)}`];
-  const successorModel = await service.inspectModel({ modelHash: input.modelHash, includeDefinition: true });
+  const prevHash = view.graph?.source?.model_hash ?? null;
+  const needsPreviousModel = Boolean(prevHash) && (view.edges ?? []).some((edge) => [edge.source, edge.target].some((ep) => ep?.kind === 'anchor'
+    && ep.anchor_kind === 'value_series' && parseValueSeriesPointPath(ep.path) !== null
+    && valueAtFromProvenance(edge, ep.anchor_id) === null));
+  const [previousInspected, successorModel] = await Promise.all([
+    needsPreviousModel
+      ? service.inspectModel({ modelHash: prevHash, includeDefinition: true }).then((res) => {
+        if (!res?.model) throw new Error(`Rebind requires predecessor model ${prevHash.slice(0, 12)} to remap unstamped value_series point anchors safely.`);
+        return res;
+      })
+      : Promise.resolve(null),
+    service.inspectModel({ modelHash: input.modelHash, includeDefinition: true }),
+  ]);
   const modelId = typeof successorModel?.model?.id === 'string' ? successorModel.model.id : null;
-  const { successor, droppedModelAnchorEdgeIds, previousModelHash } = buildRebindSuccessor(view, { graphHash: input.graphHash, modelHash: input.modelHash, modelId, reason: input.reason, provenance });
+  const { successor, droppedModelAnchorEdgeIds, remappedValueSeriesAnchors, removedValuePointAnchors, previousModelHash } = buildRebindSuccessor(view, {
+    graphHash: input.graphHash, modelHash: input.modelHash, modelId,
+    previousModel: previousInspected?.model ?? null, successorModel: successorModel?.model ?? null,
+    reason: input.reason, provenance,
+  });
   if (previousModelHash === input.modelHash) throw new Error('The graph is already bound to this model.');
   // A successor that removes a record the graph anchors to would orphan those notes; say which, and what to do instead.
   const orphaned = successor.edges.filter((edge) => edge.target?.kind === 'anchor' && edge.target.anchor_kind !== 'model'
@@ -97,6 +196,9 @@ export async function rebindNarrativeGraph(service, raw) {
   const stored = await service.reviseNarrativeGraphByDelta({ requestId: input.requestId, previousGraphHash: input.graphHash,
     delta: narrativeDefinitionDelta(definitionFromCompleteView(view, 'Rebind'), successor), accessScopes });
   const revisionCheck = { tool: 'life_revision_check', arguments: { graphHash: stored.graphHash, fromModelHash: previousModelHash, toModelHash: input.modelHash, accessScopes } };
-  return { ...stored, schema: 'meaning-model-narrative-rebind/v1', previousGraphHash: input.graphHash, previousModelHash, modelHash: input.modelHash, lineageSteps, droppedModelAnchorEdgeIds, retainedNodeCount: successor.nodes.length, historicalAssessmentsRetained: true, worldMutation: false, revisionCheck,
-    nextStep: `Run life_revision_check with revisionCheck.arguments to compare the exact previous and successor models and find affected records and notes. Retained notes keep the model basis they were written against; a different basis alone does not establish invalidity. ${droppedModelAnchorEdgeIds.length ? 'Predecessor-model anchors were removed; check which depth and review assessments need renewal against the successor.' : 'No model anchors were dropped.'} Ask the model's questions of it (life_model_questions) before committing further prose.` };
+  return { ...stored, schema: 'meaning-model-narrative-rebind/v1', previousGraphHash: input.graphHash, previousModelHash, modelHash: input.modelHash, lineageSteps, droppedModelAnchorEdgeIds,
+    ...(remappedValueSeriesAnchors.length ? { remappedValueSeriesAnchors } : {}),
+    ...(removedValuePointAnchors.length ? { removedValuePointAnchors } : {}),
+    retainedNodeCount: successor.nodes.length, historicalAssessmentsRetained: true, worldMutation: false, revisionCheck,
+    nextStep: `Run life_revision_check with revisionCheck.arguments to compare the exact previous and successor models and find affected records and notes. Retained notes keep the model basis they were written against; a different basis alone does not establish invalidity. ${droppedModelAnchorEdgeIds.length ? 'Predecessor-model anchors were removed. A depth assessment keeps holding while the model records it read are still in the successor; check which other review assessments need renewal.' : 'No model anchors were dropped.'} Ask the model's questions of it (life_model_questions) before committing further prose.` };
 }

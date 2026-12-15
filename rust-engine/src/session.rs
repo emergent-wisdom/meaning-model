@@ -70,6 +70,7 @@ mod persistence;
 mod restore;
 mod store_queries;
 mod store_rows;
+mod viewer_history;
 pub use operation::is_machine_operation;
 
 /// The name of every machine operation, in the order `describe` lists them.

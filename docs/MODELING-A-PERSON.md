@@ -65,7 +65,7 @@ Read everything for the life:
 - how they meet a loss, a win, a no, a delay, an unfair moment;
 - what they return to again and again, and what they never mention.
 
-Record the moments as events and the people as referents. Keep their words as the source.
+Record the moments as events (`life_events_record`) and the people with `life_people_record`. Keep their words as the source.
 
 ## 3. The person, as the breakdown builds a principal
 
@@ -73,8 +73,8 @@ Follow Part 3 and Part 8 of the process breakdown, carving with its conceptual d
 material asks for categories of your own:
 
 - **IS, the slow processes across the whole life:** body, kin, partnership, work, place, means, knowledge, standing
-  and meaning (`life_profile_compile` with `person_scaffold` gives their addresses; on an existing model, add them as
-  processes), plus speech, each with values across the life.
+  and meaning (`life_people_record` opens them with the life in one call; `life_profile_compile` with `person_scaffold`
+  gives their addresses; on an existing model, add them as processes), plus speech, each with values across the life.
 - **Processes of their own:** at least one, and several for a principal: what belongs only to this person.
 - **Periods:** the life cut into stages from birth (childhood, youth, each adult stage) and, finer, the recent periods
   the work is about. Each period is a child event with an interval; where its dates are uncertain, say so.
@@ -99,6 +99,10 @@ material asks for categories of your own:
 - **Places** over time.
 - **Lenses,** at least two: fear or love, opened into what the fear is of and what the love is for (Part 4), and the
   lenses this person's material suggests (`life_lens_define`, `life_lens_place`).
+
+**How they respond, across the whole life.** The slow processes above say what a person has and where they stand. Who they are shows in how they respond, and that is slow too, so follow it across the whole life as processes of its own, not only as shares within a period. A starting carve, to replace with their own where the person calls for it: trust (what they expect of other people), safety (how dangerous the world feels to them), worth (what they believe they deserve), agency (whether they believe their effort changes anything), feeling (what they show, what they hide and how fast they recover) and self-image (how far the story they tell about themselves is from what happened). `life_people_record` opens these with the life; guess each one's value at the start, at every turn and now.
+
+**What they went through, and what they took from it.** A handful of Events made this person: record each with `life_events_record`, naming the processes it moved with a value before and after, and what the person concluded from it in their own terms, such as "people leave" or "I must not need anyone". The conclusion shapes them more than the Event does: it is why the same thing happening to two people makes two different people. A long absence, such as a parent who was not there or a schooling that never came, is not an Event: record it as a low value held for years. Follow the few relationships that mattered as processes of their own (`relationships` in `life_people_record`): how close and how trusting, as this person felt it, over the years.
 
 Record a Cut as a series over the periods (`life_series_plan`, then `life_series_record` with the period as
 `parentEventId`; the threat Cut with `conditionedOn` the outlook's threatened answer). Record states and intensities

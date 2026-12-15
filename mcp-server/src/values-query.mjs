@@ -23,6 +23,19 @@ export const valuesQuerySchema = z.object({
 const words = (text) => String(text ?? '').toLowerCase().split(/\s+/u).filter(Boolean);
 const label = (process) => process?.scale?.label ?? null;
 const hasStates = (points) => points.some((p) => p.state !== undefined);
+// What a process is, beside its values: its meaning, bounds, named states or scale anchors, whom it is about and what
+// it is part of. Asked for by id, so a value is not read without what it measures.
+function aboutProcess(process, edges) {
+  const scale = process.scale ?? {};
+  const keyed = (prefix) => Object.fromEntries(Object.entries(scale).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value]));
+  const states = keyed('state:'); const anchors = keyed('anchor:');
+  const partOf = edges.filter((edge) => edge.child === process.id).map((edge) => edge.parent);
+  const parts = edges.filter((edge) => edge.parent === process.id).length;
+  return { ...(scale.semantic_role && scale.semantic_role !== scale.label ? { meaning: scale.semantic_role } : {}), kind: process.value_type?.kind ?? null,
+    ...(process.value_type?.bounds ? { bounds: process.value_type.bounds } : {}), ...(Object.keys(states).length ? { states } : {}), ...(Object.keys(anchors).length ? { anchors } : {}),
+    ...(scale.subject_referent_id ? { subject: scale.subject_referent_id } : {}), ...(scale.aggregate ? { aggregate: scale.aggregate } : {}),
+    ...(partOf.length ? { partOf } : {}), ...(parts ? { parts } : {}), ...(process.reference_frame ? { frame: process.reference_frame } : {}) };
+}
 // Where a named state differs from the one before it.
 const stateChanges = (points) => points.map((p, i) => i).filter((i) => i > 0 && points[i].state !== points[i - 1].state);
 
@@ -108,7 +121,9 @@ export async function queryValues(service, raw) {
   }
   // Say how much else there is to read, so values for a few measures are not taken for the whole model.
   const others = processes.size - found.length;
-  return { schema: 'meaning-model-values/v1', modelHash: input.modelHash, ...(range ? { range } : {}), series: out,
+  const edges = model.decomposition ?? [];
+  const about = Object.fromEntries(found.map((processId) => [processId, aboutProcess(processes.get(processId), edges)]));
+  return { schema: 'meaning-model-values/v1', modelHash: input.modelHash, ...(range ? { range } : {}), about, series: out,
     ...(missing.length ? { notVisible: missing, notVisibleReason: 'Not a process of this model, or not visible with these accessScopes.' } : {}),
     otherProcesses: others, ...(others ? { next: 'Leave processIds empty for the directory of every measure.' } : {}) };
 }

@@ -13,7 +13,8 @@ The narrative graph is the authoritative authoring record. Create the model
 and graph before developing story material; store candidates, seed draws and
 alternatives, drafts, assessments, selections, local revisions, and disclosure
 plans through the tool. Files and PDFs are exports of graph content, not a
-parallel manuscript or model. Use `life_story_author_record` with the add-on, or existing narrative batch
+parallel manuscript or model. Text goes in as small passages under their chapter and scene with
+`life_passage_write`, each linked to the Events it tells; a file is only an export. Use `life_story_author_record` with the add-on, or existing narrative batch
 operations without it, for authoring material and concise Understanding Nodes. Numerical exploration and revision
 persist their results directly; neither accepts them as world facts.
 

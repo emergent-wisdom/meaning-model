@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { appendDocumentSpans } from '../viewer/public/document-spans.js';
-import { readerInline } from '../viewer/public/reader-markdown.js';
+import { renderReaderBlocks } from '../viewer/public/reader-markdown.js';
 
 function fixture() {
   const document = { createElement(tag) {
@@ -72,7 +72,8 @@ test('opening a part renders the whole manuscript including its root, and beginn
     querySelector: (selector) => selector === '#reader .reader-head' ? { getBoundingClientRect: () => ({height: 84}) } : null,
     createElement: (tag) => ({ tag, dataset: {}, innerHTML: '', scrollIntoView() { this.scrolledIntoView = true; } }),
   }, storyParts: [{ n: 1, unit: units[1] }, { n: 2, unit: units[2] }], titleText: 'The whole book', inline: (text) => text,
-  readerInline, readerShown: 0, building: () => true, bornAt: () => 100, tau: 0 };
+  renderReaderBlocks, readerShown: 0, building: () => true, bornAt: () => 100, tau: 0 };
+  elements['reader-body'].ownerDocument = context.document;
   context.storyRoots = context.storyParts;
   vm.createContext(context); vm.runInContext(`${readerCode}\nrenderReader('p2');`, context);
   assert.deepEqual(elements['reader-body'].children.map((node) => node.innerHTML), ['The whole book', 'First passage.', 'Second passage.']);
@@ -93,4 +94,50 @@ test('opening a part renders the whole manuscript including its root, and beginn
   assert.equal(elements['reader-status'].textContent, 'Full story · retained-parent');
   vm.runInContext("renderReader('p1');", context);
   assert.equal(elements['reader-status'].textContent, 'Full story · p1');
+});
+
+test('shared reader links open before the time view activates and follow later reader controls', () => {
+  const source = readFileSync(new URL('../viewer/public/view.js', import.meta.url), 'utf8');
+  const controls = source.slice(source.indexOf("document.getElementById('read').addEventListener"),
+    source.indexOf("document.getElementById('reader-download').addEventListener"));
+  const restore = source.slice(source.indexOf("if (params.has('read')"), source.indexOf('const thoughtsButton ='));
+  for (const [search, hasText, visible, full] of [
+    ['?read=full', true, true, true], ['?read', true, true, false],
+    ['?read=full', false, false, false], ['', true, false, false],
+  ]) {
+    const buttons = new Map(), keys = [], updates = [];
+    let rendered = 0;
+    const panel = { hidden: true, full: false, classList: {
+      contains: () => panel.full, toggle: (_, on) => { panel.full = on; },
+    } };
+    const getElementById = (id) => {
+      if (id === 'reader') return panel;
+      if (!buttons.has(id)) buttons.set(id, { addEventListener(_, fn) { this.click = fn; } });
+      return buttons.get(id);
+    };
+    const context = { params: new URLSearchParams(search), temporalActive: false, document: { getElementById },
+      readerUnits: () => hasText ? [{ id: 'one' }] : [], renderReader() { rendered++; }, setText() {},
+      syncURL() { if (context.temporalActive) updates.push(panel.hidden ? null : panel.full ? 'full' : ''); },
+      addEventListener: (type, fn) => { if (type === 'keydown') keys.push(fn); } };
+    vm.runInNewContext(controls + '\n' + restore, context);
+    assert.equal(!panel.hidden, visible, search);
+    assert.equal(panel.full, full);
+    assert.equal(rendered, Number(visible));
+    getElementById('read').click();
+    assert.equal(rendered, Number(visible), 'a click still belongs to the active representation only');
+    for (const keydown of keys) { keydown({ key: 'f' }); keydown({ key: 'Escape' }); }
+    assert.equal(!panel.hidden, visible, 'an inactive time view leaves the reader in Space alone');
+    assert.equal(panel.full, full);
+    if (!hasText) continue;
+    context.temporalActive = true;
+    if (visible) { getElementById('reader-close').click(); assert.equal(updates.at(-1), null); }
+    getElementById('read').click();
+    assert.equal(panel.hidden, false);
+    assert.equal(updates.at(-1), full ? 'full' : '');
+    getElementById('reader-full').click();
+    assert.equal(updates.at(-1), full ? '' : 'full');
+    for (const keydown of keys) keydown({ key: 'Escape' });
+    assert.equal(panel.hidden, true);
+    assert.equal(updates.at(-1), null);
+  }
 });

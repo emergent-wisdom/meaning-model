@@ -4,9 +4,12 @@ import { randomBytes } from 'node:crypto';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, resolve, sep } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { createGunzip, gzip } from 'node:zlib';
 import * as z from 'zod/v4';
-import { exportConstructionHistory } from './construction-record.mjs';
+import { viewerGraphHistory } from './construction-record.mjs';
 import { buildViewerData } from './viewer-data.mjs';
 import { declaredViewerLives, renderViewerDocument } from './viewer-snapshot.mjs';
 import { followedGraphHead } from './viewer-live.mjs';
@@ -36,8 +39,11 @@ const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; ch
   '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 const defaultPublicDirectory = fileURLToPath(new URL('../viewer/public/', import.meta.url));
 const maximumSnapshots = 16;
-// A world history with its places, laws and derived values came to 31.96 MB, against the 32 MiB this was.
+// The charts, manuscript and inspection view repeat much of the same data.
+// Keep the per-link storage bound and limit decoded bytes independently.
 const maximumSnapshotBytes = 64 * 1024 * 1024;
+const maximumDecodedBytes = 128 * 1024 * 1024;
+const compress = promisify(gzip);
 
 // inspectModel and construction history contain administrative model definitions. This is a
 // complete author view, not a scoped projection: refuse incomplete scope access before serving it.
@@ -149,12 +155,16 @@ export function createModelViewer(service, { buildData = buildViewerData, public
   }
 
   async function serve(request, response) {
-    const send = (status, body = '', type = 'text/plain; charset=utf-8', headers = {}) => {
+    const send = (status, body = '', type = 'text/plain; charset=utf-8', headers = {}, compressed = false) => {
+      const acceptsGzip = compressed && request.headers['accept-encoding']?.split(',').some((part) => part.trim().toLowerCase() === 'gzip');
       response.writeHead(status, { ...headers, 'Content-Type': type, 'Cache-Control': 'no-store',
+        ...(compressed ? { Vary: 'Accept-Encoding' } : {}), ...(acceptsGzip ? { 'Content-Encoding': 'gzip', 'Content-Length': body.length } : {}),
         'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer',
         'Cross-Origin-Resource-Policy': 'same-origin', 'X-Frame-Options': 'DENY',
         'Content-Security-Policy': "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'" });
-      response.end(request.method === 'HEAD' ? undefined : body);
+      if (request.method === 'HEAD') return response.end();
+      if (compressed && !acceptsGzip) return pipeline([body], createGunzip(), response);
+      response.end(body);
     };
     if (!origin || request.headers.host !== new URL(origin).host || (request.headers.origin && request.headers.origin !== origin)) return send(403, 'Forbidden');
     if (!['GET', 'HEAD'].includes(request.method)) return send(405, 'Read-only viewer');
@@ -166,7 +176,7 @@ export function createModelViewer(service, { buildData = buildViewerData, public
     if (!snapshot) return send(404, 'This viewer link is unavailable. Ask the assistant to open the model again.');
     const relative = segments.join('/') || 'index.html';
     if (relative === 'data/index.json') return send(200, snapshot.index, 'application/json; charset=utf-8');
-    if (relative === 'data/model.json') return send(200, snapshot.body, 'application/json; charset=utf-8');
+    if (relative === 'data/model.json') return send(200, snapshot.body, 'application/json; charset=utf-8', {}, snapshot.compressed);
     if (relative === 'data/views.json') return send(200, JSON.stringify(groupViews(token)), 'application/json; charset=utf-8');
     if (relative === 'data/live.json') return send(200, JSON.stringify(await liveStatus(snapshot)), 'application/json; charset=utf-8');
     const file = resolve(root, relative);
@@ -216,11 +226,10 @@ export function createModelViewer(service, { buildData = buildViewerData, public
   }
 
   async function prepareSnapshot(input, known = null) {
-    let history; let rendered = null; let documentRendered = null; let boundModelHash;
+    let history; let readModel = null; let rendered = null; let documentRendered = null; let boundModelHash;
     const allowed = new Set(input.accessScopes);
     if (input.graphHash) {
-      history = await exportConstructionHistory(service, { graphHash: input.graphHash, accessScopes: input.accessScopes });
-      requireModelScopes(history.models, allowed);
+      ({ history, readModel } = await viewerGraphHistory(service, input));
       rendered = await service.renderNarrativeGraph({ graphHash: input.graphHash, expectedGraphHash: input.graphHash, accessScopes: input.accessScopes });
       documentRendered = await renderViewerDocument(service, input, rendered);
       boundModelHash = graphBoundModel(history);
@@ -251,11 +260,15 @@ export function createModelViewer(service, { buildData = buildViewerData, public
         history.branchAncestry = { modelHash, ...ancestry };
       }
     }
-    const data = await buildData({ history, rendered, documentRendered, calls: [], name: 'model', title: input.title });
-    const body = JSON.stringify(input.mode === 'live' ? { ...data, viewerLive: { mode: 'live', graphHash: input.graphHash ?? null, modelHash: data.modelHash ?? null } } : data);
-    if (Buffer.byteLength(body) > maximumSnapshotBytes) throw new Error(`This model is too large for the local viewer snapshot (${maximumSnapshotBytes / 1024 / 1024} MiB maximum).`);
+    const data = await buildData({ history, readModel, rendered, documentRendered, calls: [], name: 'model', title: input.title });
+    const json = JSON.stringify(input.mode === 'live' ? { ...data, viewerLive: { mode: 'live', graphHash: input.graphHash ?? null, modelHash: data.modelHash ?? null } } : data);
+    const bytes = Buffer.byteLength(json);
+    if (bytes > maximumDecodedBytes) throw new Error('This model is too large for the local viewer snapshot (128 MiB decoded maximum).');
+    const compressed = bytes > 1024 * 1024;
+    const body = compressed ? await compress(json, { level: 1 }) : json;
+    if (Buffer.byteLength(body) > maximumSnapshotBytes) throw new Error('This model is too large for the local viewer snapshot (64 MiB stored maximum).');
     const index = JSON.stringify({ default: 'model', runs: [{ name: 'model', title: data.title ?? input.title ?? 'Meaning Model', label: data.title ?? 'Meaning Model', generatedAt: data.generatedAt, live: input.mode === 'live' }] });
-    return { body, index, title: data.title ?? input.title ?? 'Meaning Model',
+    return { body, compressed, index, title: data.title ?? input.title ?? 'Meaning Model',
       graphId: history.graphId ?? data.inspection?.graph?.id ?? null,
       relatedLives: input.graphHash ? declaredViewerLives(data, input.accessScopes) : [],
       modelHash: data.modelHash ?? input.modelHash ?? null, boundModelHash, graphHash: input.graphHash ?? null };

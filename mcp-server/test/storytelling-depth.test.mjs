@@ -338,6 +338,46 @@ test('depth freshness permits unrelated graph appends and rejects changed select
   assert.throws(() => readModelDepthReview(missing, f.scene, { dossier: f.dossier }), /unknown or inaccessible/);
 });
 
+// Writing and modelling alternate: after a scene the writer guesses new values, opens processes and revises, and the
+// story is rebound to that later revision. The review judged depth, and none was lost.
+test('a depth review carries to a later revision of its model while the records it read are still there', async () => {
+  const f = fixture();
+  const { view } = await save(f);
+  const saved = JSON.parse(view.nodes.find((node) => node.id === 'depth.review').text).data;
+  assert.deepEqual(saved.modelRecords, ['process:pump'], 'the review keeps the records it read, by kind and id');
+  const rebound = structuredClone(view);
+  rebound.source_snapshot_hash = 'e'.repeat(64);
+  rebound.graph.source_snapshot.model_hash = '9'.repeat(64);
+  rebound.edges = rebound.edges.filter((edge) => !(edge.target.kind === 'anchor' && edge.target.anchor_kind === 'model'));
+  const grown = structuredClone(f.model);
+  grown.processes.unshift({ id: 'inlet', unit: 'volume_per_minute', initial_value: 3 });
+  grown.processes.find((process) => process.id === 'pump').initial_value = 1.5;
+  grown.meaning_model.events.push({ id: 'tank.floods', process_ids: ['inlet', 'pump'] });
+  assert.equal(readModelDepthReview(rebound, f.scene, { dossier: f.dossier }, grown).readyForScene, true,
+    'new processes, new Events and a revised guess leave the review standing');
+  assert.throws(() => readModelDepthReview(rebound, f.scene, { dossier: f.dossier }), /stale: bound model/,
+    'with no model to compare, a review holds for its exact model only');
+  const removed = structuredClone(grown);
+  removed.processes = removed.processes.filter((process) => process.id !== 'pump');
+  assert.throws(() => readModelDepthReview(rebound, f.scene, { dossier: f.dossier }, removed), /stale: bound model .*which no longer has process:pump/);
+  const replanned = structuredClone(rebound);
+  replanned.nodes.find((node) => node.id === 'outline').text = 'The changed ending depends on a vote.';
+  assert.throws(() => readModelDepthReview(replanned, f.scene, { dossier: f.dossier }, grown), /stale: .*changed nodes: outline/,
+    'the plan the review read is held exactly, on any revision of the model');
+});
+
+test('a depth review that cited a model path outside any record holds for its exact model only', async () => {
+  const f = fixture();
+  const { view } = await save(f, { findings: [{ subject: 'An escaped pointer', status: 'sufficient', explanation: 'The label is read from the exact model.',
+    evidence: [{ kind: 'node', nodeId: 'capacity' }, { kind: 'model', path: '/labels/a~1b/~0c' }], smallestRepair: null }] });
+  const saved = JSON.parse(view.nodes.find((node) => node.id === 'depth.review').text).data;
+  assert.equal(saved.modelRecords, undefined);
+  const rebound = structuredClone(view);
+  rebound.source_snapshot_hash = 'e'.repeat(64);
+  rebound.graph.source_snapshot.model_hash = '9'.repeat(64);
+  assert.throws(() => readModelDepthReview(rebound, f.scene, { dossier: f.dossier }, structuredClone(f.model)), /stale: bound model/);
+});
+
 test('a title edit keeps a depth review fresh, and a stale review names the changed evidence', async () => {
   const f = fixture();
   const { view } = await save(f);

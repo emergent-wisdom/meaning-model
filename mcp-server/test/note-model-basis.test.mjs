@@ -8,7 +8,7 @@ import { outlineModel, readNotes } from '../src/construction-record.mjs';
 
 test('MCP preserves a Cut rationale after revision and exposes its different model basis without invalidating every note', async (t) => {
   const client = new Client({ name: 'note-model-basis-test', version: '0.1.0' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '' };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '' };
   delete env.LIFE_SIM_STATE_FILE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL('../src/server.ts', import.meta.url))], env }));
   t.after(() => client.close());

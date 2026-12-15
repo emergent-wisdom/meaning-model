@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { expandHistoryModels } from '../mcp-server/src/construction-files.mjs';
+import { historyHeadModelHash } from './history-head.mjs';
 
 const TABLE_LINKS = new Set(['contains', 'occurs-within', 'context-parent', 'updates', 'about', 'supersedes', 'realizes-forecast',
   'causes', 'enables', 'prevents', 'constrains']);
@@ -52,18 +53,11 @@ class Rec {
 /// revisions or separate constructions; their position in the models list does not make them this graph's model.
 export function headModel(document) {
   if (!Array.isArray(document?.models)) return document;
-  let source = null;
-  let found = false;
-  for (const revision of document.revisions ?? []) {
-    source = revision.definition?.source ?? revision.delta?.source ?? source;
-    if (revision.graphHash === document.headGraphHash) { found = true; break; }
-  }
-  if (!found) fail('construction without its head graph revision');
-  if (source?.kind !== 'model' || !source.model_hash) fail('head graph without a bound model');
+  const bound = historyHeadModelHash(document);
   for (const { modelHash, definition } of expandHistoryModels(document)) {
-    if (modelHash === source.model_hash) return definition;
+    if (modelHash === bound) return definition;
   }
-  fail(`head graph's model ${source.model_hash} is absent from the construction`);
+  fail(`head graph's model ${bound} is absent from the construction`);
 }
 
 export function toSixForms(m) {

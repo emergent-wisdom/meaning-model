@@ -30,10 +30,17 @@ export function computeModelDelta(base, target) {
   }
 }
 
+// Delta paths only traverse objects. Arrays are replaced as a whole or
+// rebuilt by applyRecords, so read-only timelines can share unchanged records.
+function copyContainers(value) {
+  if (!isObject(value)) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyContainers(item)]));
+}
+
 // Returns the rebuilt revision; the base is not changed. A delta that does not fit its base is an error, never a guess.
-export function applyModelDelta(base, delta) {
+export function applyModelDelta(base, delta, { shareRecords = false } = {}) {
   if (delta?.schema !== MODEL_DELTA_SCHEMA) throw new Error(`Unsupported model delta schema ${delta?.schema}.`);
-  let value = clone(base);
+  let value = shareRecords ? copyContainers(base) : clone(base);
   for (const change of delta.changes ?? []) {
     const path = change.path ?? [];
     if (change.op === 'set') {

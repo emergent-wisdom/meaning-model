@@ -599,3 +599,37 @@ test('drift is found after a split too: split containers keep old text that is n
   const drift = await checkProseDrift(f.service, { graphHash: cut.graphHash, accessScopes: scopes });
   assert.deepEqual(drift.recordsQuotingRemovedText.map((record) => record.id), ['plan.note']);
 });
+
+test('a small edit above 8 MiB preserves the complete graph and still bounds the request and its change', async (t) => {
+  const block = 'x'.repeat(1_048_576);
+  const large = Array.from({ length: 8 }, (_, i) => leaf('long.' + i, block));
+  const links = large.map(({ id }, i) => edge('in.' + id, 'chapter.two', id, 'contains', i + 1));
+  const f = await fixture(t, (graph) => {
+    graph.nodes.push(...large.slice(0, 4));
+    graph.edges.push(...links.slice(0, 4));
+  });
+  const { graphHash } = await f.service.applyNarrativeBatch({ requestId: 'extend', previousGraphHash: f.registered.graphHash,
+    narrativeBatch: { schema: 'life-sim-rust-narrative-batch/v1', previous_graph_hash: f.registered.graphHash,
+      reason: 'Finish the chapter in a second batch.', provenance, add_nodes: large.slice(4), add_edges: links.slice(4) } });
+  const before = await f.read(graphHash);
+  assert.ok(Buffer.byteLength(JSON.stringify(before.nodes)) > 8 * 1024 * 1024);
+  const edit = f.input([{ kind: 'replace_text', nodeId: 'p2', expectedText: 'Third.', text: 'Three.' }], { graphHash });
+  await assert.rejects(editNarrativeGraph(f.service, { ...edit, accessScopes: ['author'] }), /incomplete scoped view/);
+  const result = await editNarrativeGraph(f.service, edit);
+  assert.equal(result.snapshotHash, f.registered.snapshotHash);
+  assert.deepEqual(result.changedNodeIds, ['p2']);
+  const after = await f.read(result.graphHash);
+  assert.equal(byId(after.nodes, 'p2').text, 'Three.');
+  assert.deepEqual(after.edges, before.edges);
+  assert.deepEqual(after.nodes.filter((v) => v.id !== 'p2'), before.nodes.filter((v) => v.id !== 'p2'));
+  assert.deepEqual(await f.read(graphHash), before);
+  assert.deepEqual(await editNarrativeGraph(f.service, edit), result);
+
+  // A short merge request can expand into a large change by copying text from existing nodes.
+  const merge = f.input([{ kind: 'merge', nodeIds: large.map((v) => v.id), mergedNodeId: 'combined' }],
+    { graphHash: result.graphHash, requestId: 'oversized-merge' });
+  await assert.rejects(editNarrativeGraph(f.service, merge), /exceeds 8 MiB/);
+  assert.equal(f.service.narrativeRevisionReceipt(merge.requestId), null);
+  const replacements = large.map(({ id, text }) => ({ kind: 'replace_text', nodeId: id, expectedText: text, text: 'Short.' }));
+  await assert.rejects(editNarrativeGraph({}, f.input(replacements)), /exceeds 8 MiB/);
+});

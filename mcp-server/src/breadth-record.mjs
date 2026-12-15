@@ -12,13 +12,15 @@
 import * as z from 'zod/v4';
 import { applyModelChange } from './model-change.mjs';
 import { recordUnderstanding } from './construction-record.mjs';
-import { rebindNarrativeGraph } from './narrative-rebind.mjs';
+import { boundGraphResult, rebindNarrativeGraph } from './narrative-rebind.mjs';
 import { resolveAppendHead } from './graph-head.mjs';
 import { PROCESS_ID, VALUE_TAGS } from './values-record.mjs';
 import { questionModel } from './model-questions.mjs';
 import { BREADTH_ANSWERS, breadthAnswers, breadthCheck, breadthLine, signalsLine } from './breadth.mjs';
 import { BREADTH_ANSWER_LINE, BREADTH_CANDIDATE_LINE, FOLLOWED_LINE } from './carve-lines.mjs';
 import { TREE_CANDIDATE, treeSignals } from './process-tree.mjs';
+import { LOOSE_CANDIDATE, looseSignals } from './process-root.mjs';
+import { AREA_ANSWERS, AREA_PREFIX, PLAN_LINE, areaSignalsLine, areasLine, areasReview, headed, roundStart } from './areas.mjs';
 
 const MARK = 'life_breadth_record';
 const MEANING_SCHEMA = 'life-sim-rust-meaning-model/v1';
@@ -26,8 +28,9 @@ const id = z.string().trim().min(1).max(256);
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
 const text = (max) => z.string().trim().min(1).max(max);
 // The keys the check gives: a group of Events, a remainder of a series or Cut, or a carve's open completeness; and the
-// whole-tree review, tree:whole, which reads the tree of processes as a whole.
-const CANDIDATE = /^(?:events:(?:world|within:\S+|\S+)|remainder:\S+:[a-z0-9_]+|gap:\S+|tree:whole)$/u;
+// whole-tree review, tree:whole, which reads the tree of processes as a whole; and tree:loose, the answer that what
+// sits directly inside the whole belongs there; and area:<key>, an area of the review of areas (areas.mjs).
+const CANDIDATE = /^(?:events:(?:world|within:\S+|\S+)|remainder:\S+:[a-z0-9_]+|gap:\S+|tree:whole|tree:loose|area:[a-z]+)$/u;
 // The engine holds a text field to 1,024 bytes: a field is clipped by bytes, and the whole reason is kept across as many
 // provenance lines as it needs.
 const FIELD_BYTES = 1_000;
@@ -51,31 +54,36 @@ export const breadthRecordSchema = z.object({
   previousModelHash: hash,
   holder: id.describe('Whose answer this is, such as the model you are.'),
   tag: z.enum(VALUE_TAGS).describe('What the answer rests on: source, inferred, invented, exploring or sketch.'),
-  candidate: z.string().trim().min(1).max(600).regex(CANDIDATE, 'A candidate is a key the breadth check gives, such as events:importance.dim.politics, remainder:<series>:<answer> or gap:<carve>, or tree:whole for a whole-tree review.')
-    .describe('The candidate the breadth check named, by its key, or tree:whole for a whole-tree review.'),
-  answer: z.enum(BREADTH_ANSWERS).describe('linked: its Events now name processes the model has; modeled: a process now follows it (name it in process); not_modeled: considered and not followed, for the reason given.'),
+  candidate: z.string().trim().min(1).max(600).regex(CANDIDATE, 'A candidate is a key the breadth check gives, such as events:importance.dim.politics, remainder:<series>:<answer> or gap:<carve>, tree:whole for a whole-tree review, tree:loose for what sits directly inside the whole, or area:<key> for an area of the review of areas.')
+    .describe('The candidate the breadth check named, by its key, tree:whole for a whole-tree review, tree:loose for what sits directly inside the whole, or area:<key> for an area of the review of areas.'),
+  answer: z.enum([...BREADTH_ANSWERS, 'later']).describe('linked: its Events now name processes the model has; modeled: a process now follows it (name it in process), or for an area the model now holds it; not_modeled: considered and not followed, for the reason given; later, for an area only: left for a later round, with plan.'),
   concept: z.object({
     id: z.string().regex(PROCESS_ID).optional().describe('An id for the answer; one is made from the candidate when left out.'),
     label: text(300).describe('What was considered, in a few words, such as Independent states or Army size.'),
   }).strict(),
   process: z.string().regex(PROCESS_ID).optional().describe('For modeled: the process that now follows it, which the model has.'),
-  reason: text(4_000).describe('Why: what the candidate showed, and for not_modeled why it is not worth following for what this model is for.'),
+  reason: text(4_000).describe('Why: what the candidate showed, and for not_modeled why it is not worth following for what this model is for. For an area: what you found when you looked, what is there and what is missing.'),
+  plan: text(4_000).optional().describe('For an area answered later: what you will add there in a later round, concretely enough to start from.'),
   graph: z.object({ graphHash: hash, accessScopes: z.array(id).min(1).max(64) }).strict().optional()
     .describe('The Understanding Graph bound to this model or an earlier revision of it: it is rebound to the new revision, and the answer recorded as a decision note.'),
 }).strict();
 
 // The model change: one concept for the answer, and the earlier answer to the same candidate withdrawn. Read against the
 // scoped model, so a hidden process is neither named nor counted.
-export function breadthChange(model, input) {
+export function breadthChange(model, input, { view = null } = {}) {
+  if (input.candidate.startsWith(AREA_PREFIX)) return areaChange(model, input, view);
+  if (input.answer === 'later') throw new Error('later answers an area of the review of areas (candidate area:<key>). Answer this candidate linked, modeled or not_modeled.');
   const mm = model.meaning_model ?? {};
   const scoped = questionModel(model, []);
   const processes = new Map((model.processes ?? []).map((process) => [process.id, process]));
   const label = (processId) => processes.get(processId)?.scale?.label ?? processId;
   const check = breadthCheck(scoped, { label });
   const tree = input.candidate === TREE_CANDIDATE;
-  const item = tree ? treeSignals(scoped) : check.all.get(input.candidate) ?? null;
+  const loose = input.candidate === LOOSE_CANDIDATE;
+  const item = tree ? treeSignals(scoped) : loose ? looseSignals(scoped) : check.all.get(input.candidate) ?? null;
   if (tree && input.answer === 'linked') throw new Error('linked answers a group of Events. A whole-tree review is answered modeled, naming a process you opened, or not_modeled, saying why nothing more is worth following now.');
-  if (input.answer === 'modeled' && (input.candidate.startsWith('events:') || tree) && !input.process) throw new Error(`modeled says ${tree ? 'the review opened a process' : 'a process now follows it'}: name that process in process.`);
+  if (loose && input.answer === 'linked') throw new Error('linked answers a group of Events. What sits directly inside the whole is answered modeled, naming the whole you opened between, or not_modeled, saying why they belong directly inside it.');
+  if (input.answer === 'modeled' && (input.candidate.startsWith('events:') || tree || loose) && !input.process) throw new Error(`modeled says ${tree ? 'the review opened a process' : loose ? 'a whole was opened between' : 'a process now follows it'}: name that process in process.`);
   if (input.process && !processes.has(input.process)) throw new Error(`process names ${input.process}, which the model does not have: open it first (life_values_record with a measure and dated values), then record the answer.`);
   if (input.answer === 'linked') {
     if (!input.candidate.startsWith('events:')) throw new Error(`linked answers a group of Events. ${input.candidate.startsWith('remainder:') ? 'A remainder is opened with a conditioned series (modeled) or kept as one share (not_modeled).' : 'A carve\'s open completeness is answered by carving again (modeled) or by saying why it stays as it is (not_modeled).'}`);
@@ -104,23 +112,70 @@ export function breadthChange(model, input) {
   return { change, plan: { conceptId, item, earlier, check } };
 }
 
+// An answer to one area of the review of areas (areas.mjs): what was found there, and whether the model now holds it,
+// it is left for a later round with a plan, or it is not followed here. Refused only where it contradicts the model:
+// modeled for an area the model holds nothing of, and later again for an area left for a later round in an earlier
+// round with nothing changed there since.
+function areaChange(model, input, view) {
+  const round = roundStart(model);
+  const review = areasReview(questionModel(model, []), { view, round });
+  const area = review.areas.find((item) => item.candidate === input.candidate);
+  if (!area) {
+    throw new Error(`${input.candidate} is not an area of the review on this model. Its areas: ${review.areas.map((item) => item.candidate).join(', ')}${view ? '' : '; with graph given, the areas read from the Understanding Graph are answered too (area:thinking; with a text, area:text; with the author add-on, area:author)'}.`);
+  }
+  if (!AREA_ANSWERS.includes(input.answer)) throw new Error('An area is answered modeled (the model now holds it), later (with plan: what you will add in a later round) or not_modeled (why it is not followed here).');
+  if (input.answer === 'later' && !input.plan) throw new Error('later says the area is left for a later round: say in plan what you will add there then, concretely enough to start from.');
+  if (input.answer === 'modeled' && area.empty) throw new Error(`modeled says the model now holds it, and it holds none of it: ${area.holds[0]} Record it first (${area.write}), or answer later with a plan, or not_modeled with why it is not followed here.`);
+  if (input.answer === 'later' && area.answer?.answer === 'later' && area.answer.earlierRound && !area.answer.moved) {
+    throw new Error(`You left ${area.title} for a later round at revision ${area.answer.revision} (${area.answer.plan ?? area.answer.found}), and nothing there has changed since. This is that later round: add to the model there now (${area.write}), or answer not_modeled and say why it is not followed after all.`);
+  }
+  const mm = model.meaning_model ?? {};
+  const conceptId = input.concept.id ?? `breadth.area.${input.candidate.slice(AREA_PREFIX.length)}`;
+  const concepts = new Map((mm.concepts ?? []).map((concept) => [concept.id, concept]));
+  const answers = breadthAnswers(model);
+  const existing = concepts.get(conceptId);
+  if (existing && !existing.withdrawn) {
+    const answered = [...answers.values()].find((answer) => answer.concept === conceptId);
+    if (!answered || answered.candidate !== input.candidate) throw new Error(`concept.id names ${conceptId}, which is not the answer to ${input.candidate}: give the answer an id of its own, or leave concept.id out.`);
+  }
+  const earlier = answers.get(input.candidate);
+  const revision = (model.revision?.number ?? 0) + 1;
+  const concept = {
+    id: conceptId, label: clip(input.concept.label), differentia: [], boundary: clip(input.reason), state_schema: {}, direction_families: [], observation_methods: [],
+    provenance: [`${input.tag}: ${MARK} by ${input.holder}`, `${BREADTH_CANDIDATE_LINE}${input.candidate}`, areaSignalsLine(area.signals, revision), `${BREADTH_ANSWER_LINE}${input.answer}`,
+      ...(input.answer === 'later' ? headed(input.plan, PLAN_LINE) : []), ...chunks(input.reason, 'why: ')],
+  };
+  const withdrawn = earlier && earlier.concept !== conceptId && concepts.get(earlier.concept)
+    ? [{ ...structuredClone(concepts.get(earlier.concept)), withdrawn: { reason: clip(`Answered again as ${conceptId}: ${input.reason}`), superseded_by: [conceptId] } }] : [];
+  const change = { reason: input.reason, provenance: [MARK, `holder:${input.holder}`], upsert: { concepts: [concept, ...withdrawn] } };
+  return { change, plan: { conceptId, item: { kind: 'area', ...area.signals, revision }, earlier, check: null, area } };
+}
+
 export async function recordBreadth(service, raw) {
   const input = breadthRecordSchema.parse(raw);
   const { model: stored } = await service.inspectModel({ modelHash: input.previousModelHash, includeDefinition: true });
   const previous = stored.meaning_model ? stored : { ...stored, meaning_model: { schema: MEANING_SCHEMA } };
-  const { change, plan } = breadthChange(previous, input);
+  // An area may be read from the Understanding Graph (the thinking, a text): with graph given, it is read with it.
+  const areaView = input.candidate.startsWith(AREA_PREFIX) && input.graph
+    ? await service.queryNarrativeGraph({ graphHash: input.graph.graphHash, mode: 'full', includeContent: true, accessScopes: [...new Set(input.graph.accessScopes)].sort() }).catch(() => null) : null;
+  const { change, plan } = breadthChange(previous, input, { view: areaView });
   const { successor, summary } = applyModelChange(previous, input.previousModelHash, change);
   const revised = await service.reviseModel({ requestId: input.requestId, previousModelHash: input.previousModelHash, model: successor });
   const modelHash = revised.modelHash;
   const next = [];
-  if (!plan.item) next.push(`The breadth check does not name ${input.candidate} on this model now; the answer is recorded with no evidence, so the candidate comes back only once it has at least two Events or quantities, or a share of 0.05 or more.`);
+  if (plan.area) {
+    if (input.answer === 'later') next.push(`Left for a later round: ${plan.area.title}. The next round starts from it: ${input.plan}`);
+    const line = areasLine(areasReview(questionModel(successor, []), { view: areaView, round: roundStart(previous) }));
+    if (line) next.push(line);
+  } else if (!plan.item) next.push(`The breadth check does not name ${input.candidate} on this model now; the answer is recorded with no evidence, so the candidate comes back only once it has at least two Events or quantities, or a share of 0.05 or more.`);
   if (input.answer === 'modeled' && input.process) next.push(`${input.process} follows it now: give it a measure and at least two dated values if it has not got them (the number test), and name it in the process_ids of the Events that change it.`);
   if (input.answer === 'modeled' && input.candidate.startsWith('remainder:')) next.push('Open the remainder with a conditioned series: life_series_record with conditionedOn naming the series and its remainder answer.');
-  const after = breadthLine(breadthCheck(questionModel(successor, []), { label: (processId) => successor.processes.find((process) => process.id === processId)?.scale?.label ?? processId }));
+  const after = plan.area ? null : breadthLine(breadthCheck(questionModel(successor, []), { label: (processId) => successor.processes.find((process) => process.id === processId)?.scale?.label ?? processId }));
   if (after) next.push(after);
   const result = { ...revised, schema: 'meaning-model-breadth-record/v1', previousModelHash: input.previousModelHash, modelHash, revisedByChange: true, change: summary,
     breadth: { candidate: input.candidate, answer: input.answer, conceptId: plan.conceptId, ...(input.process ? { process: input.process } : {}),
-      signals: plan.item?.kind === 'tree' ? { processes: plan.item.processes, revision: plan.item.revision } : { events: plan.item?.events ?? 0, quantities: plan.item?.quantities ?? 0, share: plan.item?.share ?? 0 }, ...(plan.earlier ? { replaced: plan.earlier.concept } : {}) },
+      signals: plan.area ? { ...plan.area.signals, revision: plan.item.revision } : plan.item?.kind === 'tree' || plan.item?.kind === 'loose' ? { processes: plan.item.processes, revision: plan.item.revision } : { events: plan.item?.events ?? 0, quantities: plan.item?.quantities ?? 0, share: plan.item?.share ?? 0 },
+      ...(plan.area && input.answer === 'later' ? { plan: input.plan } : {}), ...(plan.earlier && plan.earlier.concept !== plan.conceptId ? { replaced: plan.earlier.concept } : {}) },
     graph: null, next };
   if (!input.graph) return result;
   // The graph: rebound to the revision first, so the note can name the concept it added; each step has its own request
@@ -133,20 +188,22 @@ export async function recordBreadth(service, raw) {
       .catch((error) => { if (/already bound to this model/u.test(error.message)) return { graphHash: head.graphHash }; throw error; });
     const base = await resolveAppendHead(service, rebound.graphHash, `${input.requestId}:note`);
     const written = await recordUnderstanding(service, { graphHash: base.graphHash, requestId: `${input.requestId}:note`, accessScopes: scopes, holder: input.holder, notes: [{
-      nodeId: `note.${plan.conceptId}.r${successor.revision.number}`, kind: 'decision',
-      title: clip(plan.item?.kind === 'tree' ? `Whole-tree review: ${input.concept.label}` : `Breadth check: ${input.concept.label} ${input.answer === 'not_modeled' ? 'is not followed' : input.answer === 'linked' ? 'is linked' : 'is followed'}`, 300),
-      text: [plan.item?.kind === 'tree' ? `The whole-tree review read the tree of processes, ${plan.item.processes} processes at revision ${plan.item.revision}.` : `The breadth check named ${input.candidate}${plan.item?.where ? ` (Events ${plan.item.where})` : ''}.`,
+      nodeId: `note.${plan.conceptId}.r${successor.revision.number}`, kind: plan.area && input.answer === 'later' ? 'question' : 'decision',
+      title: clip(plan.area ? `${input.answer === 'later' ? 'Left for a later round' : 'Review of areas'}: ${plan.area.title}: ${input.concept.label}` : plan.item?.kind === 'tree' ? `Whole-tree review: ${input.concept.label}` : plan.item?.kind === 'loose' ? `Directly inside the whole: ${input.concept.label}` : `Breadth check: ${input.concept.label} ${input.answer === 'not_modeled' ? 'is not followed' : input.answer === 'linked' ? 'is linked' : 'is followed'}`, 300),
+      text: [plan.area ? `The review of areas, ${plan.area.title}. The model held then: ${plan.area.holds.join(' ')}${input.answer === 'later' ? ` Left for a later round: ${input.plan}` : ''}` : plan.item?.kind === 'tree' ? `The whole-tree review read the tree of processes, ${plan.item.processes} processes at revision ${plan.item.revision}.`
+        : plan.item?.kind === 'loose' ? `${plan.item.processes} processes sat directly inside the whole at revision ${plan.item.revision}.` : `The breadth check named ${input.candidate}${plan.item?.where ? ` (Events ${plan.item.where})` : ''}.`,
         `Answer: ${input.answer.replace('_', ' ')}${input.process ? `, followed by ${input.process}` : ''}.`, '', input.reason].join('\n'),
       about: [{ record: `concept:${plan.conceptId}` }, ...(input.process ? [{ record: `process:${input.process}` }] : [])],
-      data: { schema: 'meaning-model-breadth-record/v1', candidate: input.candidate, answer: input.answer, conceptId: plan.conceptId, ...(input.process ? { process: input.process } : {}) } }] });
-    return { ...result, graph: { graphHash: written.graphHash, previousGraphHash: input.graph.graphHash, noteIds: written.nodeIds } };
+      data: { schema: 'meaning-model-breadth-record/v1', candidate: input.candidate, answer: input.answer, conceptId: plan.conceptId, ...(input.process ? { process: input.process } : {}), ...(plan.area && input.answer === 'later' ? { plan: input.plan } : {}) } }] });
+    return boundGraphResult({ ...result, graph: { graphHash: written.graphHash, previousGraphHash: input.graph.graphHash,
+      noteIds: written.nodeIds } }, rebound.revisionCheck);
   } catch (error) {
     return { ...result, partial: true, failure: { message: error.message },
       next: [`The model revision is registered (${modelHash}), but the decision note was not recorded: call life_breadth_record again with exactly the same input, requestId included, or record the note with life_understanding_record.`, ...next] };
   }
 }
 
-export const breadthRecordDescription = 'Answer the breadth check in the values report: is something changing that no process follows? Name the candidate by the key the check gives (a group of Events, a remainder, a carve\'s open completeness, or tree:whole for the whole-tree review, after reading the tree of processes whole) and answer linked (its Events now name processes the model has), modeled (a process now follows it, named in process) or not_modeled (considered and not followed, with why). The answer is recorded in the model as one concept for what was considered, so the check leaves the candidate out until its evidence grows by half, and by at least two (tree:whole comes back when the tree has grown by a quarter, and by at least three processes, or fifty revisions have passed); given the graph, it is also recorded as a decision note. It edits no process: link Events with life_model_revise and open processes with life_values_record, before or after.';
+export const breadthRecordDescription = 'Answer the breadth check in the values report: is something changing that no process follows? Name the candidate by the key the check gives (a group of Events, a remainder, a carve\'s open completeness, or tree:whole for the whole-tree review, after reading the tree of processes whole) and answer linked (its Events now name processes the model has), modeled (a process now follows it, named in process) or not_modeled (considered and not followed, with why). The answer is recorded in the model as one concept for what was considered, so the check leaves the candidate out until its evidence grows by half, and by at least two (tree:whole comes back when the tree has grown by a quarter, and by at least three processes, or fifty revisions have passed); given the graph, it is also recorded as a decision note. It edits no process: link Events with life_model_revise and open processes with life_values_record, before or after. It also takes your answer to one area of the review of areas (candidate area:<key>, as life_model_questions and the report\'s Review of areas line name it): reason says what you found when you looked, what is there and what is missing; answer modeled when the model now holds it, later with plan (what you will add there in a later round: the next round starts from it and finds it due), or not_modeled with why it is not followed here. Give graph for the areas read from the Understanding Graph (your own thinking, the text, the author); a later answer is then also recorded as a question note.';
 
 export function registerBreadthTools(server, service, { toolResult }) {
   server.registerTool(MARK, {

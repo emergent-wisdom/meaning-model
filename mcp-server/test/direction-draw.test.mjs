@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { LifeSimulationService } from '../src/service.mjs';
 import { drawDirection, drawFromAnswers, drawUniform } from '../src/direction-draw.mjs';
+import { applyModelChange } from '../src/model-change.mjs';
 
 const answers = (pairs) => pairs.map(([key, weight]) => ({ key, weight }));
 
@@ -78,7 +79,7 @@ test('a recorded draw is stored in the bound graph and a second draw over the sa
   other.requestId = 'other-model'; other.model.id = 'harbour-example-other';
   const { modelHash: otherHash } = await service.registerModel(other);
   await assert.rejects(drawDirection(service, { modelHash: otherHash, cutId, seed: 's',
-    record: { graphHash: second.graphHash, requestId: 'draw-3', nodeId: 'draw-3', rootId: 'story', accessScopes: ['author'] } }), /bound to the drawn model/);
+    record: { graphHash: second.graphHash, requestId: 'draw-3', nodeId: 'draw-3', rootId: 'story', accessScopes: ['author'] } }), /neither an earlier nor a later revision of the drawn model/);
   await assert.rejects(drawDirection(service, { modelHash, cutId, seed: 's',
     record: { graphHash: second.graphHash, requestId: 'draw-4', nodeId: 'draw-1', rootId: 'story', accessScopes: ['author'] } }), /already exists/);
 });
@@ -140,4 +141,51 @@ test('a draw is built only where the continuation is authored; where the model d
   assert.match(draw.nextStep, /^Where the continuation is yours to construct, as in a story or a game world, build \S+ as the realized continuation/);
   assert.match(draw.nextStep, /Where the model describes something that exists, the draw only samples a hypothetical scenario: do not realize it as what happened; realize an answer when evidence shows it/);
   assert.match(draw.nextStep, /read the Cut's weights as probabilities only where they were declared as probabilities over the outcomes before the outcome was known/);
+});
+
+test('a draw is recorded without a rebind by hand: the graph is bound to the drawn model, goes to its newest head, and two draws sent together stay on one line', async (t) => {
+  const markdown = await readFile(new URL('../../docs/examples/MINIMAL-MODEL-AND-GRAPH.md', import.meta.url), 'utf8');
+  const [, registerRequest, graphRequest] = jsonBlocks(markdown);
+  const service = new LifeSimulationService();
+  t.after(() => service.close());
+  await service.initialize();
+  const { modelHash: first } = await service.registerModel(registerRequest);
+  const graph = await service.registerNarrativeGraph(JSON.parse(JSON.stringify(graphRequest).replaceAll('MODEL_HASH', first)));
+  const cutId = 'cut.ada.h06.attention';
+  // The model moves on and the graph does not: an Event recorded with no graph given.
+  const { model } = await service.inspectModel({ modelHash: first, includeDefinition: true });
+  const { successor } = applyModelChange(model, first, { reason: 'What follows.', upsert: {
+    events: [{ id: 'event.ada.follows.h07', boundary: 'What Ada attends to next, after the offer.', interval: { start: 6.25, end: 7 },
+      participants: { subject: 'referent.ada' }, process_ids: [], observation_process_ids: [], region: null, substrate: null, provenance: ['direction-draw test'] }],
+    event_relations: [{ id: 'ada.inner.contains.h07', kind: 'contains', source_event_id: 'event.ada.inner', target_event_id: 'event.ada.follows.h07',
+      description: null, authority: null, uncertainty: { kind: 'unknown' }, provenance: ['direction-draw test'] }] } });
+  const { modelHash: newer } = await service.reviseModel({ requestId: 'follows', previousModelHash: first, model: successor });
+  const bound = async (graphHash) => (await service.queryNarrativeGraph({ graphHash, mode: 'full', includeContent: true, accessScopes: ['author'] }));
+
+  // The graph is behind the drawn model: it is bound to it first, and the draw names no place to be filed.
+  const args = { modelHash: newer, cutId, seed: 'behind', record: { graphHash: graph.graphHash, requestId: 'draw-behind', nodeId: 'draw-behind', accessScopes: ['author'] } };
+  const behind = await drawDirection(service, args);
+  assert.match(behind.rebound, /behind the drawn model; it is now bound to/u);
+  const after = await bound(behind.graphHash);
+  assert.equal(after.graph.source.model_hash, newer);
+  assert.ok(after.nodes.some((node) => node.id === 'draw-behind'));
+  assert.equal(behind.recorded.documentRootId, 'story', 'filed under the one document root');
+  const again = await drawDirection(service, args);
+  assert.equal(again.graphHash, behind.graphHash, 'a retry repeats nothing');
+
+  // An earlier graph revision and an earlier model revision that holds the same Cut: recorded at the newest head, against the model the graph has.
+  const older = await drawDirection(service, { modelHash: first, cutId, seed: 'older', record: { graphHash: graph.graphHash, requestId: 'draw-older', nodeId: 'draw-older', rootId: 'story', accessScopes: ['author'] } });
+  assert.equal(older.previousGraphHash, behind.graphHash, 'an earlier revision goes to the newest head');
+  assert.equal(older.modelHash, newer);
+  assert.match(older.drawnAgainst, /a later revision that holds the same Cut/u);
+  assert.equal(older.reroll, true, 'a second draw over the Cut is still a reroll');
+
+  // Two draws sent together from the same revision: one after the other, one line of the graph.
+  const [a, b] = await Promise.all(['a', 'b'].map((key) => drawDirection(service, { modelHash: newer, cutId, seed: `together-${key}`,
+    record: { graphHash: older.graphHash, requestId: `draw-${key}`, nodeId: `draw-${key}`, rootId: 'story', accessScopes: ['author'] } })));
+  assert.equal(b.previousGraphHash, a.graphHash, 'the second is written after the first');
+  const { revisions } = await service.listNarrativeRevisions({});
+  assert.equal(revisions.filter((revision) => revision.is_head).length, 1, 'the graph has one head');
+  const last = await bound(b.graphHash);
+  for (const nodeId of ['draw-behind', 'draw-older', 'draw-a', 'draw-b']) assert.ok(last.nodes.some((node) => node.id === nodeId), nodeId);
 });

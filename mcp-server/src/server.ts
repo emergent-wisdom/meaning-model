@@ -1,9 +1,15 @@
 import { applyModelChange } from './model-change.mjs';
-import { SERIES_TAGS, seriesChange, seriesDrawing, seriesRounding } from './series-record.mjs';
+import { SERIES_TAGS, seriesChange, seriesChangeMany, seriesDrawing, seriesRounding } from './series-record.mjs';
+import { eventsRecordDescription, eventsRecordSchema, recordEvents } from './events-record.mjs';
+import { peopleRecordDescription, peopleRecordSchema, recordPeople } from './people-record.mjs';
 import { LEVEL_KINDS, STATE_PRESETS, VALUE_TAGS, coverageSummary, valuesChange, valuesReport, reportTops } from './values-record.mjs';
 import { IMPORTANCE_PRESETS, importanceChange, importanceReport } from './importance-record.mjs';
 import { CAUSE_KINDS, CAUSE_ROLES, causeChange, causeReport } from './cause-record.mjs';
-import { readOpenQuestions, thinkInTheModelInstructions, VISIBLE_QUESTIONS, withOpenQuestions, flatStretches, questionModel } from './model-questions.mjs';
+import { momentRead, readOpenQuestions, readQuestionsWithView, thinkInTheModelInstructions, VISIBLE_QUESTIONS, withOpenQuestions, flatStretches, questionModel, driversShown, countDriversShown, kindsShown, countKindsShown, holdsForReply, answeredAbout } from './model-questions.mjs';
+import { workHolds } from './work-holds.mjs';
+import { areasReview, planLines, reviewRead, roundStart } from './areas.mjs';
+import { modelWorkLine, modelWorkWait } from './work-stretch.mjs';
+import { LOOKUP_COLLECTIONS, lookupModel } from './model-lookup.mjs';
 import { seriesPlan } from './series-plan.mjs';
 import { scaffoldHint } from './scaffold-examples.mjs';
 import { pathToFileURL } from 'node:url';
@@ -11,34 +17,41 @@ import { McpServer } from '@modelcontextprotocol/server';
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 import { fitsOneMessage, toolResult } from './tool-result.mjs';
+import { firstWrite } from './first-write.mjs';
 import { writeResultFile } from './result-files.mjs';
 import { absoluteHistoryPath, modelFileText, readModelFile, writeModelFile } from './construction-files.mjs';
 import { stringifyJson } from './exact-json.mjs';
 import { pagedText, readKey } from './paging.mjs';
 import { boundLists, cutLists } from './bounded-lists.mjs';
-import { describeTool } from './tool-guides.mjs';
+import { describeTool, revisitGuide } from './tool-guides.mjs';
 import { CONFIGURED_INSTRUCTIONS_URI, INSTRUCTIONS_URI, composeInstructions, configuredMustBeRead, configuredReadFirst, followsOurInstructions, resolveAgentInstructions } from './agent-instructions.mjs';
 
-import { isAddonPath, parseEnabledAddons } from './addon-config.mjs';
+import { isAddonPath, parseEnabledAddons, parseSurfaceMode, surfaceModes, toolAllowedOnSurface } from './addon-config.mjs';
+import { CORE_TOOL_DESCRIPTIONS, authorModeInstructions, coreInstructionsFor, revisionPassInstructions, routeModeInstructions, storytellingLensInstructions } from './core-instructions.mjs';
 import { createEstimator, parseEstimatorConfig } from './estimator-config.mjs';
 import { registerEstimatorTools } from './estimator-tools.mjs';
 import { directionDrawSchema, drawDirection } from './direction-draw.mjs';
 import { registerJevProcessEstimationTools } from './jev-process-estimation.mjs';
 import { registerGeneralModelingTools } from './general-modeling.mjs';
 import { registerConstructionRecordTools } from './construction-record.mjs';
+import { questionContext } from './question-context.mjs';
 import { registerCarveTools } from './carve-record.mjs';
 import { registerBreadthTools } from './breadth-record.mjs';
 import { sessionReadingInstructions, modelingSessionInstructions, processDevelopmentInstructions } from './construction-principles.mjs';
 import { registerLensTools } from './lenses.mjs';
 import { registerRevisionCheckTools } from './revision-check.mjs';
+import { registerRevisionPassTools } from './revision-pass.mjs';
 import { registerViewerTools } from './viewer-server.mjs';
 import { registerViewerViewTool } from './viewer-view.mjs';
 import { registerSavedWorkTools } from './saved-work.mjs';
 import { queryValues, valuesQuerySchema } from './values-query.mjs';
-import { REORIENTING_TOOLS, afterReorienting, leanImportanceReport, resetContext } from './lean-results.mjs';
+import { BRIEF_QUESTIONS, REORIENTING_TOOLS, afterReorienting, briefRepliesEnabled, leanImportanceReport, resetContext } from './lean-results.mjs';
 import { registerMemoryTools } from './memory-workflow.mjs';
 import { narrativeRebindSchema, rebindNarrativeGraph } from './narrative-rebind.mjs';
 import { narrativeEditSchema, editNarrativeGraph } from './narrative-editing.mjs';
+import { passageWriteDescription, passageWriteSchema, writePassages } from './passage-write.mjs';
+import { documentAuthor, documentRoute } from './storytelling-world.mjs';
+import { narrativeSaveDescription, narrativeSaveSchema, saveNarrative } from './narrative-save.mjs';
 import { registerNarrativeGroundingTools } from './narrative-grounding-tools.mjs';
 import { documentProjectSchema, projectNarrativeDocument } from './document-projection.mjs';
 import { registerDocumentImportTools } from './document-import.mjs';
@@ -71,7 +84,14 @@ import {
   startHereText,
 } from './modeling-guidance.mjs';
 
+const surfaceMode = parseSurfaceMode(process.env.MEANING_MODEL_SURFACE);
 const enabledAddons = parseEnabledAddons(process.env.MEANING_MODEL_ADDONS);
+// The same reading of the environment that the tools use for what their replies name (addon-config.mjs).
+const activeModes = surfaceModes(process.env);
+const loadStorytellingPipeline = activeModes.pipeline;
+const storytellingLensActive = surfaceMode === 'core' && enabledAddons.includes('storytelling') && !loadStorytellingPipeline;
+const requireAuthor = activeModes.author;
+const requireRoute = activeModes.route;
 const estimator = createEstimator(parseEstimatorConfig(process.env));
 // Simple mode (MEANING_MODEL_SIMPLE=1), for ablation as in Claude Code's own simple mode: an agent is told only the method
 // and where the documentation lives, and each tool says only its first sentence. Nothing is withheld from an agent that
@@ -96,10 +116,26 @@ const processBreakdownHead = userFirst ? `${configuredReadFirst} ${headCore}` : 
 const simpleInstructions = 'Whatever you are doing, build a richer model underneath it. If you are writing a story, build a richer world underneath it: a richer world makes a better story. If you want to understand something better, build a richer model underneath it. That is the loop. Never hold back because a part seems irrelevant: follow your curiosity, experiment, and let what you find change the work; the aim is richness, not finishing quickly. Build an account of how the present came to be. Model the processes and relationships that could have produced it, including those we have not observed directly. Follow their consequences to predict what else we should find. Use new evidence to revise the account. The Meaning Model\'s tools hold that account. Its documentation and theory are at https://github.com/emergent-wisdom/meaning-model.';
 const firstSentence = (text: string) => { const match = String(text ?? '').match(/^.*?[.!?](?=\s|$)/su); return (match ? match[0] : String(text ?? '')).trim(); };
 const fullInstructions = `${processBreakdownHead}\n\n${startHereText}\n\n${userFirst ? `${storyDepth}\n\n` : ''}${sessionReadingInstructions}\n\n${modelingSessionInstructions}\n\n${processDevelopmentInstructions}\n\n` + 'Before substantial work, call life_engine_status and check persistence.rustAuthority. In process-memory mode, model and graph records disappear when this MCP process stops; do not describe them as saved across restart. For continuation, call life_saved_work_list with the known accessScopes to discover visible graph heads. An empty scoped result does not prove there is no saved work. Finish paging, choose the intended branch explicitly, then read life_construction_replay and life_model_outline before changing it. Do not silently pick the newest branch.\n\nIn every mode, begin modeling with life_modeling_context and follow its shared construction guidance. Agent memory and user memory are core purposes: maintain their ongoing processes, not only isolated facts, within the declared scope. Human-author feedback leaves authorship and creative decisions with the human; use life_story_feedback with the storytelling add-on for read-only feedback. All workflows use the same linked, attributed Understanding Graph for questions, hypotheses, predictions, surprises, tests and revisions. Explore recursively, following each useful question, connection and discovery; guess where you do not know, with an honest band and a tag, and record what remains uncertain. Anything that changes over time can be modeled as a process, including qualities often written as fixed descriptions, such as a voice, a style, a belief or the culture of an institution. From the first story exploration, consider how the telling itself develops across reading position: tension, pacing, disclosure or other processes that matter to this work. Follow these questions recursively, using stable passage links and authored evidence without a required dramatic formula or numerical score. Keep reading position distinct from world time and authoring history. Let the work choose its form; books need not have a protagonist, conflict, climax or resolution. Use the shared narrative graph for forms that do not fit scenes, without inventing a cast to satisfy a template. Before writing or revising prose, consider author and character voice, reader disclosure, and consequential physical placement. Use declared passage links and existing records. At meaningful milestones, use the controlled read-back guidance to compare selected output against a blind control, reporting fidelity separately from improvement over the control. Do not wait for a special user request; if independent readers are unavailable, record that limitation rather than inventing a result. These are instructions to the calling LLM, not claims that the server has assessed meaning or automatically run reviewers.';
-const serverInstructions = composeInstructions(agentInstructions, { full: fullInstructions, simple: simpleInstructions });
+// The sections an add-on puts after the core text, each named in the core text's opening so that a client which
+// keeps only the first 2,048 characters still learns that they are there.
+const coreSections = [
+  ['Storytelling Lens', storytellingLensActive, storytellingLensInstructions],
+  ['Required Author Mode', surfaceMode === 'core' && !loadStorytellingPipeline && requireAuthor, authorModeInstructions],
+  ['Planned Route Mode', surfaceMode === 'core' && !loadStorytellingPipeline && requireRoute, routeModeInstructions],
+  ['Revision Pass', surfaceMode === 'core' && enabledAddons.includes('revision'), revisionPassInstructions],
+].filter(([, active]) => active) as [string, boolean, string][];
+const coreBase = [
+  userFirst ? configuredReadFirst : '',
+  coreInstructionsFor(coreSections.map(([name]) => name)),
+  ...coreSections.map(([, , text]) => text.trimStart()),
+].filter(Boolean).join('\n\n');
+const serverInstructions = composeInstructions(agentInstructions, {
+  full: surfaceMode === 'core' ? coreBase : fullInstructions,
+  simple: simpleInstructions,
+});
 const server = new McpServer({
   name: 'meaning-model',
-  version: '0.19.0',
+  version: '0.24.0',
 }, {
   instructions: serverInstructions,
 });
@@ -115,13 +151,14 @@ if (simple) {
 const RESULT_CHARACTERS: Record<string, number> = Object.freeze({
   life_modeling_context: 100_000, life_modeling_read: 100_000, life_model_outline: 100_000, life_meaning_query: 100_000,
   life_model_inspect: 100_000, life_model_questions: 100_000, life_construction_replay: 100_000, life_narrative_query: 100_000,
+  life_understanding_read: 100_000,
   life_profile_compile: 200_000, life_story_model_depth_review: 200_000, life_story_scene_prepare: 200_000, life_story_deepen: 200_000,
   life_story_purpose_review: 200_000, life_story_feedback: 200_000, life_story_chat_prepare: 200_000,
   // A carve's result grows with its candidates and parts (32 parts came to 55,000 characters), and a failed note write
   // returns every note to retry with it: the most a client allows.
   life_carve_record: 500_000,
   // The values report grows with the model it reads (a 544-process model came to 60,000 characters).
-  life_values_record: 100_000, life_series_record: 100_000,
+  life_values_record: 100_000, life_series_record: 100_000, life_events_record: 100_000, life_people_record: 100_000,
 });
 {
   const register = server.registerTool.bind(server);
@@ -147,6 +184,104 @@ const RESULT_CHARACTERS: Record<string, number> = Object.freeze({
   const register = server.registerTool.bind(server);
   (server as any).registerTool = (name: string, config: any, handler: any) => register(name, config,
     name in REORIENTING_TOOLS ? (...args: any[]) => { afterReorienting(name, args[0]); return handler(...args); } : handler);
+}
+// What this process has done since it started, for the report of what a saved work holds (work-holds.mjs): how often
+// passages were written, how often the model was read at the moment of a scene, and how many text edits in a row
+// were made while the model beneath the text stayed as it was.
+const sessionCounts = { passageWrites: 0, momentReads: 0, editsSinceModelChange: 0 };
+const MODEL_ADVANCING_TOOLS = new Set([
+  'life_model_register', 'life_model_revise', 'life_values_record', 'life_events_record',
+  'life_series_record', 'life_people_record', 'life_carve_record', 'life_cause_record', 'life_narrative_rebind',
+]);
+const EDIT_MODEL_REMINDER_AT = 3;
+{
+  const register = server.registerTool.bind(server);
+  (server as any).registerTool = (name: string, config: any, handler: any) => register(name, config,
+    name === 'life_passage_write' ? async (...args: any[]) => {
+      const result = await handler(...args);
+      if (!result?.isError) {
+        if ((args[0]?.passages ?? []).length) sessionCounts.passageWrites += 1;
+        // A passage that carries changes revises the model in the same call (passage-write.mjs: recorded.changes).
+        if (result?.structuredContent?.recorded?.changes) sessionCounts.editsSinceModelChange = 0;
+      }
+      return result;
+    } : MODEL_ADVANCING_TOOLS.has(name) ? async (...args: any[]) => {
+      const result = await handler(...args);
+      if (!result?.isError) sessionCounts.editsSinceModelChange = 0;
+      return result;
+    } : name === 'life_narrative_edit' ? async (...args: any[]) => {
+      const result = await handler(...args);
+      try {
+        const value = result?.structuredContent;
+        const text = result?.content?.[0]?.type === 'text' ? result.content[0].text : null;
+        if (result?.isError || !value || typeof value !== 'object' || Array.isArray(value) || !text?.endsWith('\n}')) return result;
+        sessionCounts.editsSinceModelChange += 1;
+        // Said once in a stretch of edits, at the third: an edit after that reads nothing and adds nothing, until a
+        // change to the model starts the count again.
+        if (sessionCounts.editsSinceModelChange !== EDIT_MODEL_REMINDER_AT || !value.graphHash) return result;
+        const view = await service.queryNarrativeGraph({ graphHash: value.graphHash, mode: 'skeleton', accessScopes: args[0]?.accessScopes ?? [] }).catch(() => null);
+        const modelHash = view?.graph?.source?.model_hash ?? view?.graph?.source_snapshot?.model_hash ?? view?.source_snapshot?.model_hash ?? null;
+        if (!modelHash) return result;
+        const open = await readOpenQuestions(service, { modelHash, accessScopes: args[0]?.accessScopes ?? [], limit: 3, withJumps: false }).catch(() => null);
+        if (!open?.total) return result;
+        const topKinds = Object.entries(open.counts ?? {}).sort((a: any, b: any) => b[1] - a[1]).slice(0, 5).map(([k, n]) => `${k} ${n}`).join(', ');
+        const simulationCheck = {
+          editsWithoutModelChange: sessionCounts.editsSinceModelChange,
+          openSimulationQuestions: open.total,
+          ...(topKinds ? { topKinds } : {}),
+          note: `${sessionCounts.editsSinceModelChange} text edits in a row, and the model beneath the text has not changed (it asks ${open.total} open questions${topKinds ? `: ${topKinds}` : ''}). If you are only polishing wording, go on. If you are changing what happened, why, or who someone is, deepen the world model first, rebind with life_narrative_rebind, and run life_revision_check. This is said once: it comes again only after the model has changed.`,
+        };
+        return { ...result, structuredContent: { ...value, simulationCheck },
+          content: [{ ...result.content[0], text: `${text.slice(0, -2)},\n  "simulationCheck": ${JSON.stringify(simulationCheck, null, 2).replace(/\n/gu, '\n  ')}\n}` }, ...result.content.slice(1)] };
+      } catch {
+        return result;
+      }
+    } : handler);
+}
+{
+  // On return to saved work, whichever write comes first carries what the work holds, once: a write to the model, to
+  // its text or to its notes (holdsForReply in model-questions.mjs). It is added to the result as it was built, so
+  // nothing else in the result changes; a result that is not one JSON object in text is left as it is.
+  const register = server.registerTool.bind(server);
+  (server as any).registerTool = (name: string, config: any, handler: any) => register(name, config,
+    config?.annotations?.readOnlyHint === false ? async (...args: any[]) => {
+      const result = await handler(...args);
+      try {
+        const value = result?.structuredContent;
+        const text = result?.content?.[0]?.type === 'text' ? result.content[0].text : null;
+        if (result?.isError || !value || typeof value !== 'object' || Array.isArray(value) || value.holds || !text?.endsWith('\n}')) return result;
+        const holds = await holdsForReply(service, args[0], value);
+        if (!holds) return result;
+        return { ...result, structuredContent: { ...value, holds },
+          content: [{ ...result.content[0], text: `${text.slice(0, -2)},\n  "holds": ${JSON.stringify(holds, null, 2).replace(/\n/gu, '\n  ')}\n}` }, ...result.content.slice(1)] };
+      } catch {
+        return result;
+      }
+    } : handler);
+}
+let loadingExternalAddon = false;
+{
+  // Surface filter: in core mode (default), expose only the lean unified core plus explicitly enabled add-ons,
+  // and serve concise core descriptions instead of 90 KB of legacy stage-gate prose, while still registering each
+  // exposed tool's complete guide resource (life-sim://tool/... or life-sim://guide/construction-record) for life_modeling_read.
+  const register = server.registerTool.bind(server);
+  (server as any).registerTool = (name: string, config: any, handler: any) => {
+    if (!loadingExternalAddon && !toolAllowedOnSurface(name, { surface: surfaceMode, addons: enabledAddons })) {
+      return undefined;
+    }
+    if (surfaceMode === 'core' && name in CORE_TOOL_DESCRIPTIONS) {
+      const { guide } = describeTool(name, config.description, { ours: false });
+      if (guide) {
+        serveReadableResource(guide);
+        server.registerResource(guide.id, guide.uri, { title: guide.title, description: guide.description, mimeType: 'text/markdown' },
+          async () => ({ contents: [{ uri: guide.uri, mimeType: 'text/markdown', text: await guide.load() }] }));
+      }
+      const baseDesc = CORE_TOOL_DESCRIPTIONS[name];
+      const description = guide ? `${baseDesc} Full guide: ${guide.uri}.` : baseDesc;
+      return register(name, { ...config, description }, handler);
+    }
+    return register(name, config, handler);
+  };
 }
 const service = new LifeSimulationService();
 // A large model's summary lists more ids than one result holds; then inspect shows each list's first ids, in at most
@@ -189,7 +324,13 @@ const DEFINITION_NOT_INLINE = 'The definition does not fit in one result with it
 const DEFINITION_PAGE_CHARS = 40_000;
 const requestIdSchema = z.string().min(1).max(256);
 // What the deepen and breadth checks named on the model a write revised, so each line shows again only when that changes.
-const previousTops = (previous: any) => { const tops = reportTops(questionModel(previous, [])); return { previousTop: tops.deepen, previousBreadth: tops.breadth }; };
+const previousTops = (previous: any) => { const tops = reportTops(questionModel(previous, [])); return { previousTop: tops.deepen, previousBreadth: tops.breadth, previousLoose: tops.loose }; };
+// What adds to the model waits after two stretches of work with no area of the review looked at, and after one in a
+// round that began with work already there (work-stretch.mjs). Judged on the model before the write; the model as
+// the write would leave it says whether it adds to the area the wait names, which passes.
+const workGoesOn = (previous: any, successor: any) => { const wait = modelWorkWait(previous, successor); if (wait) throw new Error(wait); };
+// For a reply that carries no report: the next area to look at, once a stretch of work has been done.
+const askYourself = (stored: any) => { const line = modelWorkLine(stored); return line ? { askYourself: line } : {}; };
 const handleSchema = z.string().min(1).max(256);
 const processIdSchema = z.string().min(1).max(1_024);
 const prefixSchema = z.string().min(1).max(256);
@@ -201,6 +342,8 @@ const refusalHints: Array<[RegExp, string]> = [
   [/names unknown referent/u, 'A referent must exist in the same request or model. person_scaffold names its person referent.profile.<profile id>.person.<subject_id>, so a change arc about that person uses that id.'],
   [/register_model requires revision 0/u, 'life_model_register stores only a first revision (revision 0). A later revision is stored with life_model_revise once its predecessor is stored; a model\'s history, with its graph, moves through life_construction_export and life_construction_import.'],
   [/model must contain at least one process/u, 'A model needs at least one process. A first model can hold one for the story\'s clock or setting and grow as the world opens.'],
+  [/\(invalid_json\)|missing field `|unknown field `/u, 'To see how a record of that kind is written, read one the model already holds: life_model_inspect with collections (the kind, such as event_relations), fields "full" and limit 1, or with ids. It comes back as the model stores it, which is the shape a change takes.'],
+  [/realizes_forecast requires forecast_answer|must start at Cut|more than one realized continuation/u, 'life_events_record writes this link: give realizes: { cut, answer } on the Event that carries out the drawn answer. A Cut has one realized continuation, and an Event given later for the same Cut takes its place.'],
   [/unknown variant `composition`/u, 'Composition is not a relation kind: the parts of a concept are an abstract cut (abstract_cuts, with parent_concept_id and child_concept_ids), which life_carve_record records with its tests. Relations are specialization (a kind of), constrains, analogy, opposition or other.'],
 ];
 function withRefusalHint(error: unknown, extra: string | null = null): Error {
@@ -240,19 +383,52 @@ server.registerPrompt(
   'life_modeling_start',
   {
     title: 'Start Meaning Model modeling',
-    description: 'Read start-here and the process breakdown first, put a rough model of the whole on the page, and read the grammar, the operational protocol, a purpose-specific guide or profile and an example when each is due; full research papers are optional references.',
+    description: surfaceMode === 'core'
+      ? 'Begin a Meaning Model + embedded Understanding Graph session using the active core tools and optional reference guides.'
+      : 'Read start-here and the process breakdown first, put a rough model of the whole on the page, and read the grammar, the operational protocol, a purpose-specific guide or profile and an example when each is due; full research papers are optional references.',
     argsSchema: z.object({
       purpose: z.enum(modelingPurposes).describe(purposeChoice),
       sessionMode: z.enum(modelingSessionModes).default('first_use').describe('One of first_use, repeat_same_domain, new_domain, consequential or continuation. Use continuation when you continue recorded work in this server; it begins with reading the construction record.'),
       modes: z.string().optional().describe(`Modes to pull into the purpose, comma-separated: ${pullableModes.join(', ')}.`),
     }),
   },
-  async ({ modes, ...input }) => ({
-    messages: [{
-      role: 'user' as const,
-      content: { type: 'text' as const, text: await buildModelingPrompt({ ...input, modes: String(modes ?? '').split(',').map((mode) => mode.trim()).filter(Boolean), addons: enabledAddons }) },
-    }],
-  }),
+  async ({ modes, ...input }) => {
+    const modeList = String(modes ?? '').split(',').map((mode) => mode.trim()).filter(Boolean);
+    if (surfaceMode === 'core' && !toolAllowedOnSurface('life_modeling_context', { surface: surfaceMode, addons: enabledAddons })) {
+      const continuationLines = input.sessionMode === 'continuation'
+        ? [
+          'Continuation: call life_saved_work_list with your accessScopes (e.g. ["author"]), choose the exact graphHash, re-enter with life_understanding_read (mode "reenter" or "skeleton", matching accessScopes), and inspect the model with life_model_questions or life_model_inspect before changing anything.',
+        ]
+        : [];
+      const modeLines = modeList.length
+        ? [`Requested modes: ${modeList.join(', ')}.${modeList.includes('forecasting') ? ' Keep forecasts after the evidence cutoff distinct from observed history, and record testable predictions in the Understanding Graph.' : ''}`]
+        : [];
+      const addonLines = [
+        storytellingLensActive ? 'Storytelling lens active: build deep backstory, draw honest forks with life_direction_draw, and read life_model_questions (at + moment: true, graphHash) before writing passages.' : '',
+        requireAuthor ? 'Required author mode active: model the author\'s life, record their voice (life_story_author_record, kind "author_model"), and record stage "author_reader" (life_story_world_record) before calling life_passage_write.' : '',
+        requireRoute ? 'Planned route mode active: record a revisable jump route (life_story_world_record, stage "route") before calling life_passage_write.' : '',
+      ].filter(Boolean);
+      const text = [
+        `Begin a Meaning Model + Understanding Graph session. Purpose: ${input.purpose}. Session mode: ${input.sessionMode}.`,
+        ...continuationLines,
+        ...modeLines,
+        ...addonLines,
+        'Core workflow on this surface:',
+        '1. Register a revision-0 model with life_model_register, then decompose key processes with life_carve_record and populate dated values, backstory, people, Events, Cuts, and causes using life_values_record, life_people_record, life_events_record, life_series_record, and life_cause_record.',
+        '2. Record nested thoughts, questions, hypotheses, predictions, and decisions in the embedded Understanding Graph with life_understanding_record (pass modelHash on the first note, then reuse the same graphHash and accessScopes, e.g. ["author"], across reads and life_passage_write).',
+        '3. Before acting or writing prose, call life_understanding_read (mode "reenter") and life_model_questions (at + moment: true, graphHash) so open questions, hypotheses, and colliding numbers guide the next step.',
+        '4. After revising backstory or numbers, rebind with life_narrative_rebind and check dependents with life_revision_check.',
+        'Optional reference guides (readable on demand via life_modeling_read): life-sim://guide/process-breakdown, life-sim://protocol/grammar, life-sim://server/instructions.',
+      ].join('\n\n');
+      return { messages: [{ role: 'user' as const, content: { type: 'text' as const, text } }] };
+    }
+    return {
+      messages: [{
+        role: 'user' as const,
+        content: { type: 'text' as const, text: await buildModelingPrompt({ ...input, modes: modeList, addons: enabledAddons }) },
+      }],
+    };
+  },
 );
 
 server.registerTool(
@@ -275,25 +451,44 @@ const generalPurposeNote = 'Purpose defaulted to observation; pass purpose to ch
 
 server.registerPrompt('life_general_modeling_start', {
   title: 'Build and revise a general-purpose world model',
-  description: 'Model macro context and long-term developments before local processes, with optional Jev estimation and automatic graph ingestion. Storytelling is independent and opt-in.',
+  description: surfaceMode === 'core' && !enabledAddons.includes('estimation')
+    ? 'Model macro context, decomposed processes, and dated values using the core Meaning Model and embedded Understanding Graph tools.'
+    : 'Model macro context and long-term developments before local processes, with optional Jev estimation and automatic graph ingestion. Storytelling is independent and opt-in.',
   argsSchema: z.object({
     purpose: z.enum(['observation', 'forecasting', 'counterfactual']).optional().describe('One of observation, forecasting or counterfactual. observation also covers explaining why something observed happened; forecasting adds testable values after the evidence cutoff; counterfactual holds an alternative premise apart from the accepted history.'),
     sessionMode: z.enum(modelingSessionModes).default('first_use').describe('One of first_use, repeat_same_domain, new_domain, consequential or continuation. Use continuation when you continue recorded work in this server: the prompt then starts with reading the construction record.'),
     brief: z.string().trim().min(1).max(8_000).optional(),
   }),
-}, async ({ purpose, sessionMode, brief }) => ({
-  messages: [{ role: 'user' as const, content: { type: 'text' as const, text: [
-    await buildModelingPrompt({ purpose: purpose ?? 'observation', sessionMode }),
-    purpose ? '' : generalPurposeNote,
-    brief ? `User modeling brief: ${brief}` : '',
-    'Use life-sim://guide/general-modeling. Reuse the user\'s supplied scope and delegation; establish missing purpose, interval, evidence and retained decisions before substantive modeling. Choose useful processes across the system, not only an outcome such as price.',
-    'Before construction, supply contextReview for broaderContext and longerTerm, with focal and broader intervals, assessments and supporting process/event/source references. life_world_model_build returns needs_context_review without a provider call or write when this is missing. Complete the review within the agreed delegation. Unknown context and deliberate scope exclusions require reasons; do not invent history or request a new user checkpoint just to fill the review.',
-    'Also complete contextReview.authoredJudgments, conceptualStructure and conceptVariation without waiting for the user to suggest them. Consider defined numerical scales for interpretive judgments, native concepts and abstract cuts for useful decomposition, and dated or perspective-specific meanings. The builder returns needs_modeling_review before estimation or writing when these considerations are absent. Link represented assessments to actual records or explain sufficient boundaries, unknowns and exclusions; do not manufacture scores or depth.',
-    'Use life_world_model_build for compact initial construction; life_process_estimate for batched bounded estimates; life_process_estimation_record for exact reviewed graph records and Understanding Nodes. Record dated values with life_values_record, guessing with an honest band and a tag where a value is not known, and keep source measurements in their actual units. Inspect and revise categories or deepen processes when needed.',
-    estimator ? `The configured estimator is ${estimator.label}. It evaluates supplied questions; the calling LLM frames and reviews them. Measure latency and usage; do not assume a speedup.` : 'No external estimator is configured. Use supplied answers or the returned estimation tasks; general modeling works without Jev.',
-    'Keep the reasons for modeling choices, reviews and substantive assessments in the graph, and dated values in the model. Recorded numerical estimates are not accepted runtime observations. Automatic storytelling requires its separate opt-in add-on; this general workflow imposes no literary requirements.',
-  ].filter(Boolean).join('\n\n') } }],
-}));
+}, async ({ purpose, sessionMode, brief }) => {
+  if (surfaceMode === 'core' && !enabledAddons.includes('estimation')) {
+    const resolvedPurpose = purpose ?? 'observation';
+    const text = [
+      `Begin a general-purpose Meaning Model + Understanding Graph session. Purpose: ${resolvedPurpose}. Session mode: ${sessionMode}.`,
+      purpose ? '' : 'Purpose defaulted to observation; pass purpose ("observation", "forecasting", or "counterfactual") to change it. observation separates sourced reports, estimates, and judgments; forecasting adds testable values after the evidence cutoff; counterfactual holds an alternative premise apart from accepted history.',
+      brief ? `User modeling brief: ${brief}` : '',
+      sessionMode === 'continuation'
+        ? 'Continuation: call life_saved_work_list with your accessScopes, re-enter the Understanding Graph with life_understanding_read (mode "reenter"), and inspect the model with life_model_questions before making changes.'
+        : '',
+      'Model macro context and long-term developments before local detail. Register the model with life_model_register, decompose important concepts into competing sub-processes with life_carve_record, and record dated values across the time span with life_values_record (guessing with honest bands and tags where measurements are unavailable, keeping sourced values in their actual units). Record Events, actors, Cuts, and causal links with life_events_record, life_people_record, life_series_record, and life_cause_record.',
+      'Keep questions, tensions, hypotheses, predictions, and modeling rationales in the embedded Understanding Graph with life_understanding_record (anchored to exact dated values via {record: "process:<id>", at: <time>} or Events/Cuts, using consistent accessScopes such as ["author"] across writes and life_understanding_read). After model revisions, rebind with life_narrative_rebind and inspect dependents with life_revision_check.',
+      'Optional reference guides via life_modeling_read: life-sim://guide/general-modeling, life-sim://guide/process-breakdown, life-sim://protocol/grammar.',
+    ].filter(Boolean).join('\n\n');
+    return { messages: [{ role: 'user' as const, content: { type: 'text' as const, text } }] };
+  }
+  return {
+    messages: [{ role: 'user' as const, content: { type: 'text' as const, text: [
+      await buildModelingPrompt({ purpose: purpose ?? 'observation', sessionMode }),
+      purpose ? '' : generalPurposeNote,
+      brief ? `User modeling brief: ${brief}` : '',
+      'Use life-sim://guide/general-modeling. Reuse the user\'s supplied scope and delegation; establish missing purpose, interval, evidence and retained decisions before substantive modeling. Choose useful processes across the system, not only an outcome such as price.',
+      'Before construction, supply contextReview for broaderContext and longerTerm, with focal and broader intervals, assessments and supporting process/event/source references. life_world_model_build returns needs_context_review without a provider call or write when this is missing. Complete the review within the agreed delegation. Unknown context and deliberate scope exclusions require reasons; do not invent history or request a new user checkpoint just to fill the review.',
+      'Also complete contextReview.authoredJudgments, conceptualStructure and conceptVariation without waiting for the user to suggest them. Consider defined numerical scales for interpretive judgments, native concepts and abstract cuts for useful decomposition, and dated or perspective-specific meanings. The builder returns needs_modeling_review before estimation or writing when these considerations are absent. Link represented assessments to actual records or explain sufficient boundaries, unknowns and exclusions; do not manufacture scores or depth.',
+      'Use life_world_model_build for compact initial construction; life_process_estimate for batched bounded estimates; life_process_estimation_record for exact reviewed graph records and Understanding Nodes. Record dated values with life_values_record, guessing with an honest band and a tag where a value is not known, and keep source measurements in their actual units. Inspect and revise categories or deepen processes when needed.',
+      estimator ? `The configured estimator is ${estimator.label}. It evaluates supplied questions; the calling LLM frames and reviews them. Measure latency and usage; do not assume a speedup.` : 'No external estimator is configured. Use supplied answers or the returned estimation tasks; general modeling works without Jev.',
+      'Keep the reasons for modeling choices, reviews and substantive assessments in the graph, and dated values in the model. Recorded numerical estimates are not accepted runtime observations. Automatic storytelling requires its separate opt-in add-on; this general workflow imposes no literary requirements.',
+    ].filter(Boolean).join('\n\n') } }],
+  };
+});
 
 server.registerTool(
   'life_profile_compile',
@@ -340,12 +535,14 @@ server.registerTool(
       model: z.record(z.string(), z.unknown()).optional().describe('The complete revision-0 definition, inline.'),
       sourcePath: absoluteHistoryPath.optional().describe('Instead of model: an absolute path to a local JSON file holding the revision-0 definition, read by this server, for a model too large to send in one message (clients cap a message at about 10 MiB). At most 256 MiB; the result names the file with its bytes and sha256.'),
       requireDescribedNumbers: z.boolean().default(false),
-    }).refine((input) => (input.model === undefined) !== (input.sourcePath === undefined), 'Give the model inline (model) or in a file (sourcePath), one of the two.'),
+    }).refine((input) => input.model === undefined || input.sourcePath === undefined, 'Give the model inline (model) or in a file (sourcePath), one of the two.'),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   async (input) => {
     try {
       const { sourcePath, ...request } = input;
+      // With no model given, nothing is registered: the reply is the seed to fill in and register (first-write.mjs).
+      if (request.model === undefined && sourcePath === undefined) return toolResult({ registered: false, firstWrite: firstWrite() });
       const file = sourcePath === undefined ? null : await readModelFile(sourcePath);
       const registered = await withOpenQuestions(service, await service.registerModel({ ...request, model: file ? file.model : request.model }));
       return writeResult({ ...registered, ...(file ? { sourceFile: { path: file.path, bytes: file.bytes, fileSha256: file.fileSha256 } } : {}) });
@@ -376,7 +573,8 @@ server.registerTool(
     if (!change) return writeResult(await withOpenQuestions(service, await service.reviseModel(input)));
     const { model: previous } = await service.inspectModel({ modelHash: input.previousModelHash, includeDefinition: true });
     const { successor, summary } = applyModelChange(previous, input.previousModelHash, change);
-    return writeResult(await withOpenQuestions(service, { ...(await service.reviseModel({ ...input, model: successor })), revisedByChange: true, change: summary }));
+    workGoesOn(previous, successor);
+    return writeResult(await withOpenQuestions(service, { ...(await service.reviseModel({ ...input, model: successor })), revisedByChange: true, change: summary, ...askYourself(successor) }));
     } catch (error) { throw withRefusalHint(error); }
   },
 );
@@ -411,7 +609,7 @@ server.registerTool(
             anchors: z.array(z.tuple([z.number().finite(), z.string().trim().min(1).max(300)])).min(2).max(16) }).strict().optional()
             .describe('For a defined scale: a continuous range whose anchors say what values mean, such as [[0, "none"], [10, "total"]].'),
           meaning: z.string().trim().max(1_000).optional().describe('What its numbers mean. For a process that exists, a new meaning replaces the one it has.'),
-          parent: z.string().trim().min(1).max(200).optional().describe('The process this one is a part of in the decomposition. A process that has none yet takes it even if it already exists.'),
+          parent: z.string().trim().min(1).max(200).optional().describe('The process this one is a part of in the decomposition. Left out, a new process is filed for now under its subject\'s life, or else under the whole. A process that has no parent yet, or only that filing for now, takes the one named even if it already exists.'),
           subject: z.string().trim().min(1).max(512).optional().describe('The referent this process is about, such as a person or a polity, so state lookups at a date find it and the time schedule holds it only to that Thing\'s life. A process that has none yet takes it even if it already exists.'),
           aggregate: z.enum(['sum', 'mean']).optional().describe('Only if this process is the sum or mean of its children, so contradictions can be found.'),
           bounds: z.object({ minimum: z.number().finite(), maximum: z.number().finite() }).strict().optional(),
@@ -439,10 +637,41 @@ server.registerTool(
     const { model: previous } = await service.inspectModel({ modelHash: previousModelHash, includeDefinition: true });
     const change = valuesChange(previous, input);
     const { successor, summary } = applyModelChange(previous, previousModelHash, change);
+    workGoesOn(previous, successor);
     const revised = await service.reviseModel({ requestId, previousModelHash, model: successor });
     const { model: stored } = await service.inspectModel({ modelHash: revised.modelHash, includeDefinition: true });
-    return declaredWriteResult('life_values_record')({ ...revised, revisedByChange: true, change: summary, values: valuesReport(questionModel(stored, []), { holder: input.holder, focus: input.values.map((entry) => entry.processId), ...previousTops(previous) }) });
+    const times = input.values.flatMap((entry) => (entry.points ?? []).map((point) => point.time)).filter(Number.isFinite);
+    const focusWindow = times.length ? [Math.min(...times), Math.max(...times)] : null;
+    return declaredWriteResult('life_values_record')({ ...revised, revisedByChange: true, change: summary, values: valuesReport(questionModel(stored, []), { holder: input.holder, focus: input.values.map((entry) => entry.processId), focusWindow, ...previousTops(previous) }) });
   },
+);
+
+server.registerTool(
+  'life_events_record',
+  {
+    description: eventsRecordDescription,
+    inputSchema: eventsRecordSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (input) => declaredWriteResult('life_events_record')(await recordEvents(service, input, {
+    hold: workGoesOn,
+    coverage: (stored: any, previous: any) => coverageSummary(questionModel(stored, []), previousTops(previous)),
+    withQuestions: (value: any) => withOpenQuestions(service, value),
+  })),
+);
+
+server.registerTool(
+  'life_people_record',
+  {
+    description: peopleRecordDescription,
+    inputSchema: peopleRecordSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (input) => declaredWriteResult('life_people_record')(await recordPeople(service, input, {
+    hold: workGoesOn,
+    coverage: (stored: any, previous: any) => coverageSummary(questionModel(stored, []), previousTops(previous)),
+    withQuestions: (value: any) => withOpenQuestions(service, value),
+  })),
 );
 
 server.registerTool(
@@ -479,10 +708,11 @@ server.registerTool(
     const { model: previous } = await service.inspectModel({ modelHash: previousModelHash, includeDefinition: true });
     const change = importanceChange(previous, input);
     const { successor, summary } = applyModelChange(previous, previousModelHash, change);
+    workGoesOn(previous, successor);
     const revised = await service.reviseModel({ requestId, previousModelHash, model: successor });
     const { model: stored } = await service.inspectModel({ modelHash: revised.modelHash, includeDefinition: true });
     const touched = [...(input.scales ?? []).map((scale) => scale.id), ...(input.judgments ?? []).map((judgment) => judgment.scaleId)];
-    return writeResult({ ...revised, revisedByChange: true, change: summary, importance: leanImportanceReport(importanceReport(stored, { holder: input.holder }), touched) });
+    return writeResult({ ...revised, revisedByChange: true, change: summary, importance: leanImportanceReport(importanceReport(stored, { holder: input.holder }), touched), ...askYourself(stored) });
   },
 );
 
@@ -531,45 +761,68 @@ server.registerTool(
   },
 );
 
+// One series of readings: its question, unit and answers, and the readings themselves; a call gives one, or many.
+const seriesSpecSchema = z.object({
+  id: z.string().trim().min(1).max(80).describe('A stable slug for this question, such as ethereum-priorities. To add readings to a series the model already holds, the id alone is enough: its question, unit and answers are taken from the model.'),
+  question: z.string().trim().min(1).max(1_000).optional().describe('Needed for a new series; left out for one the model holds.'),
+  unit: z.string().trim().min(1).max(300).optional(),
+  answers: z.array(z.object({ key: z.string().trim().min(1).max(64), meaning: z.string().trim().min(1).max(1_000),
+    refersTo: z.object({ kind: z.enum(['event', 'referent', 'process']), id: z.string().trim().min(1).max(512) }).strict().optional()
+      .describe('The record this answer stands for: the cause Event, the Thing or the process it names. A Cut over a change that adds up, such as years of life expectancy gained, names its causes this way.') }).strict()).min(1).max(24).optional(),
+  remainder: z.object({ meaning: z.string().trim().min(1).max(1_000) }).strict().optional().describe('Only for a share the answers genuinely leave unresolved.'),
+  conditionedOn: z.object({ seriesId: z.string().trim().min(1).max(80), answerKey: z.string().trim().min(1).max(64) }).strict().optional()
+    .describe('Open this answer of another series: each reading divides that answer on the reading of the same interval.'),
+}).strict();
+const seriesReadingsSchema = z.array(z.object({
+  start: z.number().finite(),
+  end: z.number().finite(),
+  label: z.string().trim().max(300).optional(),
+  why: z.string().trim().min(1).max(2_000).describe('What happens in this stretch that gives these shares.'),
+  weights: z.record(z.string(), z.number().finite()).describe('Share per answer key, summing to one.'),
+  tag: z.enum(SERIES_TAGS),
+  confidence: z.number().min(0).max(1).optional().describe('Optional: your own rough note of how sure you are of this reading, 0 to 1, kept in its provenance. It is not calibrated and not an assessment of the evidence; it can fall as well as rise when you record the interval again. Leave it out unless it helps.'),
+  steady: z.boolean().optional().describe('True when the shares truly hold steady across the whole stretch; say why in why. A steady reading covers every finer block inside it in the time schedule, so nothing finer is asked for there. A stretch of a life where the subject\'s own Events happen is still asked about.'),
+  causes: z.array(z.string().trim().min(1).max(512)).max(16).optional().describe('Existing Events that moved the process into this stretch.'),
+}).strict()).min(1).max(400);
+const seriesSubjectSchema = z.string().trim().min(1).max(512).describe('The referent whose life the readings belong to.');
+const seriesParentSchema = z.string().trim().min(1).max(512).optional().describe('The Event the readings sit in; defaults to the subject\'s lifecycle Event. Use an inner root\'s Event for a holder\'s own view.');
+
 server.registerTool(
   'life_series_record',
   {
-    description: 'Record a whole series of readings in one call: one question asked of one subject (a person, a company, a protocol, a market) at many dated intervals, each with its shares and its reason. Readings may nest, a long one with finer ones inside it, and must not partly overlap. Each reading becomes a dated Event inside the subject\'s life (or parentEventId), carrying its Cut, its tag as source, inferred, invented, exploring or sketch, and optional causes; the series is one model revision through the ordinary change path, with the remainder off unless series.remainder names a real unresolved share. Choose the answers first as the concept\'s mutually exclusive categories (necessary, independent, universal over the cases, complete together). To open one category into its own exclusive categories, record a second series with conditionedOn {seriesId, answerKey}: its readings divide that answer\'s share on the same Events, interval by interval. Ids follow the series and the interval, so recording an interval again replaces that reading whole, causes included; a series id holds one subject. Record a rough first series early, tagged sketch or exploring with its reasons, and revise the same intervals as the evidence changes; confidence can fall as well as rise, and the history keeps each earlier reading. Mark a reading steady when its shares truly hold across the whole stretch, with the reason in its why: the time schedule then asks for nothing finer inside it. The result says how many readings will draw as a curve in the viewer and why any will not, and carries the coverage report shared with life_values_record: how far the time schedule is filled by values and readings together, every line that keeps this pass from being done, and done when nothing does; another pass can always go deeper.',
+    description: 'Record a whole series of readings in one call: one question asked of one subject (a person, a company, a protocol, a market) at many dated intervals, each with its shares and its reason. Several series, each with its own subject, go in one call as many: [{subject, parentEventId?, series, readings}], as one revision with one reply, so the inner lives of a whole cast can be recorded at once. Readings may nest, a long one with finer ones inside it, and must not partly overlap. Each reading becomes a dated Event inside the subject\'s life (or parentEventId), carrying its Cut, its tag as source, inferred, invented, exploring or sketch, and optional causes; the series is one model revision through the ordinary change path, with the remainder off unless series.remainder names a real unresolved share. Choose the answers first as the concept\'s mutually exclusive categories (necessary, independent, universal over the cases, complete together). To open one category into its own exclusive categories, record a second series with conditionedOn {seriesId, answerKey}: its readings divide that answer\'s share on the same Events, interval by interval. Ids follow the series and the interval, so recording an interval again replaces that reading whole, causes included; a series id holds one subject. Record a rough first series early, tagged sketch or exploring with its reasons, and revise the same intervals as the evidence changes; confidence can fall as well as rise, and the history keeps each earlier reading. Mark a reading steady when its shares truly hold across the whole stretch, with the reason in its why: the time schedule then asks for nothing finer inside it. The result says how many readings will draw as a curve in the viewer and why any will not, and carries the coverage report shared with life_values_record: how far the time schedule is filled by values and readings together, every line that keeps this pass from being done, and done when nothing does; another pass can always go deeper.',
     inputSchema: z.object({
       requestId: requestIdSchema,
       previousModelHash: z.string().length(64),
-      subject: z.string().trim().min(1).max(512).describe('The referent whose life the readings belong to.'),
-      parentEventId: z.string().trim().min(1).max(512).optional().describe('The Event the readings sit in; defaults to the subject\'s lifecycle Event. Use an inner root\'s Event for a holder\'s own view.'),
-      series: z.object({
-        id: z.string().trim().min(1).max(80).describe('A stable slug for this question, such as ethereum-priorities.'),
-        question: z.string().trim().min(1).max(1_000),
-        unit: z.string().trim().min(1).max(300),
-        answers: z.array(z.object({ key: z.string().trim().min(1).max(64), meaning: z.string().trim().min(1).max(1_000),
-          refersTo: z.object({ kind: z.enum(['event', 'referent', 'process']), id: z.string().trim().min(1).max(512) }).strict().optional()
-            .describe('The record this answer stands for: the cause Event, the Thing or the process it names. A Cut over a change that adds up, such as years of life expectancy gained, names its causes this way.') }).strict()).min(1).max(24),
-        remainder: z.object({ meaning: z.string().trim().min(1).max(1_000) }).strict().optional().describe('Only for a share the answers genuinely leave unresolved.'),
-        conditionedOn: z.object({ seriesId: z.string().trim().min(1).max(80), answerKey: z.string().trim().min(1).max(64) }).strict().optional()
-          .describe('Open this answer of another series: each reading divides that answer on the reading of the same interval.'),
-      }).strict(),
-      readings: z.array(z.object({
-        start: z.number().finite(),
-        end: z.number().finite(),
-        label: z.string().trim().max(300).optional(),
-        why: z.string().trim().min(1).max(2_000).describe('What happens in this stretch that gives these shares.'),
-        weights: z.record(z.string(), z.number().finite()).describe('Share per answer key, summing to one.'),
-        tag: z.enum(SERIES_TAGS),
-        confidence: z.number().min(0).max(1).optional().describe('Optional: your own rough note of how sure you are of this reading, 0 to 1, kept in its provenance. It is not calibrated and not an assessment of the evidence; it can fall as well as rise when you record the interval again. Leave it out unless it helps.'),
-        steady: z.boolean().optional().describe('True when the shares truly hold steady across the whole stretch; say why in why. A steady reading covers every finer block inside it in the time schedule, so nothing finer is asked for there. A stretch of a life where the subject\'s own Events happen is still asked about.'),
-        causes: z.array(z.string().trim().min(1).max(512)).max(16).optional().describe('Existing Events that moved the process into this stretch.'),
-      }).strict()).min(1).max(400),
+      subject: seriesSubjectSchema.optional(),
+      parentEventId: seriesParentSchema,
+      series: seriesSpecSchema.optional(),
+      readings: seriesReadingsSchema.optional(),
+      many: z.array(z.object({ subject: seriesSubjectSchema, parentEventId: seriesParentSchema, series: seriesSpecSchema, readings: seriesReadingsSchema }).strict()).min(1).max(64).optional()
+        .describe('Instead of subject, series and readings: several series, each with its own subject, recorded as one revision, such as one question for every person of a cast.'),
       reason: z.string().trim().min(1).max(4_000),
-    }).strict(),
+    }).strict().refine((input) => (input.many === undefined) === Boolean(input.subject && input.series && input.readings) && (input.many === undefined || (!input.subject && !input.series && !input.readings && !input.parentEventId)),
+      'Give one series as subject, series and readings, or several as many, not both.'),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   async ({ requestId, previousModelHash, ...input }) => {
     const { model: previous } = await service.inspectModel({ modelHash: previousModelHash, includeDefinition: true });
+    if (input.many) {
+      const change = seriesChangeMany(previous, input.many, input.reason);
+      const { successor, summary } = applyModelChange(previous, previousModelHash, change);
+      workGoesOn(previous, successor);
+      const revised = await service.reviseModel({ requestId, previousModelHash, model: successor });
+      const { model: stored } = await service.inspectModel({ modelHash: revised.modelHash, includeDefinition: true });
+      const stillFlat = [...new Set(input.many.map((item) => item.subject))].flatMap((subject) => flatStretches(stored, subject));
+      const rounded = seriesRounding.get(change);
+      return declaredWriteResult('life_series_record')(await withOpenQuestions(service, { ...revised, revisedByChange: true, change: summary,
+        series: input.many.map((item) => ({ id: item.series.id, subject: item.subject, ...seriesDrawing(stored, item.series.id) })),
+        ...(rounded ? { rounded: { readings: rounded, note: 'These readings missed one by a rounding step; the difference went to the largest share of each. Give shares that sum to one to keep them exactly as written.' } } : {}),
+        ...(stillFlat.length ? { stillFlat } : {}), coverage: coverageSummary(questionModel(stored, []), previousTops(previous)) }));
+    }
     const change = seriesChange(previous, input);
     const { successor, summary } = applyModelChange(previous, previousModelHash, change);
+    workGoesOn(previous, successor);
     const revised = await service.reviseModel({ requestId, previousModelHash, model: successor });
     const { model: stored } = await service.inspectModel({ modelHash: revised.modelHash, includeDefinition: true });
     // What is still read once in this life, where most happens first: the next stretches to open.
@@ -629,14 +882,19 @@ server.registerTool(
 server.registerTool(
   'life_model_questions',
   {
-    description: `Read a model's own open questions, in any mode: what its structure shows is missing, inconsistent in time, undecided or unexplained, each as a question to answer by adding structure, with the tool to use. They go down the ladder (open what is coarse, give people whole lives, follow shocks into adaptations) and up it (the longer developments behind a moment, the concepts and laws Events instantiate). Also returns the model's jumps, where it changes most (the largest shifts, shocks, closest decisions and divergent readings), which is where a story or an explanation should look; and, with at, the state of each person at that moment: their period, latest Cuts, the shock they are adapting to and what is undecided. Supply graphHash to count recorded draws. Every model registration and revision returns the first of these questions; this returns them all, with the coverage report: the time schedule, what it still lacks and whether this pass is done. ${thinkInTheModelInstructions}`,
+    description: `Read a model's own open questions, in any mode: what its structure shows is missing, inconsistent in time, undecided or unexplained, each as a question to answer by adding structure, with the tool to use. They go down the ladder (open what is coarse, give people whole lives, follow shocks into adaptations) and up it (the longer developments behind a moment, the concepts and laws Events instantiate). Also returns the model's jumps, where it changes most (the largest shifts, shocks, closest decisions, divergent readings and plain numbers colliding), which is where a story or an explanation should look; and, with at, the state of each person at that moment: their period, latest Cuts, the shock they are adapting to and what is undecided. Before writing a moment, read it with moment: true: what is colliding then, whose values you are reading and how each person speaks. Supply graphHash to count recorded draws. Every model registration and revision returns the first of these questions; this returns them all, with the coverage report: the time schedule, what it still lacks and whether this pass is done. ${thinkInTheModelInstructions} ${revisitGuide} For a timed read, use the model and graph that were available then. The time filter cannot remove hindsight from a later author's words. A changed reading is a reason to check a prior claim. Only a recorded outcome can settle a forecast. An example can challenge a concept. Test which parts are needed, can vary independently and together cover the question. Use one unit and time for exclusive shares with a remainder. Do not add overlapping factors. Deepen the part that could change the answer and say what would show you were wrong. It also returns the review of areas (review): where the whole model is weak, area by area (places and where everything is, Things that are not people, people across their lives, what each believes and what lies between them, the world beneath, and with graphHash your own thinking and the text), each with what the model holds of it counted, what to ask yourself that a count cannot show, the tool to look with, and what you left for a later round. Look into each yourself, add what you can, and write down what you found and what you leave for a later round with life_breadth_record (candidate area:<key>).`,
     inputSchema: z.object({
       modelHash: z.string().length(64),
       people: z.array(z.object({ id: z.string().trim().min(1).max(512), name: z.string().trim().min(1).max(200).optional(), principal: z.boolean().optional() }).strict()).max(64).optional()
         .describe('The people to read as lives, by referent id; defaults to every person the model scaffolds, those it says most about first.'),
       at: z.number().finite().optional().describe('A model time: returns each principal person\'s state at that moment.'),
-      focus: z.object({ event: z.string().max(300).optional(), scene: z.string().max(300).optional(), people: z.array(z.string().max(200)).max(16).optional() }).strict().optional()
-        .describe('What you are working on, so the standing questions are asked about it.'),
+      moment: z.boolean().optional().describe('With at, show collisions, speech and the values nearest a change for each person. Each value names its holder. Up to three accounts are shown per process. Use life_values_query for the rest.'),
+      focus: z.object({
+        event: z.string().max(300).optional(), scene: z.string().max(300).optional(), people: z.array(z.string().max(200)).max(16).optional(),
+        processId: z.string().trim().min(1).max(512).optional().describe('Read a process in its wider setting, with related records and dated values.'),
+        cutId: z.string().trim().min(1).max(512).optional().describe('Reopen the original alternatives and any linked outcome, decision or review.'),
+        conceptId: z.string().trim().min(1).max(512).optional().describe('Compare broader kinds, alternative kinds, parts and examples of this concept.'),
+      }).strict().optional().describe('What you are working on. Use exact ids for the records to revisit.'),
       graphHash: z.string().length(64).optional(),
       accessScopes: z.array(z.string().trim().min(1).max(1024)).max(64).default([]),
       limit: z.number().int().min(1).max(80).default(24),
@@ -645,17 +903,46 @@ server.registerTool(
   },
   async (input) => {
     const { model } = await service.inspectModel({ modelHash: input.modelHash, includeDefinition: true });
-    return fittedResult({ ...(await readOpenQuestions(service, { ...input, model })), coverage: coverageSummary(questionModel(model, input.accessScopes)) }, LISTS_CUT_NOTE);
+    const { open, view } = await readQuestionsWithView(service, { ...input, model });
+    const scoped = questionModel(model, input.accessScopes);
+    const context = questionContext(scoped, view, { ...input, colliding: open.colliding, questions: open.questions });
+    if (input.moment && input.at !== undefined) {
+      sessionCounts.momentReads += 1;
+      return fittedResult({
+        modelHash: input.modelHash,
+        ...momentRead(scoped, { at: input.at, colliding: open.colliding, states: open.states }),
+        ...context,
+        more: 'Without moment, life_model_questions returns each person\'s whole state at this time, the model\'s open questions and the coverage report.',
+      }, LISTS_CUT_NOTE);
+    }
+    // What the saved work holds comes first: counts of where the world has been visited, before what is asked of it.
+    const holds = workHolds(scoped, view, { session: sessionCounts });
+    if (holds) answeredAbout(model);
+    // The review of areas: where the whole model is weak, with what was left for a later round (areas.mjs). What an
+    // earlier round left is said with what the work holds as well, since a round starts from it.
+    const review = reviewRead(areasReview(scoped, { view, round: roundStart(model) }));
+    const left = planLines(scoped);
+    if (holds && left.length) holds.leftForALaterRound = left;
+    return fittedResult({ ...(holds ? { holds } : {}), review, ...context, ...open, coverage: coverageSummary(scoped) }, LISTS_CUT_NOTE);
   },
 );
 
 server.registerTool(
   'life_model_inspect',
   {
-    description: 'Inspect a Rust-stored typed model summary. includeDefinition is an administrative operation: it returns the complete definition, including process initial values, and must be protected by authentication/authorization outside this local MCP service. A definition too large for one result is written whole to definitionFile and its first part is returned as JSON text in definitionPage. Pass definitionPage.nextCursor as definitionCursor for later parts; check their joined text against definitionPage.sha256. A large summary lists the first ids with listsCut counting them and listsComplete naming the complete file.',
+    description: 'Inspect a Rust-stored typed model summary. includeDefinition is an administrative operation: it returns the complete definition, including process initial values, and must be protected by authentication/authorization outside this local MCP service. A definition too large for one result is written whole to definitionFile and its first part is returned as JSON text in definitionPage. Pass definitionPage.nextCursor as definitionCursor for later parts; check their joined text against definitionPage.sha256. A large summary lists the first ids with listsCut counting them and listsComplete naming the complete file. To look something up without reading the model whole, give ids (exact records, each whole as the model stores it, with what it refers to and what refers to it), text (a search of every record by words: one line per match), from and to (records in that span of time), collections (one kind of record listed), or series (the series of readings: one whole, or all listed); these read every collection of the definition, processes included, and return at most what one reply holds.',
     inputSchema: z.object({
       modelHash: z.string().length(64),
       includeDefinition: z.boolean().default(false),
+      ids: z.array(z.string().trim().min(1).max(512)).max(40).optional().describe('Look up exact records by id: an Event, a Cut, a Thing, a relation, a binding, a concept, a cause question, a process. Each comes back whole, as the model stores it, with what it refers to and what refers to it. An id the model does not hold is named in notFound with the ids nearest to it.'),
+      text: z.string().trim().min(1).max(200).optional().describe('Search every record for these words; all must occur in its id or its own words. One line per match; read the ones you need whole with ids.'),
+      from: z.number().finite().optional().describe('With text, collections or alone: only records whose interval or moment falls in the span from..to.'),
+      to: z.number().finite().optional(),
+      collections: z.array(z.enum(LOOKUP_COLLECTIONS as unknown as [string, ...string[]])).min(1).max(LOOKUP_COLLECTIONS.length).optional().describe('Only these kinds of record, such as events, referents, normalized_cuts, event_relations or processes. Given alone, it lists that kind.'),
+      series: z.array(z.string().trim().min(1).max(80)).max(20).optional().describe('Read series of readings (life_series_record) by id: whom each follows, its question, unit and answers, every reading with its stretch of time and shares, and the stretches no reading covers. An empty list lists every series with its subject, question and span, which text narrows.'),
+      fields: z.enum(['summary', 'full']).optional().describe('summary is one line per record, full the record whole. Left out: full with ids, summary otherwise.'),
+      offset: z.number().int().nonnegative().max(1_000_000).optional(),
+      limit: z.number().int().positive().max(200).optional().describe('Most records in one reply: 20 whole or 60 lines when left out.'),
       definitionCursor: z.string().max(1_024).optional().describe('Read the next part of a definition read in parts: the nextCursor of the previous part. Returns that part alone.'),
       definitionPageChars: z.number().int().min(2_000).max(400_000).default(DEFINITION_PAGE_CHARS).describe('Requested maximum characters per part; JSON escaping and the declared result limit may make a part shorter.'),
     }),
@@ -665,6 +952,8 @@ server.registerTool(
     // Whatever fits in one result comes back whole, as in 0.12.0. Only what would not fit changes: first the definition
     // is written whole to a file and offered in pages, then the summary's id lists show their first ids,
     // with the complete summary in a file too.
+    // A lookup reads the parts asked for, and nothing else of the model.
+    if (input.series !== undefined || input.ids?.length || input.text || input.from !== undefined || input.to !== undefined || input.collections?.length) return toolResult(await lookupModel(service, input));
     const definitionPage = (model, cursor = null) => pagedText(stringifyJson(model), { kind: 'definition', key: readKey({ modelHash: input.modelHash }), cursor, size: input.definitionPageChars, maxSerializedChars: RESULT_CHARACTERS.life_model_inspect - 20_000 });
     if (input.definitionCursor) {
       const { schema, modelHash, model } = await service.inspectModel({ modelHash: input.modelHash, includeDefinition: true });
@@ -1006,6 +1295,29 @@ server.registerTool(
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
   async (input) => toolResult(await service.applyNarrativeBatch(input)),
+);
+
+server.registerTool(
+  'life_passage_write',
+  {
+    description: passageWriteDescription,
+    inputSchema: passageWriteSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (input) => toolResult(await writePassages(service, input, {
+    authorOf: requireAuthor ? documentAuthor : null,
+    routeOf: requireRoute ? documentRoute : null,
+  })),
+);
+
+server.registerTool(
+  'life_narrative_save',
+  {
+    description: narrativeSaveDescription,
+    inputSchema: narrativeSaveSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  async (input) => toolResult(await saveNarrative(service, input)),
 );
 
 server.registerTool(
@@ -1365,17 +1677,21 @@ server.registerTool(
 server.registerTool(
   'life_narrative_rebind',
   {
-    description: 'Rebind a model-bound narrative graph to a successor model revision as one complete immutable graph revision. Reads the whole graph with the supplied scopes, refuses partial projections and unrelated models, keeps every node including historical assessments, drops only edges anchored to predecessor model hashes, and submits the successor through the existing revise operation. Record fresh depth assessments against the new model before committing further prose.',
-    inputSchema: narrativeRebindSchema,
+    description: 'Rebind a model-bound narrative graph to a successor model revision as one complete immutable graph revision. Reads the whole graph with the supplied scopes, refuses partial projections and unrelated models, keeps every node including historical assessments, drops only edges anchored to predecessor model hashes, and submits the successor through the existing revise operation. A depth assessment recorded on a predecessor keeps holding while the model records it read are still in the successor.',
+    inputSchema: narrativeRebindSchema.extend({
+      allowBranch: z.boolean().optional().describe('Only to create a deliberate branch from an earlier graph. Otherwise use the current graphHash.'),
+    }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
-  async (input) => {
-    const result = await rebindNarrativeGraph(service, input);
+  async ({ allowBranch, ...input }) => {
+    const result = await rebindNarrativeGraph(service, input, { requireHead: !allowBranch });
     // The graph knows what the model cannot, such as which decisions are drawn, so the rebind that follows a model change
     // returns the model's questions read with it.
-    const open = await readOpenQuestions(service, { modelHash: result.modelHash, graphHash: result.graphHash, accessScopes: input.accessScopes ?? [], limit: VISIBLE_QUESTIONS }).catch(() => null);
+    const open = await readOpenQuestions(service, { modelHash: result.modelHash, graphHash: result.graphHash, accessScopes: input.accessScopes ?? [], limit: VISIBLE_QUESTIONS, shown: driversShown, kindsShown }).catch(() => null);
+    countDriversShown(open?.questions);
+    countKindsShown(open?.questions, kindsShown, { limit: briefRepliesEnabled() ? BRIEF_QUESTIONS : Infinity });
     return toolResult(open ? { ...result, openQuestions: { total: open.total, counts: open.counts, questions: open.questions, alwaysAsk: open.alwaysAsk,
-      more: 'life_model_questions returns all of them, the model\'s jumps, and each person\'s state at a moment.' } } : result);
+      more: 'life_model_questions returns all of them, the model\'s jumps, each person\'s state at a moment, and what the saved work holds: counts of where the world has been visited and where not.' } } : result);
   },
 );
 
@@ -1384,7 +1700,7 @@ registerEstimatorTools(server, service, estimator, { toolResult });
 server.registerTool(
   'life_direction_draw',
   {
-    description: 'Draw one answer from a registered model\'s normalized Cut, typically a direction Cut over mutually exclusive continuations, with a recorded seed. The server computes u as the first 32 bits of SHA-256(seed) divided by 2^32 and takes the answer whose cumulative interval contains u, in the registered model\'s order: the engine stores a Cut\'s answers sorted by key, so the intervals run alphabetically, not in the order you wrote them (the result lists every interval). With record, the draw is stored in a graph bound to that model, and any earlier draw over the same Cut is reported and linked, so a second draw is visible as a reroll rather than a silent replacement. A drawn remainder calls for a new admissible continuation, not renormalization of the named answers. The draw decides nothing by itself: where the continuation is yours to construct, as in a story or a game world, build and accept the realized continuation through the ordinary model and narrative tools. A draw is a construction choice, not a forecast: where the model describes something that exists, it only samples a hypothetical scenario, an answer is realized when evidence shows it, and a Cut\'s weights are probabilities only where they were declared as probabilities over the outcomes before the outcome was known.',
+    description: 'Draw one answer from a registered model\'s normalized Cut, typically a direction Cut over mutually exclusive continuations, with a recorded seed. The server computes u as the first 32 bits of SHA-256(seed) divided by 2^32 and takes the answer whose cumulative interval contains u, in the registered model\'s order: the engine stores a Cut\'s answers sorted by key, so the intervals run alphabetically, not in the order you wrote them (the result lists every interval). With record {graphHash, requestId, nodeId, accessScopes}, the draw is stored in the graph, at its newest head; a graph bound to an earlier revision of the model is bound to the drawn one first, so no rebind is needed, and draws sent together are recorded one after the other. Any earlier draw over the same Cut is reported and linked, so a second draw is visible as a reroll rather than a silent replacement. A drawn remainder calls for a new admissible continuation, not renormalization of the named answers. The draw decides nothing by itself: where the continuation is yours to construct, as in a story or a game world, build and accept the realized continuation through the ordinary model and narrative tools. A draw is a construction choice, not a forecast: where the model describes something that exists, it only samples a hypothetical scenario, an answer is realized when evidence shows it, and a Cut\'s weights are probabilities only where they were declared as probabilities over the outcomes before the outcome was known.',
     inputSchema: directionDrawSchema,
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   },
@@ -1396,18 +1712,26 @@ registerConstructionRecordTools(server, service, { toolResult });
 // A carve writes a model revision first, so its result, like every model write's, must fit rather than fail.
 registerCarveTools(server, service, { toolResult: writeResult });
 registerBreadthTools(server, service, { toolResult: writeResult });
-registerSavedWorkTools(server, service, { toolResult });
+registerSavedWorkTools(server, service, { toolResult, surface: surfaceMode, addons: enabledAddons });
 registerMemoryTools(server, service, { toolResult });
 registerLensTools(server, service, { toolResult, estimator });
 registerRevisionCheckTools(server, service, { toolResult });
+registerRevisionPassTools(server, service, { toolResult });
 registerNarrativeGroundingTools(server, service, { toolResult });
 registerDocumentImportTools(server, service, { toolResult });
 const viewer = registerViewerTools(server, service);
 registerViewerViewTool(server, service, { toolResult });
 
-if (enabledAddons.includes('storytelling')) {
+if (loadStorytellingPipeline) {
   const { registerStorytellingAddon } = await import('./storytelling-addon.mjs');
   await registerStorytellingAddon(server, service);
+} else if (requireAuthor || requireRoute) {
+  const { registerStorytellingAddon } = await import('./storytelling-addon.mjs');
+  const onlyTools = [
+    ...(requireAuthor ? ['life_story_author_record', 'life_story_world_record'] : []),
+    ...(requireRoute && !requireAuthor ? ['life_story_world_record'] : []),
+  ];
+  await registerStorytellingAddon(server, service, { onlyTools });
 }
 if (enabledAddons.includes('alien')) {
   const { registerAlienAddon } = await import('./alien-addon.mjs');
@@ -1421,7 +1745,12 @@ if (enabledAddons.includes('forecasting')) {
 for (const path of enabledAddons.filter(isAddonPath)) {
   const addon = await import(pathToFileURL(path).href);
   if (typeof addon.register !== 'function') throw new Error(`The add-on ${path} exports no register function.`);
-  await addon.register(server, service, { toolResult, z });
+  loadingExternalAddon = true;
+  try {
+    await addon.register(server, service, { toolResult, z });
+  } finally {
+    loadingExternalAddon = false;
+  }
 }
 
 // This server's instructions as configured, readable whole: clients that keep only the start of them can read the rest.

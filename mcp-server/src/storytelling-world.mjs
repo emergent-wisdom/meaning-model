@@ -11,7 +11,8 @@ import * as z from 'zod/v4';
 import { prepareAuthorRecord } from './storytelling-authoring.mjs';
 import { anchoredModelRecord, recordKinds } from './construction-record.mjs';
 import { readAuthorModel } from './storytelling-author-model.mjs';
-import { cutKind, eventDescendants, indexModel, modeledPeople, modelJumps, modelQuestions, readOpenQuestions, readPerson, VISIBLE_QUESTIONS } from './model-questions.mjs';
+import { cutKind, eventDescendants, indexModel, modeledPeople, modelJumps, modelQuestions, readDraws, readOpenQuestions, readPerson, VISIBLE_QUESTIONS } from './model-questions.mjs';
+import { surfaceModes } from './addon-config.mjs';
 import { interestInstructions, storyInterest, storyInterestIds } from './storytelling-interest.mjs';
 import { minOf, maxOf } from './arrays.mjs';
 
@@ -177,6 +178,19 @@ export function routeQuestions(model, route, { openAspects = [] } = {}) {
   return questions;
 }
 
+// The model's largest jumps as a route is held to them: the five largest, how many of them the route renders, and
+// whether it is left unanswered, rendering none. The collisions of plain numbers are among the jumps and count when
+// rendered, but a route is unanswered only where it also renders none of the largest jumps read from Cuts, which is
+// all a route was held to before plain numbers were read: no route passes less easily for their being read.
+export function routeJumps(model, parts, { draws = null } = {}) {
+  const { jumps } = modelJumps(model, { limit: 5, draws });
+  const index = indexModel(model);
+  const rendered = new Set(parts.flatMap((part) => part.eventIds.flatMap((eventId) => [eventId, ...eventDescendants(index, eventId)])));
+  const renders = (jump) => jump.eventIds.some((eventId) => rendered.has(eventId));
+  const fromCuts = modelJumps(model, { limit: 5, numbers: false }).jumps;
+  return { jumps, rendered: jumps.filter(renders).length, unanswered: fromCuts.length > 0 && !fromCuts.some(renders) && !jumps.some(renders) };
+}
+
 // Decisions drawn after the world was recorded may have changed what it teaches, and the director held an earlier
 // world: both are asked again rather than assumed to still hold.
 export function drawnSinceQuestions(view, world) {
@@ -276,6 +290,20 @@ export function readWorldState(view, storyRootId) {
   const openAspects = (latest.aspects?.data.aspects ?? []).filter((item) => item.status !== 'modeled').map((item) => ({ id: item.id, kind: item.kind, aspect: item.aspect, status: item.status }));
   return { authorReader: latest.author_reader ?? null, candidates: latest.candidates ?? null, opening: latest.opening ?? null, aspects: latest.aspects ?? null,
     implications: latest.implications ?? null, route: latest.route ?? null, openImplications, openAspects };
+}
+// The recorded author of a document: the author_reader stage of its root. Tools that write the document's text hold
+// each piece against this life, which they read in the model the stage names (lifeModelHash).
+export function documentAuthor(view, rootId) {
+  const author = readWorldState(view, rootId).authorReader?.data?.author ?? null;
+  if (!author) return null;
+  return { personId: author.personId, name: author.name, mode: author.mode, lifeModelHash: author.lifeModelHash ?? null,
+    whyThisStory: author.whyThisStory, figuringOut: author.figuringOut, writing: author.writing ?? null };
+}
+// The recorded route of a document: its parts and the Events each renders. A story is a consequence of the model, so
+// tools that write its text ask for the route first.
+export function documentRoute(view, rootId) {
+  const route = readWorldState(view, rootId).route?.data ?? null;
+  return route ? { parts: route.parts.map((part) => ({ id: part.id, title: part.title, eventIds: [...part.eventIds] })) } : null;
 }
 export const worldStages = Object.freeze([['authorReader', 'author_reader'], ['candidates', 'candidates'], ['opening', 'opening'], ['aspects', 'aspects'], ['implications', 'implications']]);
 
@@ -466,14 +494,11 @@ async function validateStage(service, world, view, input, model, modelHash) {
       if (!String(event.description ?? '').trim()) throw new Error(`Route part ${part.id} renders Event ${eventId}, which has no description; describe what happens in it first.`);
     }
     // The story is where the model jumps: a route that renders none of the largest jumps must say why.
-    const { jumps } = modelJumps(model, { limit: 5 });
-    const index = indexModel(model);
-    const rendered = new Set(world.parts.flatMap((part) => part.eventIds.flatMap((eventId) => [eventId, ...eventDescendants(index, eventId)])));
-    const renderedJumps = jumps.filter((jump) => jump.eventIds.some((eventId) => rendered.has(eventId)));
-    if (jumps.length && !renderedJumps.length && !world.whyNotJumps) {
+    const { jumps, rendered, unanswered } = routeJumps(model, world.parts, { draws: readDraws(view) });
+    if (unanswered && !world.whyNotJumps) {
       throw new Error(`The route renders none of the model's largest jumps (${jumps.slice(0, 3).map((jump) => jump.what).join(' ')}). The story is a consequence of the model: route through them, or say in whyNotJumps why the story is elsewhere.`);
     }
-    extra.jumps = { largest: jumps, rendered: renderedJumps.length };
+    extra.jumps = { largest: jumps, rendered };
     extra.routeQuestions = routeQuestions(model, world, { openAspects: readWorldState(view, input.storyRootId).openAspects });
   }
   return { links, extra };
@@ -495,7 +520,14 @@ export async function storeWorldRecord(service, raw) {
   const after = await service.queryNarrativeGraph({ graphHash: stored.graphHash, expectedGraphHash: stored.graphHash, mode: 'full', includeContent: true, accessScopes: [...new Set(input.accessScopes)].sort() });
   const state = readWorldState(after, input.storyRootId);
   // Suggestions, not a sequence: any stage can come next, and the model's questions may lead elsewhere.
-  const next = { author_reader: 'Perhaps candidate worlds that come out of this author\'s life and press these buttons (stage candidates), or wherever the model\'s questions lead.',
+  // With the author required and no route asked for, the story is not outlined first: it comes out of the world as it runs.
+  const modes = surfaceModes();
+  const outlined = modes.route;
+  // With the author required, each stretch of the text waits for a thought of the author's (author-thought.mjs): said
+  // here, where the author is recorded, so that the first passages do not meet it as a refusal.
+  const thought = modes.author ? ' Each stretch of the text (2,000 words, whatever parts the text has), the first included, waits for a thought of the author\'s that it draws on: what the author, with the life they have had, thinks about what it tells, recorded as a note about a record of their life (life_understanding_record) and named in inspiredBy of the passage it shapes.' : '';
+  const next = { author_reader: outlined ? 'Perhaps candidate worlds that come out of this author\'s life and press these buttons (stage candidates), or wherever the model\'s questions lead.'
+    : 'Go on with the world itself: guess more of its processes and lives, read the moment before each scene (life_model_questions with at and moment), and write from what the model shows then. The story comes out of the world as it runs; no outline is needed first.',
     candidates: 'Open the chosen world in successive expansions, from its macro-processes down (stage opening).', opening: 'List every aspect of the story you could understand better, then investigate each by modeling (stage aspects).',
     aspects: 'Investigate the open aspects by modeling, recording a revised aspects list as they deepen, and trace the implications of each commitment into the model (stage implications).',
     implications: `${state.openImplications.length ? 'Resolve the open implications. ' : ''}Ask yourself which assumptions under these commitments you have not modeled yet, and which could stretch back far in time to create a deeper story, and open the consequential ones in the model. Then choose the route of parts through the world (stage route).`,
@@ -505,7 +537,7 @@ export async function storeWorldRecord(service, raw) {
   const openQuestions = modelHash ? await readOpenQuestions(service, { modelHash, graphHash: stored.graphHash, accessScopes: input.accessScopes, limit: VISIBLE_QUESTIONS, author }).catch(() => null) : null;
   return { ...stored, ...record.receipt, ...(head.advancedFrom ? { advancedFrom: head.advancedFrom } : {}), schema: 'meaning-model-story-world-record/v1', stage: input.world.stage, worldNodeId: input.nodeId,
     openImplications: state.openImplications, ...extra, worldQuestions: drawnSinceQuestions(after, state), openQuestions: openQuestions && { total: openQuestions.total, questions: openQuestions.questions, jumps: openQuestions.jumps.slice(0, 5), alwaysAsk: openQuestions.alwaysAsk },
-    nextStep: next, semanticVerification: false };
+    nextStep: input.world.stage === 'author_reader' ? `${next}${thought}` : next, semanticVerification: false };
 }
 
 export const worldInstructions = `Use the model for all of it, and let it surprise you: draw a decision's continuations (life_direction_draw), explore candidate trajectories (life_story_trajectory_explore) and let a random word seed a structure (life_story_structure_explore); keep the most interesting with a recorded reason and leave the rest addressable. For fantasy or science fiction, ask the user how far the world departs from ours (our world as it is, one departure, several departures, or a world with its own laws), unless the story's records already settle it, in which case reuse them; for a departure not yet established, draw an uncommon word (life_story_structure_explore, targetKind world_law) and build the world's law from it, then trace what the law reaches. Investigate who the author is, and who the book is for (stage author_reader). Investigate which worlds this author could write, and choose one by argument (candidates). Investigate the chosen world, opening it in successive accounts from its macro-processes down to the principals' lives, so that what the story shows follows from a larger structure (opening). Investigate everything that makes this story interesting, the returned catalog as a start (aspects). Investigate what each commitment implies, and ask yourself which assumptions you have not modeled yet and which of them could stretch back far in time to create a deeper story (implications). Investigate where in the model the story is (route). Ask whether the author lives in this world or a separate one; if in this one, when they write the book matters. Their life can be a model of its own or a realm of the story's, and notes can link records of any stored model, so hold what the author lived together with what it shapes. These come in any order and again whenever the model leads back to them; record each with life_story_world_record when the understanding happens, let the director (life_story_direct) hold the world and the draft to what makes a story good, and write each scene from the model's state at its moment.`;

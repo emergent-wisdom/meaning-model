@@ -398,13 +398,21 @@ test('every agent-facing text asks the opening questions and keeps going until t
   assert.ok(startHere.includes(whenToStop), 'start-here states the definition of done word for word');
   assert.ok(texts[1].replace(/\s+/gu, ' ').includes(whenToStop), 'so does the protocol');
   assert.match(whenToStop, /Nothing here is ever finished: the model can always learn more and grow its understanding/u);
-  // A pass is done when its aim is met: a pass that builds the world aims at the coverage report's measure; a narrower
+  // Work goes in passes with rest between them. A pass is one stretch of work with one aim, and no pass aims at the
+  // whole of a large work. A pass that builds the world aims at the coverage report's measure; a narrower
   // aim is not held back by it, and what the report still names goes in the closing note.
-  assert.match(whenToStop, /What ends is a pass, and a pass is done when its aim is met\. A pass that builds or extends a world aims at what the coverage report measures/u);
+  assert.match(whenToStop, /^Work in passes, and rest between them\. Within a pass, pausing to report is not stopping\./u);
+  assert.match(whenToStop, /What ends is a pass: one stretch of work with one aim, small enough to go deep in, and a pass is done when its aim is met\. A large work is many passes, and no pass aims at the whole of it: a work pressed into one pass comes out thin in every part\. A pass that builds or extends a world aims at what the coverage report measures/u);
+  // A story's first passes write no prose; after them a pass is a scene or a chapter, never the whole book.
+  assert.match(whenToStop, /A story is many passes\. The first write no prose: the author as a whole life, then the world and every person in it as a whole life\. After them a pass is a scene or a chapter, read from the world at that moment and followed by what it changed; it is done when that prose is delivered and every gap in the world it depends on/u);
+  assert.doesNotMatch(whenToStop, /agreed prose/u);
   assert.match(whenToStop, /A pass with a narrower aim, such as one task, one region or what an earlier pass left, is done when that aim has what it needs; the coverage report does not hold it back, and what the report still names goes in the closing note/u);
   assert.match(whenToStop, /stating a gap does not fill it/u);
   assert.match(whenToStop, /say the pass is unfinished and what is left undone; budget not yet spent is no reason to end it/u);
-  assert.match(whenToStop, /say you are done for this pass, report what changed, and record what you leave for another pass, each with why it can wait: another pass can always move through the world in more depth/u);
+  assert.match(whenToStop, /When a pass is done, stop: say you are done for this pass, report what changed, and record what you leave for another pass, each with why it can wait\. Another pass can always move through the world in more depth, and it begins by reading what the saved work holds \(life_model_questions\)\.$/u);
   assert.match(texts[3].replace(/\s+/gu, ' '), /nothing is ever finished, and a story can always gain backstory/u);
+  assert.match(texts[3].replace(/\s+/gu, ' '), /A story is many passes\. The first write no prose: the author as a whole life, then the world and every person in it as a whole life\. After them a pass is a scene or a chapter/u);
+  assert.match(texts[3].replace(/\s+/gu, ' '), /When a pass is done, stop: record the backstory and questions you leave for another pass, each with why it can wait/u);
+  assert.doesNotMatch(texts[3], /agreed\s+prose/u);
   assert.match(startHere, /name the processes it changes in its process_ids and give each a value at it/u);
 });

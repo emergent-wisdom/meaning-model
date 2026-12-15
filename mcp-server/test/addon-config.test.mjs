@@ -44,7 +44,7 @@ test('a named add-on module registers its tools with the server and its helpers,
     '}\n');
   const connect = async (addons) => {
     const client = new Client({ name: 'addon-path-test', version: '0.1.0' });
-    const env = { ...process.env, MEANING_MODEL_ADDONS: addons, LIFE_SIM_STATE_FILE: join(temporary, `${addons ? 'with' : 'without'}.sqlite`) };
+    const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: addons, LIFE_SIM_STATE_FILE: join(temporary, `${addons ? 'with' : 'without'}.sqlite`) };
     await client.connect(new StdioClientTransport({ command: process.execPath, args: [SERVER], env, stderr: 'ignore' }));
     t.after(() => client.close());
     return client;

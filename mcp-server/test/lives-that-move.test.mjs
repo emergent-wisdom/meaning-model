@@ -91,7 +91,7 @@ test('numeric steps in a day calendar retain calendar-year inputs and nest in th
 
 test('life_series_plan answers over MCP in a model\'s own units', async (t2) => {
   const client = new Client({ name: 'lives-test', version: '0.1.0' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '' }; delete env.LIFE_SIM_STATE_FILE;
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '' }; delete env.LIFE_SIM_STATE_FILE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL('../src/server.ts', import.meta.url))], env }));
   t2.after(() => client.close());
   const call = async (name, args) => { const result = await client.callTool({ name, arguments: args }); assert.ok(!result.isError, JSON.stringify(result)); return result.structuredContent; };

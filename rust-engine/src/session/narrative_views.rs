@@ -38,7 +38,20 @@ impl MachineSession {
         let stored = self.materialize_narrative_graph(&graph_hash).map_err(|_| {
             machine_error("not_found", format!("unknown narrative graph {graph_hash}"))
         })?;
-        self.query_stored_narrative_graph(stored, query)
+        let history_scopes = match &query {
+            NarrativeGraphQuery::Full {
+                include_content: true,
+                include_viewer_history: true,
+                access_scopes,
+                ..
+            } => Some(access_scopes.clone()),
+            _ => None,
+        };
+        let mut view = self.query_stored_narrative_graph(stored, query)?;
+        if let Some(scopes) = history_scopes {
+            view["viewer_history"] = self.viewer_history(&graph_hash, &scopes)?;
+        }
+        Ok(view)
     }
 
     pub(super) fn query_stored_narrative_graph(
@@ -63,6 +76,7 @@ impl MachineSession {
                     include_content,
                     access_scopes,
                     expected_graph_hash,
+                    ..
                 } => (
                     "full",
                     include_content,

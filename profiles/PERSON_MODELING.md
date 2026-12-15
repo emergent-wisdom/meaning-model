@@ -87,8 +87,10 @@ purpose and their uncertainty is visible. Never convert the portrait into an
 employment, insurance, credit, clinical, or coercive decision without a
 separate lawful and validated process.
 
-The optional `life_profile_compile` MCP tool can encode the three linked views
-and their shared evidence in an ordinary Rust model. It does not interview the
+`life_people_record` records a person's whole life in one call: the slow
+processes, how they respond, and the relationships that mattered, with first
+guesses of their values. The optional `life_profile_compile` MCP tool can
+encode the three linked views and their shared evidence in an ordinary Rust model. It does not interview the
 person, infer the nodes, claim an operative inner model, register the result,
 or persist it. Those interpretation, consent, review, and explicit-registration
 steps remain outside compilation.

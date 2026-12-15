@@ -3,6 +3,7 @@ import * as z from 'zod/v4';
 import { narrativeDefinitionDelta } from './narrative-delta.mjs';
 import { recordsQuoting, removedFragments, textRecords } from './prose-drift.mjs';
 import { assertPassageGrounding, declarePassageGrounding } from './narrative-grounding.mjs';
+import { textRoundWait } from './round-hold.mjs';
 
 const id = z.string().trim().min(1).max(256);
 const text = z.string().max(1_048_576);
@@ -54,7 +55,7 @@ function completeDefinition(view, graphHash) {
   for (const [field, count] of [['nodes', 'node_count'], ['edges', 'edge_count'], ['roots', 'root_count']]) {
     if (!Array.isArray(view[field]) || !Number.isSafeInteger(view.graph?.[count])
       || view[field].length !== view.graph[count]) {
-      throw new Error('Narrative editing refuses an incomplete scoped view; include every existing node, edge, and root.');
+      throw new Error('Narrative editing refuses an incomplete scoped view; include every existing node, edge, and root: give accessScopes that show the whole graph, such as ["author"], the scope notes and conclusions are stored under by default.');
     }
   }
   const nodes = view.nodes.map((projected) => {
@@ -83,6 +84,10 @@ export async function editNarrativeGraph(service, raw) {
   const view = await service.queryNarrativeGraph({ graphHash: input.graphHash, expectedGraphHash: input.graphHash,
     mode: 'full', includeContent: true, accessScopes: input.accessScopes });
   const graph = completeDefinition(view, input.graphHash);
+  // A round starts with the review of areas, in every mode: text that was here before this round began is edited
+  // once every area has been looked at again (round-hold.mjs).
+  const wait = await textRoundWait(service, { definition: graph, modelHash: view.graph?.source?.model_hash ?? view.graph?.source_snapshot?.model_hash ?? view.source_snapshot?.model_hash ?? null });
+  if (wait) throw new Error(wait);
   const before = structuredClone(graph);
   const requestHash = digest(input);
   const marker = `life_narrative_edit/v1 request:${requestHash}`;
@@ -366,11 +371,10 @@ export async function editNarrativeGraph(service, raw) {
   }
   graph.revision = { number: before.revision.number + 1, previous_graph_hash: input.graphHash,
     reason: input.reason, provenance: [marker] };
-  bounded(graph);
-  // Stored as its change, so the receipt keeps no copy of the whole graph.
-  const stored = await service.reviseNarrativeGraphByDelta({ requestId: input.requestId, previousGraphHash: input.graphHash,
-    delta: narrativeDefinitionDelta(before, graph), accessScopes: input.accessScopes, preserveSourceSnapshot: true });
-  if (stored.snapshotHash !== view.source_snapshot_hash) throw new Error('Narrative edit did not preserve its frozen source snapshot.');
+  // The graph may span many batches. Bound the change we store, including any
+  // existing text or links copied by a small split or merge request.
+  const delta = narrativeDefinitionDelta(before, graph);
+  bounded(delta);
   // Records that still quote what this edit removed from the prose: the model's Events, plans, writer's notes.
   // The prose a reader gets: passages the render includes, not split containers or merged originals that keep old text.
   const proseOf = (definition) => definition.nodes.filter((item) => item.role === 'story_passage' && item.render !== 'exclude').map((item) => item.text ?? '');
@@ -381,6 +385,9 @@ export async function editNarrativeGraph(service, raw) {
     const model = modelHash ? (await service.inspectModel({ modelHash, includeDefinition: true }).catch(() => null))?.model ?? null : null;
     staleRecords = recordsQuoting(textRecords({ nodes: graph.nodes, edges: graph.edges }, model), removed);
   }
+  const stored = await service.reviseNarrativeGraphByDelta({ requestId: input.requestId, previousGraphHash: input.graphHash,
+    delta, accessScopes: input.accessScopes, preserveSourceSnapshot: true });
+  if (stored.snapshotHash !== view.source_snapshot_hash) throw new Error('Narrative edit did not preserve its frozen source snapshot.');
   return { ...stored, operation: 'edit-narrative-graph', requestHash,
     recordsQuotingRemovedText: staleRecords,
     ...(staleRecords.length ? { recordsNextStep: 'These records still quote text the prose no longer has. Update each (a model revision for Events) or supersede it with a note, so a later reader does not take the old wording as current.' } : {}),

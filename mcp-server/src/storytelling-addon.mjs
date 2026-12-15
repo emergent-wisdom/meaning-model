@@ -648,7 +648,11 @@ export class StorytellingAddon {
     for (const assignment of scene.context) if (!nodes.has(assignment.nodeId)) {
       throw new Error(`Context node ${assignment.nodeId} is unknown or inaccessible.`);
     }
-    const depthReview = readModelDepthReview(view, input, lifeTrends);
+    // The model the story is bound to. A depth review recorded on an earlier revision of it still holds while the
+    // records it read are there, so guessing, opening processes and revising between scenes cost no review.
+    const boundModelHash = view.graph.source?.model_hash ?? source.model_hash ?? null;
+    const boundModel = boundModelHash ? (await this.service.inspectModel({ modelHash: boundModelHash, includeDefinition: true })).model : null;
+    const depthReview = readModelDepthReview(view, input, lifeTrends, boundModel);
     const blockers = [];
     // The world as it stands: which stages exist, what is open, and where this scene sits in the route. It is not a
     // strict workflow, so these are context and questions for the scene, not gates.
@@ -670,10 +674,9 @@ export class StorytellingAddon {
     if (!depthReview.readyForScene) blockers.push({ code: 'model-depth-unresolved',
       explanation: 'The saved depth review identifies missing explanation or evidence. Repair it in the model and reassess before committing prose.' });
     // Numbers mean something only against a description of the Event they divide.
-    const boundModelHash = view.graph.source?.model_hash ?? source.model_hash ?? null;
     let modelContext = null;
     if (boundModelHash) {
-      const { model } = await this.service.inspectModel({ modelHash: boundModelHash, includeDefinition: true });
+      const model = boundModel;
       const coverage = descriptionCoverage(model);
       if (coverage.undescribedNumbers.length) blockers.push({ code: 'undescribed-numbers', eventIds: coverage.undescribedNumbers.map((entry) => entry.eventId),
         explanation: `These Events carry Cuts without a description of what happens in them: ${coverage.undescribedNumbers.map((entry) => entry.eventId).join(', ')}. Describe them in a model revision, rebind the story graph and prepare again.` });
@@ -696,7 +699,9 @@ export class StorytellingAddon {
           forThisScene.unshift({ kind: 'decision-undrawn', subject: cut.id, tool: 'life_narrative_query or life_meaning_query; optional life_direction_draw (record)',
             question: `This scene renders "${cut.question}", with no draw found in the supplied graph. Inspect its outcome records and provenance: an absent draw receipt does not make an accepted or observed outcome undecided. Preserve established outcomes. For a still-open fictional choice with a meaningful quantitative question and delegated uncertainty, you may use a recorded draw and build its continuation in the model, then let the scene follow that result. Sampling is optional; explain the choice's causes whichever approach you use.` });
         }
-        if (!index.cuts.some((cut) => cutKind(cut) === 'decision' && rendered.has(cut.parent_event_id))) forThisScene.push({ kind: 'part-without-choice', subject: routePart.id, tool: 'life_meaning_query or life_model_revise; optional life_direction_draw (record)',
+        // Like the decisions it renders, what is asked of this part itself comes before what is asked of the people in it:
+        // the list is cut at twelve, and people who are modeled thinly would otherwise fill it.
+        if (!index.cuts.some((cut) => cutKind(cut) === 'decision' && rendered.has(cut.parent_event_id))) forThisScene.unshift({ kind: 'part-without-choice', subject: routePart.id, tool: 'life_meaning_query or life_model_revise; optional life_direction_draw (record)',
           question: partsWithoutChoiceQuestion([routePart.id], 1) });
         const unplaced = unplacedEvents(index, [...rendered]);
         if (unplaced.length) forThisScene.push({ kind: 'scene-unplaced', subject: routePart.id, tool: 'life_model_revise',
@@ -1036,13 +1041,14 @@ export class StorytellingAddon {
       grounding: report.grounding,
       understandingRootId: authorReview.receipt.understandingRootId,
       packetHash: packet.packetHash, reviewHash: report.reviewHash, textHash: report.textHash,
-      nextStep: `Go back to the model before the next scene: take its open questions (openQuestions), explore the processes and relationships it suggests, and recursively follow the questions each discovery raises, even when the current account has no defect. Let the next scene come from the model's state at its moment. Stored exploratory drafts and candidates may help that investigation. If this work introduced consequential model, causal, life, or disclosure changes, repeat the model-depth review on the changed basis before committing dependent prose. Decide whether this scene completes a chapter, significant turning point, part, or whole work. If so, perform the editorial review now; otherwise continue within the agreed brief and involvement. At an agreed approval checkpoint, present the concrete decision and wait before dependent work. The tool cannot infer unit completion from this scene alone. ${editorialReviewWorkflow}`,
+      nextStep: `Before the next scene, go back into the world. First record what this scene changed: for each person present, and for the money, things, places and institutions it touched, give the processes it moved a value at this moment with life_values_record, and the shares it shifted with life_series_record. Where you do not know, guess, and tag the guess sketch: a guess can be improved, and a gap cannot. If the scene showed something changing that no process follows, open a process for it and guess its past as well. If it brought in a person, a place or a thing the model holds only as a sketch, or not at all, sketch the whole of it first, a whole life or a whole history, and then open the part the story stands in. If it showed an earlier guess was wrong, revise that guess and say why. Then bind the story to the new model revision with life_narrative_rebind, read the world at the next scene's moment (its open questions, its jumps, each person's state) and let the scene come from what it shows. The depth review you recorded keeps holding while the model grows and is revised; record a new one when the plan it read changes. Take the model's open questions (openQuestions) as well, and follow the questions each discovery raises, even when the current account has no defect; stored exploratory drafts and candidates may help that investigation. Decide whether this scene completes a chapter, significant turning point, part, or whole work. If so, perform the editorial review now; otherwise continue within the agreed brief and involvement. At an agreed approval checkpoint, present the concrete decision and wait before dependent work. The tool cannot infer unit completion from this scene alone. ${editorialReviewWorkflow}`,
       worldMutation: false, semanticProseVerification: false };
   }
 }
 
-export function registerStorytellingAddon(server, service) {
+export function registerStorytellingAddon(server, service, { onlyTools = null } = {}) {
   const addon = new StorytellingAddon(service);
+  const allowedTools = onlyTools ? new Set(onlyTools) : null;
   const result = (value) => ({
     content: [{ type: 'text', text: JSON.stringify(value, null, 2) }], structuredContent: value,
   });
@@ -1056,6 +1062,7 @@ export function registerStorytellingAddon(server, service) {
     description: storytellingGuide.description,
     mimeType: 'text/markdown',
   }, async () => ({ contents: [{ uri: RESOURCE_URI, mimeType: 'text/markdown', text: await storytellingGuide.load() }] }));
+  if (!allowedTools) {
   server.registerPrompt('life_story_scene_start', {
     title: 'Develop a scene with the optional storytelling add-on',
     description: 'Establish initial story settings and human involvement separately, reuse explicit delegation, then model the world first (candidate worlds, their opening, implications and a route), then author outlook and character life trends, and prepare, review, and commit scenes within the agreed role.',
@@ -1131,6 +1138,7 @@ export function registerStorytellingAddon(server, service) {
     return { messages: [{ role: 'user', content: { type: 'text', text: `${chatInstructions}\n\n${thinkInTheModelInstructions}${said ? `\n\n${said}` : ''}${cast
       ? `\n\nThe modeled cast (data):\n${JSON.stringify(cast, null, 2)}` : ''}` } }] };
   });
+  }
   for (const [name, method, schema, description, readOnly, idempotent = true] of [
     ['life_story_feedback', 'prepareFeedback', storyFeedbackSchema,
       'Prepare read-only feedback for a human-led work from an exact graph/root or supplied text, with the author’s purpose and feedback focus. Returns unchanged prose, source and task hashes, declared attribution and scope, shared recursive exploration guidance and the human-author boundary. The calling LLM must read and assess; the tool gives no verdict, creates no persona or project, and changes no prose or model. ' + humanAuthorFeedbackInstructions, true],
@@ -1153,7 +1161,7 @@ export function registerStorytellingAddon(server, service) {
     ['life_story_purpose_review', 'preparePurposeReview', purposeReviewSchema,
       `Prepare exact rendered chapter/section text and two questions for you, the calling LLM: what is its purpose, and is it fulfilled in context? Answer using the returned reviewer instructions, considering anticipation, shock, adaptation and concrete author-model effects where relevant. Supply authorModelNodeId to read the selected author model from this exact graph. This read-only tool provides no verdict itself; your qualitative advice never blocks saving. ${editorialReviewGuidance}`, true],
     ['life_story_scene_prepare', 'prepare', scenePrepareSchema,
-      `Required storytelling workflow: automatically build or reuse overall life trends with life_story_life_trends for accepted-scene preparation; do not ask the user to fill a dossier. Supply its lifeTrendsNodeId and scene characterConnections. Automatically perform model-depth review and record it before preparation; supply the fresh modelDepthReviewNodeId. Exploratory candidates and drafts may be stored before this review or while it remains unresolved; unresolved findings still block scene commitment. Review again after consequential model or story-context changes. Missing, incomplete, unrelated, or out-of-interval life models fail preparation. When using an author model, supply authorModelNodeId and scene.authorApplication; author material stays separate from character/reader knowledge. Returns lifetime continuity, cast coverage, author application and disclosure checks alongside explicit character/reader timings. Does not infer knowledge or mutate graphs/worlds. ${authorModelInstructions}`, true],
+      `Required storytelling workflow: automatically build or reuse overall life trends with life_story_life_trends for accepted-scene preparation; do not ask the user to fill a dossier. Supply its lifeTrendsNodeId and scene characterConnections. Automatically perform model-depth review and record it before preparation; supply its modelDepthReviewNodeId. Exploratory candidates and drafts may be stored before this review or while it remains unresolved; unresolved findings still block scene commitment. The review keeps holding while the model grows and is revised between scenes; review again when the plan or context it read changes. Missing, incomplete, unrelated, or out-of-interval life models fail preparation. When using an author model, supply authorModelNodeId and scene.authorApplication; author material stays separate from character/reader knowledge. Returns lifetime continuity, cast coverage, author application and disclosure checks alongside explicit character/reader timings. Does not infer knowledge or mutate graphs/worlds. ${authorModelInstructions}`, true],
     ['life_story_scene_review', 'review', sceneReviewSchema,
       'Check an exact draft against a scene packet using complete caller-authored findings and cited read-back uses. First store the draft with life_story_author_record; record failed reviews there too. If selected, review the declared author application and narrator/focal-character boundaries without a stylistic quota. Verifies excerpts and declared knowledge boundaries; does not independently interpret prose or judge literary quality.', true],
     ['life_story_world_record', 'recordWorld', worldRecordSchema,
@@ -1171,6 +1179,7 @@ export function registerStorytellingAddon(server, service) {
     ['life_story_scene_commit', 'commit', sceneCommitSchema,
       'Recheck the exact scene packet, draft, and review hash, then atomically append prose and a linked Understanding Node review using the existing Rust narrative graph. Unknown/conflicting findings and declared knowledge leaks block this operation. Does not mutate world/model state or gate other tools.', false],
   ]) {
+    if (allowedTools && !allowedTools.has(name)) continue;
     // Lead with what the tool does, so a truncated listing still tells the tools apart; the intake rule follows once.
     const appendOnly = ['life_story_author_record', 'life_story_world_record', 'life_story_direct', 'life_story_life_trends'].includes(name)
       ? ' Add-only: graphHash may be any earlier revision of the story graph; the record goes to its newest head, and advancedFrom says so.' : '';

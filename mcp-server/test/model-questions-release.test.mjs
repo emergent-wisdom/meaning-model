@@ -8,7 +8,7 @@ import { modelQuestions, readOpenQuestions } from '../src/model-questions.mjs';
 
 async function setup(t) {
   const client = new Client({ name: 'model-question-release-test', version: '0.1.0' });
-  const env = { ...process.env, MEANING_MODEL_ADDONS: '' };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '' };
   delete env.LIFE_SIM_STATE_FILE;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL('../src/server.ts', import.meta.url))], env }));
   t.after(() => client.close());

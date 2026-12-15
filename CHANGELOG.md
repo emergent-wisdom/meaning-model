@@ -4,6 +4,549 @@ User-facing changes to the Meaning Model engine, MCP package, and bundled
 artifacts. Released entries use package versions and UTC publication dates;
 unpublished work stays under Unreleased. This is not a development transcript.
 
+## 0.24.0 — 2026-12-15
+
+- Install the matching engine and MCP package together. The server opens with 27 tools. Use the same add-ons as before for an existing construction.
+- The paper now follows the December Market Mind forecast through a change in the evidence. The separate research edition keeps the issued forecast alongside the later assessment.
+- Astra 6.3 at Persistent effort wrote the fourth *Book of Conditions* in one turn on a development build of 0.23. The paper describes the writer’s own corrections to the 92,989-word draft and the three tool defects the run exposed. The separate construction corrects the event references and preserves the prose.
+- The question replay script now finds the model at the exported graph head when the last edits are deltas. The source distribution includes the script, its tests and the replay guide.
+- The native installer check now enables `construction-archive` for its engine status call. With the default tools, use `life_saved_work_list` to check persistence. The installation guides list the add-ons for memory, feedback, replay and estimation.
+- Links to the manuscript now open the reader in the requested side or full view. Closing the reader removes the reading setting from the link.
+- The two Book import checks now pass the five-minute request timeout to the installed MCP client. Large imports could previously stop after one minute.
+- A short edit in a long manuscript no longer fails. The editor measured a request against the whole stored graph and refused any change once the graph passed 8 MiB. It now measures the request and the change it must store.
+- The viewer can open the history of a long construction. It used to hold every intermediate world in full and crossed its limit. The engine now supplies the stored changes and the viewer plays them forward. A single snapshot is still limited to 64 MiB stored and 128 MiB decoded.
+- `life_events_record` refuses an Event id that already names an Event at other dates. Use a new id for another occurrence, or give the existing start and end in `revises` to move the same Event with its links. Before this, the later Event silently replaced the earlier one.
+- A link with `read=full` opens the reader in the Space view as it does on the timeline, and long words wrap in the reader on a narrow screen.
+
+### Continuing a construction
+
+- When an Event, breadth review or carve revises a model and successfully rebinds its graph, the reply puts the two hashes first. The graph includes any notes written by the call. A supplied revision check uses that final graph.
+- The MCP tool `life_narrative_rebind` now asks before branching from a past graph revision. Use the current head to continue. Pass `allowBranch: true` for a deliberate fork. A retry of a successful request still uses its original receipt.
+- A compact note can show exact words selected in `data.bodyQuote`. In an unfocused return without a time, linked interpretations can fill unused space after the existing reminders. Full notes and stored histories stay intact.
+- In author mode, a long stretch in which all passages have identical links prompts a check for a change of scene or viewpoint. Shared links remain valid.
+
+### Reading a recorded history
+
+- In every mode, full and short `life_model_questions` reads can offer one optional `followThrough` question. It can point to an older reading at another scale, a possible consequence of a change, or shared words or dates worth checking. It leaves the model, open questions and revision requirements unchanged.
+- Across modes, `life_model_questions` can bring earlier thoughts back alongside current evidence, including changes in the same holder’s observations. Follow `focus.processId`, `focus.conceptId` or `focus.cutId` to explore wider processes, kinds, examples and recorded alternatives. The read uses the supplied revision and leaves the original questions, direct thoughts and stored records intact.
+- In a short `life_model_questions` read, each value now names its holder. When accounts disagree, the person a value describes and the person who believes it stay distinct. This is a display change. Existing histories need no conversion.
+- `life_model_questions` includes people with a visible life process in the general inventory even if they have no standard character template. This adds no biography questions and leaves storytelling discovery unchanged.
+- `life_people_record` takes either `born` or `observedFrom`. Use the latter when the history starts at a known time but birth is unknown. The life process then measures elapsed coverage. A separately attested age can be recorded on its own process.
+- Linking an Event to the same observation preserves its uncertainty, attribution and note. Correct a bounded estimate with `life_values_record` before connecting the Event. A passage can attach an existing observation without replacing it.
+
+### Reviewing evidence and settling forecasts
+
+- A review can now follow the evidence behind one question. When a reading, its events, or a component of a reviewed judgment changes, the question becomes eligible for review again.
+- A note about a single process now answers that process’s question. Other processes remain open.
+- In `life_events_record`, a forecast with a declared settlement rule takes an observed or inferred result. A correction names the previous result, the previous answer and the reason. The earlier event stays in the model.
+
+The third *Book of Conditions* was made with the 0.20.0 tool. The evidence review and forecast correction features came later. Their evaluation is separate from the construction of the book.
+
+### Prepared as 0.20.0
+
+**After a stretch of work the modeler asks itself where the model is weak: one wait, in every mode**
+- The review of areas and the checklist of the two trees waited in one place only: in a story, where a new
+  top-level part of the text began. A part can be any length, and a text may have none. In every other mode the
+  review was shown and nothing waited, so work that was going well passed it by.
+- The wait is now measured by the work done since the modeler last asked itself, and it is the same in every mode.
+  A stretch of text is 2,000 words, counted in the order the text was written, whatever parts it has. A stretch of
+  work on the model is ten revisions of it. The numbers set how often the modeler asks itself, never how deep it
+  goes: an area is answered with what was found, and `later` with a plan or `not_modeled` with the reason is an
+  answer as before.
+- **Text** (`life_passage_write`). The first passages of a text wait for every area of the review answered once,
+  for the checklist's additions to the model and, with the author add-on, for a thought of the author's. The
+  passages that begin each later stretch wait for one area answered since the newest stretch began, for the
+  checklist's additions since then and for the thought. A long chapter holds several stretches, and a text with no
+  chapters has them too. Stretches are read from the stored text, with no new stored mark: its passages are grouped
+  by the model revision each was written against, and the group that would take a stretch past 2,000 words begins
+  the next. One call writes 3,000 words at most. The reply says ahead of time what the next stretch waits for
+  (`stretch`, which was `nextPart`).
+- **Work on a model, with or without a text.** After ten revisions with no area answered, the next area of the
+  review leads every report, straight after where the pass stands (`leads` gives its place in `next`), and says how
+  many revisions are left. After ten more, what adds to the model waits until one area has been answered:
+  `life_values_record`, `life_events_record`, `life_people_record`, `life_series_record`,
+  `life_importance_record` and `life_model_revise` with `change`. Every read passes meanwhile, and so do
+  `life_carve_record`, `life_cause_record` and `life_breadth_record`, so an area can always be looked at and
+  answered. A write that changes what the model holds of the area the wait names passes too, whichever tool makes
+  it: it is the work the wait asks for. Without it an area the model holds nothing of could not be answered
+  `modeled`, and one that an earlier round left for later, with nothing added since, could be answered only as not
+  followed after all. So the order is the natural one: look, add there, then answer. One such write does not lift
+  the wait; the answer does. Here only the asking waits: the step down the tree stays a line of the report,
+  because holding the adding tools for it would refuse the calls that make it. A reply that carries no report
+  gives the line as `askYourself`.
+- **A return to work that is already there.** A round is the work of one server process on a model. For a model
+  that was here before the round began, the next area leads from the first report, and adding waits after ten
+  revisions in the round with no area answered. A text that was here before the round takes new passages or an
+  edit once every area has been answered in this round: this held in a story and holds in every mode now.
+  `life_revision_pass` step `model` waits for the review in every mode.
+- **Done.** A report's `done` is false, and its first line says that the pass is not done yet, while an area of the
+  review has not been answered in this round. What an earlier round left for a later one is named there as due.
+- The short form of a write reply keeps the leading line besides its first three lines, so the review never takes
+  the place of what the new values show.
+- The instructions, the storytelling guide and the refusals say "stretch" where they said "part". The review's
+  questions on the text and on the author ask about the latest passages and the text across its length, so they
+  read the same for a text with no parts.
+- **Could refuse where it did not before.** In every mode, also without the storytelling add-on: the first
+  passages of a text, until every area is answered once (three to eight areas, by what the model and the graph
+  hold); the passages that begin each 2,000-word stretch; a call of more than 3,000 words; new passages or an edit
+  of a text that was here before the server process started, until the whole review has been answered again; the
+  six adding tools after 20 revisions with no area answered, or 10 after a restart; the model step of a revision
+  pass. In a story, a chapter longer than a stretch now waits inside itself.
+- **Upgrading.** Stored models and texts need nothing. A client that read `nextPart` reads `stretch`. Work made
+  before this release meets the review as a new round on its first return.
+
+**Looking things up without reading the model whole**
+- An agent that needs something it recorded earlier had three reads: the outline, a process's values, or the whole
+  definition. None returned one record. In a whole first draft of 10 December the writer searched its own session
+  record 60 times instead: for the wording and answers of a series it wanted to extend, for the fields of a
+  relation it had to write by hand, and for an Event and a Cut by id.
+- `life_model_inspect` now looks things up. `ids` returns exact records whole, as the model stores them, each under
+  the name of its collection, with what it refers to and what refers to it; an id the model does not hold comes back
+  under `notFound` with the nearest ids. `text` searches every record by words and returns one line per match;
+  `from` and `to` keep the records of a span of time; `collections` lists one kind of record. These read every
+  collection of the definition: Events, Things, Cuts, relations, bindings, concepts, cause questions, and beside them
+  processes, what each is part of, dependencies and laws. A reply holds at most 36,000 characters and says how to
+  get the rest. The Events, Cuts and links that make up the readings of a series are counted in a search and not
+  listed; `series` reads them.
+- `series` reads the series of readings (`life_series_record`): whom each follows, its question, unit and answers,
+  every reading with its stretch of time and shares, and the stretches no reading covers. An empty list lists every
+  series, which `text` narrows.
+- The summary and the whole definition (`includeDefinition`, paged) are unchanged, for when all of it is wanted.
+- `life_series_record` extends a series the model holds by `series: { id }` alone: its question, unit, answers,
+  remainder and the answer it opens are taken from the model. A series the model does not hold still needs them, and
+  a reworded question under the same id is still refused, now saying that the id alone is enough.
+- `life_events_record` takes `realizes: { cut, answer }` on an Event: it is the drawn answer carried out, linked
+  from the Cut's Event as the realized continuation. This relation used to be written by hand with
+  `life_model_revise`. A Cut has one realized continuation, so an Event given later for the same Cut takes its
+  place, and the reply says which Event it replaced. `life_direction_draw` names the field in its next step.
+- `life_values_query` with `processIds` adds `about`: what each process is (its meaning, bounds, named states or
+  scale anchors, whom it is about, what it is part of).
+- Where an engine refusal names a missing or unknown field, it now says how to see a stored record of that kind.
+- `life_model_questions` lists a few positions and place histories, those that need attention first, and no longer
+  every one: a model with a hundred positions made one read 60,000 characters. `holds` gains `lookUp` (how to find a
+  part of the work again) and, with an author whose life is a model of its own, `author` with that model's hash.
+- `life_model_outline` listed, beside its text, the model basis of every note it showed: two hashes and a sentence
+  each, which on a long work doubled the reply past what one message holds (104,000 characters where the text was
+  45,000). It lists the first 12 and counts the rest; each note's line in the text still says its basis.
+- A repeated text's pointer named `life_context_reset`, which the lean core does not offer. It now names a read the
+  surface has.
+- The short tool descriptions of the lean core grew from 5,945 to 6,339 characters, to name these forms.
+- **Upgrading.** Stored models need nothing. Nothing here refuses what was accepted before.
+
+**The viewer on saved work**
+- `meaning-model-mcp --viewer` opens the viewer on saved work with no assistant connected. It copies the store
+  named by `LIFE_SIM_STATE_FILE`, reads the copy, prints a local link and stays until it is stopped; the store
+  itself is never opened, so it can run beside a server that is working. `--scopes=a,b` gives the scopes to read
+  with (default `author`) and `--graph=<graphHash>` one exact revision in place of the newest saved work.
+- A note about records of the model (`life_understanding_record`) is recorded against the model as it is now: where
+  the model was written to after the graph was bound, the graph is bound to the newest revision first, and the
+  reply says so under `rebound`. `exactRevision` keeps the graph given.
+
+**One tree of processes**
+- A person recorded with `life_people_record` has their life as a process too: `<person>.life`, the person's age,
+  with each of their processes filed under it by a decomposition edge. What the person template lays out (the slow
+  processes, the inner carve, the relationships) is filed as parts of the life; a process of the person's own sits
+  there by a membership view.
+- A process opened by `life_values_record` with no parent named is filed for now, by a membership view, under its
+  subject's life, or else under the whole: the seed's root process, or the one process with nothing above it that
+  already has parts. Where a model has no such whole, nothing is filed, and the report's line about processes with
+  nothing above them asks for it as before.
+- A membership view says where a process sits for now. Naming a parent for it (`process {parent}`) files it there
+  under the same edge id, where that used to be refused; an edge that divides a whole into its parts is still
+  moved only by `life_model_revise`. Filing the whole under a process that sat under it for now makes that process
+  the new whole.
+- The values report names what sits directly inside the whole for now and asks what each is part of, or which
+  whole between connects several of them. The line is shown when the list changes and on every third revision.
+  Where they belong directly inside the whole, `life_breadth_record` with the candidate `tree:loose` records why,
+  and the line stays away until half as many again sit there, and at least two more.
+- The seed's root is known as the whole by its reference frame as well as by its id, so the id can be changed.
+- `life_model_register` called with a `requestId` alone registers nothing and returns the seed to fill in, so a
+  model in the lean core has its one root from the first write.
+- The line about processes with nothing above them is shown from two such processes, where it took four.
+- A process filed by a membership view is not added up with its parent's parts. `life_carve_record` gives it back
+  as a part to file, where it used to say to move it by a revision. A life's age is left out of the time schedule,
+  the Events passed over, the colliding numbers and the least a person needs.
+- **Upgrading.** Stored models need nothing and are changed only when written to: a person recorded again gets
+  the life process and the links then.
+
+**What exists and where: Things, places and positions with the small Event tool**
+- A whole first draft of 10 December held 19 people and nothing else that exists: no other Thing, no place,
+  nothing with coordinates, and no Event that happened anywhere. The grammar had all of it, and only a whole-model
+  revision could write it: `life_events_record` gave every Event no region.
+- `life_events_record` takes `things`: what exists that is not a person, each with a `label` and a `kind` (place,
+  institution, household, machine, document, object, or your own word), an optional `start` and `end`, and `within`
+  for the larger Thing it is part of. A Thing is a referent with a lifecycle Event; a Thing within a Thing is the
+  containment of those Events. With no span of its own a Thing lasts as long as what it lies within, or as the
+  world. A call may give Things alone.
+- A place is a Thing of kind place. It may declare a `frame`, in words (where the origin is and which way x and y
+  run), with a `unit` (default m). An Event takes `place`: it is bound to the place (`located_in`) and carries the
+  place's name as its region.
+- `at` says where someone or something stands, as `[x, y]` or `[x, y, z]`: on a Thing, in the frame of the place it
+  lies within; on an entry of an Event's `people` (which may name Things too), in the frame of the Event's place. It
+  is stored as a position that does not move, bound to who stands there for that interval. Coordinates with no frame
+  to measure them in are refused, with what to give. An Event in a place with a frame, and nobody placed, gets one
+  pointer asking where each one stands.
+- The open question about moments with no place asked only about Events that carry Cuts, and readings made with
+  `life_series_record` are not such Events, so it never came up. It now also asks about every Event someone takes
+  part in, and names the fields that record a place.
+- A position is a placement, not a process followed over time: the tree of processes, the outline and the count of
+  what a saved work holds leave positions out and say how many there are. In the viewer's space view a position is
+  named by who stands there and carries its place.
+- In the review of areas, a person who weighs causes of their own (`life_cause_record` with the person as holder)
+  counts as holding a view of their own, and the area names the tools that record one. An area read from the
+  Understanding Graph says that its answer needs `graph`.
+- **Upgrading.** Stored models need nothing. The reply of `life_events_record` adds `things` and `positions` only
+  when a call records them.
+
+**The review of areas, and what is left for a later round**
+- The checks after a write each look at one thing: one process, what no process follows, the tree read whole. None
+  asks whether a whole kind of thing is missing. The draft above passed them all.
+- The review of areas asks that, of the whole model: places and where everything is; Things that are not people;
+  people across their whole lives; what each person believes and what lies between them; the world beneath; and,
+  read from the Understanding Graph, your own thinking, the text against the model, and with the author add-on the
+  author. For each it says what the model holds, counted, asks what a count cannot show, and names the tool to look
+  with and the tool that records it. The modeler looks into it; the counts answer nothing by themselves.
+- `life_model_questions` returns the review whole (`review`). The report of a write names the next area, one write
+  in three, while any area is unanswered or was answered in an earlier round.
+- An area is answered with `life_breadth_record`, candidate `area:<key>`: `reason` says what was found, and the
+  answer is `modeled` (the model now holds it; refused while it holds none of it), `later` with `plan` (what will be
+  added there in a later round), or `not_modeled` with why it is not followed. With `graph`, an answer left for
+  later is also a question note there. Nothing is counted towards a quota.
+- What is left for a later round is the plan the next round starts from. A round is the work of one server process
+  on a model. On return, `life_model_questions` lists the plan under `holds.leftForALaterRound`, the review marks
+  each earlier answer as an earlier round's, and what was left comes first. Leaving the same area for later again
+  with nothing added there is refused, with the two ways on: add to the model there, or say why it is not followed
+  after all.
+- **In a story these wait** (the storytelling add-on; in every other mode the review is shown and nothing waits).
+  The first top-level part of a text waits for every area answered once. Each later part waits for one area looked
+  at and answered since the part before. A text from an earlier round takes new passages or an edit once every
+  area has been answered in this round. `life_revision_pass` step `model` waits for the same, and its steps name
+  the areas and what was left.
+- **Upgrading.** Stored models need nothing. A story draft made before this release meets the review as a new
+  round on its first return: every area is unanswered, and its text waits for them.
+
+**In a story, the people are held to the least a life needs**
+- In a story the report said in every reply how many people lacked the least a life needs, and that they come
+  first. Nothing waited on it. In a whole first draft of 9 December the line was shown 58 times and all 16 people
+  still lacked it at the end: for fourteen, what they want, expect, fear and feel was read once and never followed
+  over the life. The text was thin in the same places.
+- While any person lacks the least a life needs, the first passages of a new top-level part (`life_passage_write`)
+  now wait until one person has been given it since the newest part was opened. A carve no longer stands in for a
+  life while a person lacks it. So that the lives do not crowd out the world, two parts in a row do not open
+  without an addition to the tree that is not a life, while the checklist asks for one. When every person has the
+  least, the earlier rule holds again. The reply to a passage write says it ahead of time (`nextPart`).
+- In a revision pass (`life_revision_pass`), step `model` used to pass as soon as the model had changed at all: one
+  value was enough. In a story it now also waits until every person has the least a life needs, by the coverage
+  report's own count, and a `modelUnchangedReason` does not stand in for them. Step `notes` says so ahead of time,
+  with the count (`simulationGaps.peopleLacking`).
+- Outside the storytelling add-on nothing changes: the people check names who lacks what and holds nothing.
+- **Could refuse where it did not before.** A story whose model holds people who lack the least a life needs: its
+  next chapter, and the model step of its revision pass. A referent recorded as a person that is not one (an
+  institution, a machine) is counted among the people; record such a thing as a Thing.
+
+**With an author, a new part of a text waits for a thought of the author's**
+- With the author add-on, the author was joined to a text once, before any of it was written (the `author_reader`
+  stage). After that nothing tied what the author thinks to what was written: in the stored graph of a whole draft
+  of 8 December no passage named a note, and no note of the author's was joined to any part of the text.
+- The first passages of a new top-level part now wait until one of them draws on (`inspiredBy`) a note that is tied
+  to a record of the author's life and that no passage has drawn on before. A note is tied to the author's life when
+  it is about (in any relation) a record of the life model the author's record names, in any revision of that
+  model; or, when the author is a person of the model the graph is bound to, about a process of theirs, its values,
+  an Event of their life or one they take part in, or a Cut read on such an Event. The author as a referent and the
+  life model as a whole tie nothing. Who holds the note is not asked.
+- Each part then has one path from its text, through what the author thought, to the life the thought came from.
+  Nothing is judged but whether that path exists: not what the thought says, and no number of thoughts. Where the
+  author's life cannot be read and the author is no person of the bound model, nothing waits.
+- The refusal is the same one that names what the part waits for from the model, and says how such a note is
+  recorded. The reply that records the `author_reader` stage says it ahead of the first part, `nextPart` says it
+  ahead of each later one, and the author instructions say that the thought shapes what a part notices, chooses and
+  leaves unsaid: the text itself need not speak of the author.
+- This refuses text that was accepted before, with the author add-on only.
+
+**A new part of a text waits for the model's checklist**
+- The first passages of a new top-level part (`life_passage_write`) wait until the model has gained an addition in
+  answer to the questions its values report asks, since the newest part of the text was opened. While the report
+  asks about the tree of processes, the addition is to the tree. A division is a carve with two or more parts
+  followed over time (or, carved as the answers of one Cut, a series with those answers read over two or more
+  stretches), or a person given the least a life needs. The other additions to the tree are a process followed over
+  time under which two or more processes are filed that had nothing between them and the top, when it is a process
+  of something that exists in the world (its subject) or a part of a recorded carve; a new whole opened with parts
+  that are followed over time; and a process named by a `modeled` answer to the breadth check or the whole-tree
+  review that has come to be followed since. A count or a list of what is filed under it connects nothing.
+- While the report asks where something can be divided (in a story, who lacks the least a life needs; the deepen
+  check; the divisions with no recorded carve), two parts in a row do not open without a division. A process
+  already divided by filing processes under it counts once that carve is recorded. Followed over time means values
+  at two or more dates, or levels in two or more Events.
+- While the report names an Event whose causes nothing weighs (the cause check), a part waits as well for the causes
+  of an Event weighed with `life_cause_record` since the newest part was opened. Neither stands in for the other: an
+  addition to the tree does not answer the cause check, and causes weighed do not answer what is asked about the
+  tree. A dependency between processes answers neither.
+- A reason to add nothing (`keepWhole`, `not_modeled`) settles its question and opens no part, and more dates,
+  Events or readings are no addition. Nothing is counted but whether one addition exists: no depth, no number of
+  processes. When the report asks nothing, nothing waits. The refusal comes before anything is written, names what
+  opens the part and quotes the questions as the report words them. A part that waits for more than one thing is
+  refused once, with all of them named.
+- This holds for every text written with `life_passage_write`, not only stories. A text with one top-level part, or
+  with its passages directly under the document, is never held. In a run of 8 December a writer was asked the
+  deepen check 26 times and the breadth check 31 times while writing twelve chapters, and answered with one carve.
+- The reply to a passage write says ahead of time what the next top-level part would wait for (`nextPart`), all of
+  it in one line.
+- The storytelling instructions say that the text itself never mentions the model, its processes or the tools.
+- The short description of `life_cause_record` on the core surface said it records causal links between Events or
+  processes. It now says what the tool does: it weighs the causes of an outcome Event against a contrast, by reading
+  the outcome as it was and without each cause.
+- The values report has a cause check among the lines the short form of a reply keeps: the most important outcome
+  whose causes nothing weighs, in the words `life_model_questions` already asked it in.
+- The whole-tree review and the refusal say where a gain is often missed: a person's whole life before the work
+  begins, how an ordinary person spent an ordinary day at that time and place, what led to an Event the work takes
+  as given.
+- Required Author Mode asks that the author be drawn, not picked: three or four different lives that could have
+  written the work go into one Cut (`life_series_record`), one is drawn (`life_direction_draw`), and that life is
+  modeled. The description of `life_story_author_record` says so too. Nothing refuses an author who was not drawn.
+
+**A lean core by default**
+- The server starts with 27 tools where it started with every tool. They register and revise a model; record
+  values, series, Events, people, carves, causes and draws; keep notes and your own text in the graph; answer the
+  breadth check and the whole-tree review (`life_breadth_record`); and read the model back (`life_model_questions`,
+  `life_model_inspect`, `life_model_outline`, `life_values_query`, the viewer). The complete
+  instructions are read with `life_modeling_read`. No tool was removed: the others come with an add-on named in
+  `MEANING_MODEL_ADDONS`. `MEANING_MODEL_SURFACE=full` offers them at once, with the story, alien and forecasting
+  tools still named as add-ons, as in 0.19.0.
+- The add-ons, each off on the core unless named:
+  - `storytelling` adds no tool on the core. It makes `life_passage_write` wait for the author and the route and
+    show the model's largest jumps, as described below.
+  - `author` adds `life_story_author_record` and `life_story_world_record`, and `route` adds
+    `life_story_world_record`. Each can be named alone.
+  - `storytelling-pipeline` adds the story tools of earlier releases (`life_story_*`): the staged way that holds
+    the prose until the lives are deep, scene review, story chat and `life_story_feedback`.
+  - `construction-archive` adds `life_modeling_context`, `life_engine_status`, the validation and export of a
+    model, the graph's register, revise, batch and query tools, grounding, reviews, and the export, import and
+    replay of a whole construction.
+  - `memory` adds the `life_memory_*` tools, `lenses` the `life_lens_*` tools, `estimation` the estimation and
+    writer-contract tools, and `legacy-world` the world, candidate and trajectory tools.
+  - `alien` and `forecasting` are as before. `revision` is new and described below.
+- **Upgrading.** A client set up for 0.19.0 that calls a tool outside the core finds it missing. Name the add-on
+  that holds the tool, or set `MEANING_MODEL_SURFACE=full`. Stored models and graphs need nothing.
+
+**Notes tied to dated values**
+- A note in the graph can be tied to a dated value of a process (a `value_series` anchor) with the reason why, and
+  a note can be nested under another (`parentNodeId`). `life_revision_check` names the notes whose value has since
+  changed, and `life_understanding_read` comes back into a graph by its open questions, tensions, hypotheses,
+  predictions and decisions. A graph that uses such an anchor needs version 0.20.0 or later. Models and graphs made
+  before keep their hashes.
+
+**A third Book and a revision pass**
+- A third *Book of Conditions* is included as `examples/book-of-conditions-third/` and
+  `output/pdf/the-book-of-conditions-third.pdf`: the PDF, the manuscript, the complete
+  construction (275 graph revisions, 195 model definitions), the task, a publication manifest and an import check.
+  Claude Opus 5.5 made it on this release, on one commit, in three turns: the task, `Continue.`, and `Continue.` In
+  the second and third turns the writer opened the revision pass below by itself, with two and then three readers
+  it started. The second Book stays published beside it.
+- New revision passes attribute reports to the readers named by the caller and preserve the submitted text.
+  The tool counts submissions without claiming that it verified a reading or a word-for-word transcription.
+  Existing constructions, including the third Book, retain their original citations and hashes.
+- The second Book's import check starts the server with the full tool surface. On the lean core it asked for tools
+  the default surface no longer offers and failed at its first call.
+- A simulation-first revision pass can be run from the tool. `MEANING_MODEL_ADDONS=revision` adds
+  `life_revision_pass`, off unless named, in four steps (`open`, `notes`, `model`, `close`). `open` writes one file
+  for fresh readers that the caller's own harness starts. `notes` keeps the reports as submitted in the graph and
+  returns the open questions and the task to deepen the world model before editing text. `model` waits for the
+  review of areas and, in a story, for every person to have the least a life needs. On a changed model it runs
+  `life_revision_check` and returns up to 20 affected passages and 12 affected notes. On an unchanged model it
+  records a required `modelUnchangedReason` and skips the check. Where a note conflicts with the model, the model
+  decides. `close` counts what changed in both the model and the text. The tool starts no
+  reader and judges nothing; with no way to start a reader the pass is recorded as having had none. One pass is open in
+  a folder at a time. With the add-on on, the server's instructions and first-return `holds` note name the pass, and
+  `life_model_questions` says under `holds` whether a pass is recorded on a text.
+- **A revision begins in the model, and the questions about processes say what is there.** The opening instructions
+  are those of the lean core, unchanged. `life_model_questions` asks early about a person whose processes no Event
+  moves (`formative-missing`). It no longer says that a process with dated values holds only a starting value
+  (`process-unobserved`), and asks apart about a process whose values change while no Event moves it
+  (`process-unmoved`), naming the largest change of each. It no longer calls a `life_people_record` process empty when
+  Events move it (`process-empty`). The people check requires at least one Event that moves a person's processes, so a
+  life of values with nothing that happened in it is not complete. `life_narrative_edit` says once, at the third text
+  edit in a row with no change to the model, that a change of meaning begins in the model (`simulationCheck`); it says
+  so again only after the model has changed.
+- `life_values_record` is described whole again. Its description passed the 2,048 characters a client keeps in
+  0.19.0 and was shortened by rule, and the rule took the `?` of an optional field, as in `{time, value, lower?}`,
+  for the end of a sentence and dropped the text before it, so the shapes of a dated value and of a level were
+  missing from what an agent was shown. A description shortened by rule is now the opening of the complete one, word
+  for word, and a test holds it to that.
+
+**Work goes in passes**
+- The one statement of when to stop, given in the server's instructions, start-here, the modelling protocol and the
+  storytelling guide, now says to work in passes and rest between them. A pass is one stretch of work with one aim,
+  small enough to go deep in; a large work is many passes, and no pass aims at the whole of it. A story's first
+  passes write no prose (the author as a whole life, then the world and every person in it as a whole life); after
+  them a pass is a scene or a chapter. When a pass is done the agent stops, reports, and leaves the rest for another
+  pass, which begins by reading what the saved work holds (`life_model_questions`). Before, a story's pass was done
+  when "the agreed prose" was delivered, so a whole book could be one pass. What a pass is measured by is unchanged.
+
+**An author is a whole life before the first page**
+- With the `author` add-on, `life_passage_write` waits until the recorded author is a whole life; before, it waited
+  only until an author was recorded. The author is measured in the life model their record names, by the least every
+  person in a story must have: the nine slow processes with values over time, a process of their own, an Event that
+  moves their processes, and readings across the life of what they want, how they see its fulfilment, what they see
+  as threatened and what they feel. The refusal comes before anything is written and names what the life lacks, the
+  model it is in and what to do: deepen the life, record the `author_reader` stage again with the new
+  `lifeModelHash`, and send the passages again. The author's line in every reply to a passage then says how many
+  questions that life leaves open, with the hash to read them by (`life_model_questions`). Without the add-on nothing
+  changes.
+- **Upgrading.** The next passage written into a document whose recorded author is below that measure is refused
+  until the life meets it. Edits of text already written (`life_narrative_edit`) are not held.
+
+**A short reply to a write**
+- A write used to come back with the whole coverage report and eight open questions, 12,000 to 22,000 characters
+  each time. In a story run of 24 November a writer on Opus 5.5 answered that by batching its work into a few very
+  large calls of raw model changes. A write now replies in short form: every count, the report's first two
+  directions whole (where the pass stands, and what the new values show), every contradiction, and three of the open
+  questions; the same values write came to 3,700 characters where it had been 22,000. Nothing is dropped from the
+  model. `life_model_questions` returns the whole report and every question, and `MEANING_MODEL_REPLIES=full`
+  restores the long replies.
+- The short form also keeps every line of the report that points down the two trees, wherever it stands: the
+  processes with nothing above them, what sits under the whole for now, the deepen check, the breadth check, the
+  whole-tree review, the divisions with no recorded carve, and the coarsest stretches of time. The replies of
+  `life_events_record`, `life_people_record` and `life_series_record` carry the line about divisions with no
+  recorded carve as well.
+
+**A thought goes in as small as it is**
+- `life_events_record` says what happened: many Events in one call and one model revision, each with a label, a
+  start and an end, who took part, the processes it moved (a value at its start and at its end), the Events it
+  follows from, and what a person concluded from it, stored as a note in the graph. No model records by hand.
+- `life_series_record` takes several series in one call (`many`), each with its own subject, as one revision, so the
+  inner lives of a whole cast go in at once. The single-series form is unchanged.
+- `life_people_record` says who someone is, across their whole life: many people in one call and one model
+  revision, each a referent with a life from birth to death or to the end of what is modelled. By default each gets
+  the nine slow processes of a life as 0 to 10 scales held inside the life, an Event for the Cuts of their speech,
+  and a starting carve of how they respond (trust, safety, worth, agency, feeling, self-image), with first guesses of
+  their values in compact pairs and the relationships that mattered as processes of their own. Recording a person
+  again adds to them. Five people come back in under 5,000 characters; a scaffold of fifteen people had come to
+  316 KB. A person recorded this way, given values, counts in the coverage report's people check as a scaffolded
+  person does.
+- The open questions ask of a principal whose processes have values and whom no Event moves which Events made them,
+  and of a principal whose way of responding nothing follows how they respond. Neither changes when a pass is done.
+- `life_passage_write` puts your own text into the narrative graph in small passages, each linked to what it tells.
+  In the story run of 24 November the writer kept each chapter in a file and brought it in with
+  `life_document_import`, which is for a text someone else wrote: the chapters became source segments cut by byte
+  count, left out of the manuscript, with eight links for one chapter and none for the next. A passage (one to three
+  paragraphs that do one job) now goes under its part (a chapter, a section, a scene; a part may hold parts), linked
+  to the Events it tells, the people and processes it shows and the notes it draws on, in one graph revision. The
+  passages render in order, `life_revision_check` names them when an Event they tell changes, and
+  `life_narrative_edit` splits and moves them. The reply gives the passage ids, their word counts and a few
+  questions from the model. `life_document_import` now says it is for a text you did not write.
+- Text can start its own graph: `life_passage_write` takes `modelHash` with `document {id, title}` in place of a
+  graph, so no graph is registered by hand. A part's title renders as a heading before its passages. Its reply asks
+  one question for each Event and person about what the passage changed. `life_events_record` takes a person by the
+  name `life_people_record` made their id from.
+
+**Writing and modelling alternate**
+- Going back into the model between scenes costs no review. A depth review recorded with
+  `life_story_model_depth_record` keeps authorizing scenes on later revisions of its model while every model record it
+  read is still there. Before, any change to the model made it stale, so a writer who guessed one new value had to
+  review again before the next scene, and writing on a model that stood still was the cheapest path. What the review
+  read in the story (the plan, the dossier and the context) is held exactly as before, and a review that cited a model
+  path outside any record still holds for its exact model only.
+- A scene commit's reminder asks what the scene changed: a value at that moment for the processes of everyone
+  present and of what the scene touched, with `life_values_record` and `life_series_record`, guessed where it is not
+  known; a new process for anything the scene showed changing that none follows; and, for a person, a place or a thing
+  the model holds only as a sketch, the whole of it sketched first.
+- The storytelling guide says at the scene step that writing and modelling alternate: the large lines and every
+  person's whole life are sketched first, a scene is written from the model's state, what it changed is guessed back
+  into the model, and the next scene is read from the world as it then stands.
+- A passage can carry what its Event changed and what someone concluded from it: `changes` and `concluded` on
+  `life_passage_write`, with the meaning of `moves` and `concluded` in `life_events_record`. One call then stores one
+  model revision for all of them, binds the graph to it, writes the conclusions as notes and then the passages, and
+  replies with the new `modelHash`. In a story run of 25 November a writer wrote seven chapters as passages and went
+  back into the model once; every reply asked what each scene had changed, and it never answered.
+- The reply to `life_passage_write` shows the world at the moment just written instead of asking: where each person of
+  the passages stands then (a few processes with the value held and since when, and a decision still open), the
+  Events nearby that no passage tells yet, and how many passages were written since the model last changed.
+- A link that cannot be written no longer costs the prose. An unknown person, process, note or Event among others, a
+  value outside a process's bounds or a state it does not have is left out and named under `leftOut`, with the fix,
+  and the passages are written. A passage that tells only unknown Events and gives no reason is still refused. In the
+  same run one unknown process id sent a 2,500-word chapter back to be written again.
+- `life_passage_write` writes against the model as it now stands. Values, people or Events recorded without a graph
+  move the model and leave the graph bound to the revision before them; the passage tool then binds the graph to the
+  newest revision on that line first. A passage can tell an Event recorded a moment ago without a rebind, and what it
+  changes is a revision of the newest model, so it no longer starts a second line of the model behind work recorded
+  since. Every reply names the `modelHash` the graph is bound to, which is the hash the next model write builds on,
+  and says in one line when the graph was behind. Editing a graph without the scope its notes are under now says which
+  `accessScopes` to give.
+- The opening instructions and the opening of the start-here guide are as released again: the process breakdown sets
+  the least depth every model must reach, with conceptual decomposition recorded by `life_carve_record`. An earlier
+  wording on this branch had replaced that with "this is not a procedure to follow"; a writer given it made no author
+  and used decomposition once in a whole novel.
+- With the storytelling add-on on, `life_passage_write` also waits for the story's route (the `route` stage of
+  `life_story_world_record`), which the tool already ties to the model's largest jumps: the largest shifts in what a
+  person wants, expects or feels, the shocks that change the most, the least certain decisions. Each reply then shows
+  the largest jumps no passage tells yet, and names a passage that tells an Event no part of the route renders. A
+  story is a consequence of the model; in two runs of 25 November the writer decided each chapter, wrote it, and
+  recorded what moved afterwards, because the passage tool let it.
+- With the storytelling add-on on, `life_passage_write` writes no text until the document's author is recorded (the
+  `author_reader` stage of `life_story_world_record`), and each reply leads with the author beside the people of the
+  passages: who they are, why they write this story and what they are figuring out by writing it. A call with
+  `modelHash` and `document` and no passages only starts the document, so the author can be recorded first. Without
+  the add-on nothing changes. In a story run of 25 November the writer put a whole novel in through
+  `life_passage_write` and never made an author; the story steps would have asked for one, and this tool did not.
+- `life_direction_draw` records a draw without a rebind by hand. A graph bound to an earlier revision of the model is
+  bound to the drawn one first; a graph already bound to a later revision that holds the same Cut records the draw
+  against that revision; `record.graphHash` may be an earlier revision of the graph; `record.rootId` defaults to the
+  graph's one document root; and draws sent together are recorded one after the other. In a story run of 25 November
+  the writer rebound the graph by hand 19 times before draws, and two draws sent together split the graph.
+- `life_people_record` no longer refuses a whole call for one thing it cannot write. A relationship that names no one
+  person, a value outside its scale, a second value at one time and a value for a process the person does not have
+  are left out and named under `leftOut`, and the people are recorded. A person is found by their recorded name, and
+  by part of it when only one person fits. In the same run one relationship that named a person by her name, where
+  her id was her own, sent a 21,000-character call back to be written again.
+- `life_narrative_save` writes a document's text from the graph to Markdown files: the whole document and one file
+  for each top-level part, numbered in reading order. `saveTo` on `life_passage_write` does it in the same call. A
+  later save replaces only files it wrote that were not changed since, and leaves any other file as it is. In the same
+  run every chapter was sent twice, once as passages and once as a file.
+- `life_people_record` shows the inner layer in its own shape: its description carries a complete example call whose
+  values guess two or three inner processes beside the slow ones, and the reply says, once for each person and only
+  when it is true, that nothing yet says how they meet what happens to them. The questions about values that start
+  late in a life are gone.
+
+**The numbers come before the text**
+- The model's jumps now read plain numbers. They were read from Cuts alone (shifts in what a person wants or feels,
+  shocks, close decisions, divergent readings), so two recorded values meeting were seen by nothing. In a story run
+  of 25 November the cost of a page of tables by hand fell from 4.5 to 3 shillings while the cost by the engine rose
+  from 5 to 9; the office shelved the engine there, the book got one of its best lines, and no jump named it. Four
+  collisions are jumps now, each in the shape every jump has: two values whose order changes (`crossing`); one value
+  rising while another falls in the same stretch (`opposite`); one person or thing arriving at the top of one defined
+  scale and the bottom of another at once (`extremes`); and, where the graph's draws are given, a draw that landed on
+  its least likely answer (`draw`).
+- Values are read against each other only where the model relates them: about one subject, filed under one parent,
+  one relationship from its two sides, or one measure about two subjects the model has meet in an Event. A change of
+  order between two subjects counts only where both values move, so one person's loss is not told once for everyone
+  it passes. A value read off the line between two recorded values is given as "about". A collision no Event carries
+  says "No Event holds this yet", so it can be recorded as something that happened.
+- The largest jumps keep a third of their places for these collisions, since the sizes of different kinds of jump
+  are not on one scale. `life_model_questions`, the story route and the passage replies show them as they show the
+  others. A route that was accepted before is accepted now: it is asked why only where it renders none of the
+  largest jumps and none of the largest read from Cuts.
+- `life_model_questions` with `at` returns what is colliding at that moment (`colliding`), and each person's state
+  there now carries how they speak then (`speech`): the latest reading of the registers under the Event that holds
+  their speech, with the note recorded on it. With `moment: true` the reply is only that, in short form: what is
+  colliding, and each person in a few lines (the values nearest a change first, and how they speak). For two people
+  of that run's model the whole read is 65,000 characters and the short one 3,200, small enough to ask before each
+  moment is written. In that run the registers of four people were recorded and none reached the page.
+- The reply to a write no longer computes the jumps it does not show.
+- Collisions reach the writer cleanly when numbers are recorded and while passages are written:
+  - A broad top-level umbrella parent (the root `world` process, or an unsubjected root whose children are themselves
+    parents) now pairs its children only where they share an empirical unit, so background trends in different units
+    (such as cholera deaths against the bank rate) are no longer reported as collisions while a single thing with many
+    leaf measures, same-unit siblings, focused sub-parents and same-subject pairs still are.
+  - Empirical value series now floor their move scale at half their peak magnitude, so a nearly flat series (such as
+    1.10 to 1.13) cannot pass for a sharp move.
+  - `life_passage_write` looks past the top five jumps before filtering out told ones, drops Event-less collisions
+    whose stretch ended before the story's current horizon so pre-story backdrop cannot sit in every chapter's reply,
+    and prefers untold jumps within or ahead of the route's start over earlier backstory.
+  - `life_values_record` (in its second direction, keeping the guess cue and dropping to one collision when needed to
+    stay whole in short form) and `life_events_record` (under `events.colliding`) now surface up to two plain-number
+    collisions involving the processes and stretch just recorded, narrowing to the written processes before the pair
+    cap so large casts are never cut off.
+
 ## 0.19.0 — 2026-11-11
 
 **The grammar's six forms in the tool**

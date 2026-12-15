@@ -29,6 +29,13 @@
 /examples/book-of-conditions/story.log
 /examples/book-of-conditions/story.out
 /examples/book-of-conditions/story.pdf
+/examples/book-of-conditions-third/story-body.generated.tex
+/examples/book-of-conditions-third/story.aux
+/examples/book-of-conditions-third/story.fdb_latexmk
+/examples/book-of-conditions-third/story.fls
+/examples/book-of-conditions-third/story.log
+/examples/book-of-conditions-third/story.out
+/examples/book-of-conditions-third/story.pdf
 # Private editorial notes stay in this local development checkout.
 /paper/BRIEF-*.md
 /paper/CLAIMS-LEDGER.md

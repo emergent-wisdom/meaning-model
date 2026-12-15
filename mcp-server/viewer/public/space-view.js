@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { cameraState, restoreCamera, spaceFrameIdentity } from './live-viewer.js';
 import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
-import { proseUnit } from './inspector.js';
+import { renderReaderBlocks } from './reader-markdown.js';
 import { createWalker } from './walk-controls.js';
 import { onPlainClick } from './pointer-click.js';
 import { spaceModel, positionAt, presentAt, timeSpan, planeOf, lifeLocations, locationSequence, spaceConnections, spatialRecordText, resolveSpaceSelection, spaceToViewerTime, viewerToSpaceTime, placedEvents,
@@ -76,16 +76,30 @@ export function showSpace(data, { host, tools, detail, surface, onSelect = () =>
   // The same bottom controls and reader belong to whichever representation is active.
   const playButton = document.getElementById('play'), track = document.getElementById('track'), fill = document.getElementById('fill'), clock = document.getElementById('clock');
   const reader = document.getElementById('reader');
+  const units = data.story?.units ?? [];
   function renderStory() {
-    const units = data.story?.units ?? [];
-    document.getElementById('reader-body').replaceChildren(...units.map((unit) => { const article = proseUnit(String(unit.text ?? '')); article.dataset.nodeId = unit.id; return article; }));
+    renderReaderBlocks(document.getElementById('reader-body'), units);
     document.getElementById('reader-status').textContent = 'Full story · Complete manuscript'; document.getElementById('reader-scroll').scrollTop = 0;
   }
+  function showStory(open, full = reader.classList.contains('full')) {
+    if (open && reader.hidden) renderStory();
+    reader.hidden = !open;
+    reader.classList.toggle('full', full);
+    document.getElementById('reader-full').textContent = full ? 'Side view' : 'Full view';
+    try {
+      const url = new URL(globalThis.location.href);
+      if (open) url.searchParams.set('read', full ? 'full' : ''); else url.searchParams.delete('read');
+      globalThis.history.replaceState(globalThis.history.state, '', url);
+    } catch { /* The reader still works if address changes are unavailable. */ }
+  }
+  // A chosen view can open directly in Space without loading the timeline.
+  const search = new URLSearchParams(globalThis.location?.search);
+  if (search.has('read') && reader.hidden && units.some((unit) => unit.text?.trim())) showStory(true, search.get('read') === 'full');
   const ownAction = (id, action) => document.getElementById(id).addEventListener('click', () => { if (active) action(); }, { signal: abort.signal });
-  ownAction('read', () => { reader.hidden = false; renderStory(); });
+  ownAction('read', () => showStory(true));
   ownAction('reader-start', renderStory);
-  ownAction('reader-close', () => { reader.hidden = true; });
-  ownAction('reader-full', () => { reader.classList.toggle('full'); document.getElementById('reader-full').textContent = reader.classList.contains('full') ? 'Side view' : 'Full view'; });
+  ownAction('reader-close', () => showStory(false));
+  ownAction('reader-full', () => showStory(true, !reader.classList.contains('full')));
   ownAction('reader-download', () => {
     const markdown = `${(data.story?.units ?? []).map((unit) => String(unit.text ?? '').trim()).filter(Boolean).join('\n\n')}\n`;
     const link = element('a'); link.href = URL.createObjectURL(new Blob([markdown], { type: 'text/markdown;charset=utf-8' })); link.download = `${String(data.title ?? 'story').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'story'}.md`;
@@ -95,7 +109,11 @@ export function showSpace(data, { host, tools, detail, surface, onSelect = () =>
   // What the details panel shows, so a second click on the same thing closes it.
   let shown = null;
   let letGo = () => { shown = null; if (!detail.hidden) { detail.hidden = true; onSelect(null); } };
-  addEventListener('keydown', (event) => { if (active && event.key === 'Escape') { reader.hidden = true; letGo(); } }, { signal: abort.signal });
+  addEventListener('keydown', (event) => {
+    if (!active) return;
+    if (event.key === 'Escape') { if (!reader.hidden) showStory(false); letGo(); }
+    if (!reader.hidden && (event.key === 'f' || event.key === 'F') && !event.metaKey && !event.ctrlKey) showStory(true, !reader.classList.contains('full'));
+  }, { signal: abort.signal });
 
   // An open inspector ends above the window's edge and scrolls, so everything in it can be reached.
   const fitDetail = () => {

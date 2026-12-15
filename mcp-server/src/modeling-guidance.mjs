@@ -393,6 +393,16 @@ export function guideHeadings(text) {
 // The largest page: enough for the 81,000-character process breakdown in one read, and with its JSON escaping still
 // under the 100,000 characters life_modeling_read declares for its results.
 export const MAX_PAGE_CHARACTERS = 90_000;
+// The sections of a guide that begin after a character offset, by their titles: the chapters, not their subsections.
+const SECTIONS_AHEAD = 24;
+function sectionsAhead(text, from) {
+  const headings = guideHeadings(text);
+  const top = Math.min(2, ...headings.filter((heading) => heading.level > 1).map((heading) => heading.level));
+  const ahead = headings.filter((heading) => heading.offset >= from && heading.level <= top).map((heading) => heading.title);
+  if (!ahead.length) return '';
+  return ` Still ahead: ${ahead.slice(0, SECTIONS_AHEAD).join('; ')}${ahead.length > SECTIONS_AHEAD ? `; and ${ahead.length - SECTIONS_AHEAD} more` : ''}.`;
+}
+
 export async function readModelingResourcePage({ uri, offset = 0, maxCharacters = 24_000, expectedSha256, section }) {
   if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(maxCharacters)
     || maxCharacters < 1 || maxCharacters > MAX_PAGE_CHARACTERS) throw new Error('Invalid resource page range.');
@@ -420,8 +430,9 @@ export async function readModelingResourcePage({ uri, offset = 0, maxCharacters 
   return { ...resource, text: text.slice(offset, end), offset,
     ...(sectionTitle !== null ? { section: sectionTitle } : {}),
     nextOffset: end < text.length ? end : null, totalCharacters: text.length,
-    // Agents read a first page and stopped; a page that is not the last says so in words.
-    ...(end < text.length ? { continues: `This page ends at character ${end} of ${text.length}${sectionTitle !== null ? ' of this section' : ''}: read on with offset ${end}.` } : {}),
+    // Agents read a first page and stopped; a page that is not the last says so in words, and names the sections that
+    // lie ahead, so that what the reader has not seen is known by name: a guide's least depth may be its last table.
+    ...(end < text.length ? { continues: `This page ends at character ${end} of ${text.length}${sectionTitle !== null ? ' of this section' : ''}: read on with offset ${end}.${sectionTitle === null ? sectionsAhead(resource.text, end) : ''}` } : {}),
     readingVerified: false };
 }
 

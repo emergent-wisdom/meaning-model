@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { LENS_SCHEMA, lensQuestions, lensUnit } from '../src/lenses.mjs';
 import { SUFFICIENT_SCHEMA, readOpenQuestions, standingQuestions } from '../src/model-questions.mjs';
 
-// General modeling assumes no human narrative: fear or love, whole lives and drawn decisions belong to the storytelling
-// profile, which these tests do not adopt.
+// General modeling assumes no human narrative: fear or love belongs to the storytelling profile, which these tests do
+// not adopt. What a model holds is asked about in any mode: a person in it is asked about as a whole life, and an open
+// decision may be drawn, with the caveat that in a model of what happened a decision is observed.
 delete process.env.MEANING_MODEL_ADDONS;
 const at = (start, end = start + 0.1) => ({ start, end });
 const model = { meaning_model: {
@@ -22,17 +23,43 @@ const model = { meaning_model: {
 const graph = (nodes = [], edges = []) => ({ graph: { source: { model_hash: 'a'.repeat(64) } }, roots: ['doc'], nodes: [{ id: 'doc', node_type: 'document', role: 'document_root' }, ...nodes], edges });
 const service = (view) => ({ inspectModel: async () => ({ model }), queryNarrativeGraph: async () => view });
 
-test('without the story profile there is no built-in lens, no draw suggested and no question of fear or love', async () => {
+test('without the story profile there is no built-in lens and no question of fear or love; a person in the model is asked about as a whole life, and open decisions are named once with the caveat', async () => {
   const lenses = await lensQuestions(service(graph()), { graphHash: 'b'.repeat(64) });
   assert.deepEqual(lenses.lenses, []);
   assert.doesNotMatch(lenses.survey.join(' '), /fear or love/u);
   const open = await readOpenQuestions(service(graph()), { modelHash: 'a'.repeat(64), graphHash: 'b'.repeat(64), limit: 60 });
-  assert.equal(open.questions.some((item) => item.kind === 'decision-undrawn'), false);
-  // Whole lives are the story profile's: a model with a person in it is not asked to give them a life, shocks or wants.
-  for (const kind of ['life-missing', 'periods-missing', 'wants-missing', 'shocks-few', 'choices-missing', 'processes-few']) assert.equal(open.questions.some((item) => item.kind === kind), false, kind);
+  // The model holds a person, so her life is asked about as it would be in a story: periods, wants, shocks, processes.
+  for (const kind of ['periods-missing', 'wants-missing', 'shocks-few', 'processes-few']) assert.equal(open.questions.some((item) => item.kind === kind), true, kind);
+  // Its decision is named once, with what a draw is for said first, and only tools of the default surface are named.
+  const undrawn = open.questions.filter((item) => item.kind === 'decision-undrawn');
+  assert.equal(undrawn.length, 1);
+  assert.deepEqual(undrawn[0].cuts, ['cut.choice']);
+  assert.match(undrawn[0].question, /In a model of what happened a decision is observed, not drawn/u);
+  assert.match(undrawn[0].question, /still open, in a scenario, a forecast or a counterfactual/u);
+  assert.equal(undrawn[0].tool, 'life_model_inspect or life_understanding_read; life_direction_draw only for open choices');
+  const unread = await readOpenQuestions(service(graph()), { modelHash: 'a'.repeat(64), limit: 60 });
+  assert.match(unread.questions.find((item) => item.kind === 'decision-undrawn').question, /whether any was drawn is unknown without the graph that records draws/u);
   assert.equal(open.questions.some((item) => item.kind === 'shift-uncaused'), true);
   assert.doesNotMatch(standingQuestions().join(' '), /out of fear or out of love|Fear or love is one lens/u);
   assert.doesNotMatch(standingQuestions().join(' '), /deeper story/u, 'the story\'s question about its assumptions belongs to the story profile');
+});
+
+test('a model with no person in it is asked nothing about lives, and a decision that already has its continuation is not open', async () => {
+  const plant = { meaning_model: {
+    referents: [{ id: 'referent.plant', boundary: 'The plant', lifecycle_event_id: 'plant.life' }],
+    events: [{ id: 'plant.life', boundary: 'The plant from commissioning', interval: at(1980, 2030), participants: { subject: 'referent.plant' } },
+      { id: 'plant.test', boundary: 'The reactor test', description: 'A test is run.', interval: at(2004), participants: { subject: 'referent.plant' } }],
+    event_relations: [{ kind: 'contains', source_event_id: 'plant.life', target_event_id: 'plant.test' }],
+    normalized_cuts: [
+      { id: 'cut.shutdown', unit: 'decision', parent_event_id: 'plant.test', question: 'Is the plant shut down?', answers: [{ key: 'yes', weight: 0.6 }, { key: 'remainder', weight: 0.4 }] },
+      { id: 'cut.restart', unit: 'decision', parent_event_id: 'plant.test', question: 'Is it restarted?', conditioning: { cut_id: 'cut.shutdown', answer_key: 'yes' },
+        answers: [{ key: 'yes', weight: 0.5 }, { key: 'remainder', weight: 0.5 }] }],
+  } };
+  const open = await readOpenQuestions({ inspectModel: async () => ({ model: plant }), queryNarrativeGraph: async () => graph() }, { modelHash: 'a'.repeat(64), graphHash: 'b'.repeat(64), limit: 60 });
+  for (const kind of ['life-missing', 'periods-missing', 'wants-missing', 'shocks-few', 'choices-missing', 'processes-few', 'life-thin', 'secondary-without-life']) {
+    assert.equal(open.questions.some((item) => item.kind === kind), false, kind);
+  }
+  assert.deepEqual(open.questions.filter((item) => item.kind === 'decision-undrawn').map((item) => item.cuts), [['cut.restart']]);
 });
 
 test('a question judged sufficient here is not asked again while the note stands', async () => {

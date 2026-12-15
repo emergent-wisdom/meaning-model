@@ -156,4 +156,11 @@ test('before a scene, a person with no reading covering the moment is asked for 
   assert.match(moment.question, /^Before you write Ada at 1915: no reading of theirs covers that moment\. What do they want, fear and expect then/);
   const covered = await readOpenQuestions(service, { modelHash: 'h'.repeat(64), people: [{ id: 'ada', name: 'Ada', principal: true }], at: 1935, limit: 40 });
   assert.equal(covered.questions.filter((item) => item.kind === 'moment-unread').length, 0, 'a reading covering the moment answers it');
+  // A reading of how she speaks covers 1915 and says nothing of what she wants or fears: the question is still asked.
+  const spoken = lives();
+  spoken.meaning_model.events.push(event('ada.speech.early', 1912, 1918, 'Short sentences, learned at the forge.'));
+  spoken.meaning_model.event_relations.push(contains('ada.childhood', 'ada.speech.early'));
+  spoken.meaning_model.normalized_cuts.push(cut('cut.speech', 'ada.speech.early', { plain: 0.7, formal: 0.3 }, 'In which register does Ada speak?', 'the sentences she says in this stretch'));
+  const still = await readOpenQuestions({ inspectModel: async () => ({ model: spoken }) }, { modelHash: 'h'.repeat(64), people: [{ id: 'ada', name: 'Ada', principal: true }], at: 1915, limit: 40 });
+  assert.equal(still.questions.filter((item) => item.kind === 'moment-unread').length, 1, 'only a reading of her inner life answers it');
 });

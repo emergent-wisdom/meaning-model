@@ -44,6 +44,24 @@ function resolveModelRef(model, ref, suffix = '') {
   if (index < 0) throw new Error('Model-depth evidence ref ' + ref + ' does not name a ' + kind + ' in the bound model.');
   return base + '/' + index + suffix;
 }
+// The record a model path lies in, as kind:id, or null for a path outside every record collection.
+function recordRefOf(model, path) {
+  for (const [kind, base] of Object.entries(modelRefKinds)) {
+    if (!path.startsWith(base + '/')) continue;
+    const index = path.slice(base.length + 1).split('/')[0];
+    if (!/^(0|[1-9][0-9]*)$/u.test(index)) return null;
+    let records = model;
+    for (const key of base.slice(1).split('/')) records = records?.[key];
+    const recordId = records?.[Number(index)]?.id;
+    return typeof recordId === 'string' && modelRefPattern.test(`${kind}:${recordId}`) ? `${kind}:${recordId}` : null;
+  }
+  return null;
+}
+function hasModelRecord(model, ref) {
+  const split = ref.indexOf(':'); let records = model;
+  for (const key of modelRefKinds[ref.slice(0, split)].slice(1).split('/')) records = records?.[key];
+  return Array.isArray(records) && records.some((record) => record?.id === ref.slice(split + 1));
+}
 const findingSchema = z.object({
   subject: prose,
   status: z.enum(['sufficient', 'needs_opening', 'unclear']),
@@ -73,6 +91,11 @@ const storedSchema = z.object({
   basisVersion: z.union([z.literal(2), z.literal(3)]).optional(),
   basisNodes: z.array(z.object({ nodeId: z.string().min(1).max(256), hash }).strict()).max(200).optional(),
   basisEdges: z.array(z.object({ edgeId: z.string().min(1).max(1024), hash }).strict()).max(20000).optional(),
+  // What lets a review carry to a later revision of its model: the model records it read, as kind:id, and the
+  // reviewed edges that named the model by its hash, which a rebind drops. A review that cited a path outside any
+  // record has no modelRecords and holds for its exact model only, as every review did before.
+  modelRecords: z.array(modelRef).max(4_096).optional(),
+  basisModelAnchorEdgeIds: z.array(z.string().min(1).max(1024)).max(20000).optional(),
 }).strict();
 
 const BASIS_VERSION = 3;
@@ -80,14 +103,14 @@ const BASIS_VERSION = 3;
 export const modelDepthGuidance = `${conceptualReview}
 
 Explore the model recursively throughout the work: opening a process, relationship or meaning can reveal new questions and distinctions, and following them can change the account that first prompted the exploration. Curiosity, surprise, play and discoveries in provisional prose are valid reasons to open the model even when no gap is known. Return to connected regions as understanding changes; the supplied checks do not bound what can be investigated.
-Automatically review model depth before preparing scenes for commitment and after consequential changes to lives, mechanisms, institutions, causal transitions, outcomes, or disclosure plans. Exploratory candidates, drafts and questions can be saved before this review and while it has unresolved findings; use what they reveal to guide further modeling. Use life_story_model_depth_review with the current story graph, overall-life dossier, a stored outline/plan as focusNodeId, and the relevant contextNodeIds. Read the actual model bound to this graph; model depth cannot be judged from a synopsis or node count alone.
+Automatically review model depth before preparing scenes for commitment. A recorded review keeps holding while you go back into the model between scenes: guess new values, open new processes, revise earlier guesses, bind the story to the new revision and write on. Review again when the plan the review read changes, when a record it read is removed from the model, or when you want a fresh judgment of a world that has changed a great deal. Exploratory candidates, drafts and questions can be saved before this review and while it has unresolved findings; use what they reveal to guide further modeling. Use life_story_model_depth_review with the current story graph, overall-life dossier, a stored outline/plan as focusNodeId, and the relevant contextNodeIds. Read the actual model bound to this graph; model depth cannot be judged from a synopsis or node count alone.
 Supply modelEvidenceRefs for the actual lives, circumstances, constraints and choices the focus depends on, also when a life dossier is present. The packet includes these records and model records anchored by the selected graph nodes. It follows only those explicit references, not every possible explanatory connection: inspect the records, follow relevant dependencies through life_meaning_query or life_model_inspect, and add missing context before concluding. Read every relevant omitted record through the supplied routes; a model summary, dossier, or lens interpretation cannot substitute for its underlying evidence.
 For an existing work whose lives and causes already live in native model records, explicitly set lifeTrendsNodeId:null and supply modelEvidenceRefs rather than inventing a dossier or duplicating the model into fixed phases. Inspect the returned records and open further evidence through life_meaning_query or life_model_inspect as needed. Judge whether those records explain the chosen focus, and report unknown history or inadequate coverage honestly; references are not proof of a complete life model. This mode supports existing-work review and explicit revision. It does not satisfy the separate life-dossier gate for committing a new scene.
 Ask: Does this model explain the consequential choices and outcomes in the planned story, and where would a richer world beneath them make the story better? Identify the important explanatory dependencies, then inspect them where relevant: whole-life trends and flaws that affect choices; concepts and what their distinctions mean; physical quantities, capacities and bottlenecks; institutions, incentives and constraints; causal Events, alternatives, anticipation and adaptation; author processes for intentional withholding and later resolution. Choose subjects from this story. These are prompts for attention, not a mandatory taxonomy, fixed list of life processes, decomposition quota, or demand for a shock in every scene.
 Include the processes underlying consequential character speech and behavior. Inspect actual model and graph evidence for how relevant experience, learned habits, motives, attention, understanding and expectations produce a choice of words, silence or action in the present relationship and situation. Where emotions, status, anticipation, surprise or adaptation change that response, inspect the causal connection and its limits. A voice adjective, catchphrase or assertion that two characters differ does not explain their conduct. Numerical tendencies need defined meanings and links to the modeled response; a score alone cannot establish it. Do not require a universal voice taxonomy or forced differences: shared language, restraint and situation-dependent variation can be well explained. Keep authorial selection, narrator presentation and the character's own processes distinct, with each speaker's knowledge bounded by the story. When reviewing an existing draft, use its passages to identify the consequential speech and actions requiring explanation; literary recognizability and effectiveness still require a separate actual-prose review and are advisory.
 For each reviewed subject, give a concise sufficient, needs_opening, or unclear finding with evidence from actual model records and selected graph nodes. Where the work claims a consequential causal connection, inspect how the relevant circumstances and history bear on what the person knows, wants or can do and on the action and its consequences. Explore plausible alternatives when they reveal a useful distinction; this is one avenue of inquiry, not a required scene pattern or a simulated counterfactual. Identify an unsupported claimed connection as a gap rather than repeating the intended plot. Separate the character's condition and understanding from an author's or reader's interpretation. Where the model explains the focus, say what the explanation rests on and still name what would be worth opening next; where it does not, specify the refinement or evidence needed. A sufficient finding is a local judgment, never a reason to stop exploring. A name, generic process label, numerical score or plot assertion alone is not an explanation. Numerical categories must have meaningful comparisons and units. Preserve intentionally unknown causes, competing accounts, quiet scenes, ambiguity and distinctive choices; do not manufacture certainty to pass a review. Judge whether the scene respects what is established and what remains open, not whether all mysteries have been resolved. Do not demand extra detail or a flaw on every page. Separate a necessary explanatory repair from an optional artistic preference; this is not a literary grade.
-Record coverage and findings with life_story_model_depth_record using the exact taskHash. Cite model evidence as {kind: "model", ref: "process:<id>"} (or event:, cut:, concept:, abstract_cut:, event_relation:, referent:, binding:, realization:, law:, claim:), optionally with a JSON Pointer path inside that record, or as a full JSON Pointer path; the server resolves refs against the bound model. Findings become an Understanding Node with links to their graph and model evidence. Save gaps honestly rather than marking them sufficient to pass. Repair only the relevant model parts through existing tools, preserve unaffected character/history, then repeat the depth review on the changed basis and re-review affected prose. A new or consequentially changed story plan must be stored and reviewed; do not continue from an external plan. Reuse a sufficient review only while its focus, source, dossier and relevant context remain unchanged and cover the intended scene. Incidental draft or note additions do not require repeating it.
-When rebinding a narrative graph to a successor model, use life_narrative_revise to retain earlier depth-assessment nodes as historical records but remove their predecessor-model anchor edges from that successor only. Native model anchors must resolve against the graph's current source. Never retarget an old finding's path to new model values. The immutable predecessor graph and each assessment's reviewedGraphHash/modelHash preserve its exact evidence. Then record a fresh assessment with new anchors; historical assessments cannot authorize scenes against the changed source. Review other affected anchors explicitly under the existing graph revision contract.
+Record coverage and findings with life_story_model_depth_record using the exact taskHash. Cite model evidence as {kind: "model", ref: "process:<id>"} (or event:, cut:, concept:, abstract_cut:, event_relation:, referent:, binding:, realization:, law:, claim:), optionally with a JSON Pointer path inside that record, or as a full JSON Pointer path; the server resolves refs against the bound model. Findings become an Understanding Node with links to their graph and model evidence. Save gaps honestly rather than marking them sufficient to pass. Repair only the relevant model parts through existing tools, preserve unaffected character/history, then repeat the depth review on the changed basis and re-review affected prose. A new or consequentially changed story plan must be stored and reviewed; do not continue from an external plan. Reuse a sufficient review while its focus, dossier and relevant context remain unchanged and cover the intended scene, on any later revision of the model that still holds the records it read. Additions to the model, revised guesses and incidental draft or note additions do not require repeating it.
+When rebinding a narrative graph to a successor model, use life_narrative_revise to retain earlier depth-assessment nodes as historical records but remove their predecessor-model anchor edges from that successor only. Native model anchors must resolve against the graph's current source. Never retarget an old finding's path to new model values. The immutable predecessor graph and each assessment's reviewedGraphHash/modelHash preserve its exact evidence. An assessment keeps authorizing scenes on the successor while every model record it read is still there; record a fresh one, with new anchors, when a record it read was removed or when it cited a model path outside any record. Review other affected anchors explicitly under the existing graph revision contract.
 The calling LLM supplies the judgment. The server verifies references, recorded coverage, source identity and freshness, not explanatory truth, completeness, hidden reasoning, or literary merit. Use an independent reviewer when available; otherwise identify self-review. Model-definition reads are administrative and not scope-filtered. They describe static structure and initial values, not current values in a frozen world/candidate snapshot; inspect appropriate bound evidence for runtime claims and mark unavailable evidence unclear.`;
 export const modelDepthInstructions = `${grammarReadingInstructions}\n\n${methodCoreInstructions}\n\n${storyScopeInstructions}\n\n${modelDepthGuidance}`;
 
@@ -280,11 +303,17 @@ export async function recordModelDepthReview(service, raw) {
     throw new Error(`Model-depth findings cite ${outside.size} nodes outside the reviewed evidence: ${[...outside].map(([nodeId, { index }]) => `${nodeId} (first cited by finding ${index})`).join(', ')}. Add them to contextNodeIds and prepare the review again, or cite reviewed nodes.`);
   }
   if (!modelPaths.size) throw new Error('Depth assessment must cite actual model evidence, not only narrative summaries.');
+  const cited = [...modelPaths].map((path) => recordRefOf(model, path));
+  const modelRecords = cited.every((ref) => ref !== null)
+    ? [...new Set([...cited, ...(task.preparation.modelEvidenceRefs ?? [])])].sort() : null;
+  const basisModelAnchorEdgeIds = task.edges.filter((edge) => edge.target?.kind === 'anchor' && edge.target.anchor_kind === 'model'
+    && edge.target.anchor_id === task.modelHash).map((edge) => edge.id);
   const data = storedSchema.parse({ schema: 'meaning-model-story-model-depth-assessment/v1',
     locator: locator(task.preparation), basisHash: task.basisHash, sourceSnapshotHash: task.sourceSnapshotHash,
     modelHash: task.modelHash, reviewedGraphHash: task.preparation.graphHash,
     taskHash: task.taskHash, coverage: input.coverage, findings: input.findings, semanticVerification: false,
-    basisVersion: BASIS_VERSION, basisNodes: basis.nodes, basisEdges: basis.edges });
+    basisVersion: BASIS_VERSION, basisNodes: basis.nodes, basisEdges: basis.edges,
+    ...(modelRecords ? { modelRecords, basisModelAnchorEdgeIds } : {}) });
   const prepared = await prepareAuthorRecord(service, { graphHash: task.preparation.graphHash,
     requestId: input.requestId, nodeId: input.nodeId, storyRootId: task.preparation.storyRootId,
     authorId: input.reviewer, accessScopes: task.preparation.accessScopes, kind: 'assessment',
@@ -307,24 +336,33 @@ export async function recordModelDepthReview(service, raw) {
     nextStep: ready && existingWork
       ? 'Use the evidence-based findings for the reviewed existing-work revision, then review changed prose and causes. This review does not authorize new-scene commitment; that path still requires a life dossier and matching depth review.'
       : ready
-      ? 'Use this graphHash and modelDepthReviewNodeId for scene preparation within the reviewed focus. Reassess after consequential changes.'
-      : 'The gaps are saved. Make the smallest useful model refinement or gather the missing evidence, then review the changed basis before committing prose.' };
+      ? 'Use this graphHash and modelDepthReviewNodeId for scene preparation within the reviewed focus. The review keeps holding while the model grows and is revised between scenes; review again when the plan changes.'
+      : 'The gaps are saved. Open what is missing in the model, guessing where you do not know, or gather the missing evidence; then review again before committing prose.' };
 }
 
-function describeEvidenceChange(data, current, reviewId) {
+// With carried, the story moved to a later revision of the reviewed model: the edges that named the reviewed model by
+// its hash are gone with the rebind, and nothing else may differ. Returns null when the reviewed evidence is unchanged.
+function describeEvidenceChange(data, current, reviewId, carried = false) {
   if (!data.basisNodes) return 'selected story evidence (one or more of ' + current.nodes.map((item) => item.id).join(', ') + ' or their edges changed since ' + reviewId + ' was recorded)';
   const before = new Map(data.basisNodes.map(({ nodeId, hash: value }) => [nodeId, value]));
   const nodes = current.basis.nodes.filter(({ nodeId, hash: value }) => before.get(nodeId) !== value).map(({ nodeId }) => nodeId);
   const edgesBefore = new Map((data.basisEdges ?? []).map(({ edgeId, hash: value }) => [edgeId, value]));
   const edgesNow = new Map(current.basis.edges.map(({ edgeId, hash: value }) => [edgeId, value]));
-  const edges = [...new Set([...edgesBefore.keys(), ...edgesNow.keys()])].filter((edgeId) => edgesBefore.get(edgeId) !== edgesNow.get(edgeId)).sort();
+  const dropped = new Set(carried ? data.basisModelAnchorEdgeIds ?? [] : []);
+  const edges = [...new Set([...edgesBefore.keys(), ...edgesNow.keys()])].filter((edgeId) => edgesBefore.get(edgeId) !== edgesNow.get(edgeId)
+    && !(dropped.has(edgeId) && !edgesNow.has(edgeId))).sort();
+  if (carried && !nodes.length && !edges.length) return null;
   const parts = [];
   if (nodes.length) parts.push('changed nodes: ' + nodes.join(', '));
   if (edges.length) parts.push('changed edges: ' + edges.slice(0, 12).join(', ') + (edges.length > 12 ? ' and ' + (edges.length - 12) + ' more' : ''));
   return 'selected story evidence changed since ' + reviewId + ' was recorded (' + (parts.join('; ') || 'selection changed') + ')';
 }
 
-export function readModelDepthReview(view, input, lifeTrends) {
+// A depth review judges whether the model explains the story's choices. A model that grows or is revised loses no
+// depth, so the review carries to a later revision of its model while every record it read is still there; boundModel
+// is that later revision's definition. What the review read in the story, its plan, dossier and context, is held
+// exactly as before, and so is a review whose model cannot be compared.
+export function readModelDepthReview(view, input, lifeTrends, boundModel = null) {
   const node = view.nodes.find((item) => item.id === input.modelDepthReviewNodeId);
   if (!node || node.role !== 'externalized_reflection' || node.node_type !== 'storytelling.assessment'
     || node.subject !== lifeTrends.dossier.storyRootId || node.render !== 'exclude' || node.training !== 'exclude') {
@@ -342,10 +380,15 @@ export function readModelDepthReview(view, input, lifeTrends) {
   if (current.basisHash !== data.basisHash || current.basis.modelHash !== data.modelHash
     || current.basis.sourceSnapshotHash !== data.sourceSnapshotHash) {
     const changed = [];
-    if (current.basis.modelHash !== data.modelHash) changed.push(`bound model (${data.modelHash.slice(0, 12)} -> ${current.basis.modelHash.slice(0, 12)})`);
-    if (current.basis.sourceSnapshotHash !== data.sourceSnapshotHash) changed.push('frozen source snapshot');
-    if (current.basisHash !== data.basisHash) changed.push(describeEvidenceChange(data, current, input.modelDepthReviewNodeId));
-    throw new Error(`Model-depth assessment ${input.modelDepthReviewNodeId} is stale: ${changed.join('; ')}. Run life_story_model_depth_review with the same focus and context and record a new assessment.`);
+    const moved = current.basis.modelHash !== data.modelHash;
+    const missing = moved && boundModel && data.modelRecords ? data.modelRecords.filter((ref) => !hasModelRecord(boundModel, ref)) : null;
+    const carried = moved && missing !== null && !missing.length;
+    if (moved && !carried) changed.push(`bound model (${data.modelHash.slice(0, 12)} -> ${current.basis.modelHash.slice(0, 12)})`
+      + (missing?.length ? `, which no longer has ${missing.slice(0, 8).join(', ')}${missing.length > 8 ? ` and ${missing.length - 8} more` : ''}` : ''));
+    if (!moved && current.basis.sourceSnapshotHash !== data.sourceSnapshotHash) changed.push('frozen source snapshot');
+    const evidence = current.basisHash !== data.basisHash ? describeEvidenceChange(data, current, input.modelDepthReviewNodeId, carried) : null;
+    if (evidence) changed.push(evidence);
+    if (changed.length) throw new Error(`Model-depth assessment ${input.modelDepthReviewNodeId} is stale: ${changed.join('; ')}. Run life_story_model_depth_review with the same focus and context and record a new assessment.`);
   }
   const reviewed = new Set(current.nodes.map((item) => item.id));
   if (input.scene.context.some((item) => !reviewed.has(item.nodeId))) throw new Error('Scene context extends beyond the depth review; review the additional explanatory context.');

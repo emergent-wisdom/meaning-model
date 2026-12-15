@@ -2,7 +2,8 @@
 //
 // The deepen check asks of one process whether it is made of parts worth following. The breadth check asks it of the
 // whole model: is something changing here that no process follows? It reads signals the model already holds, names
-// the strongest with its evidence, and never blocks.
+// the strongest with its evidence, and refuses no write (a stretch of a text waits on the checklist as a
+// whole: checklist-hold.mjs).
 // - Loose Events: Events that hold no other Event and name no process. They are grouped by the importance scale they
 //   are judged on (when the model has more than one scale, one that judges four in five of the judged Events or more is
 //   the whole model, not a group; a model's only scale is its group), else by the Event
@@ -50,7 +51,7 @@ export function breadthAnswers(model) {
 
 // The signals a candidate is answered with, as one provenance line, and whether they have grown by half since.
 // A whole-tree review (process-tree.mjs) keeps the size of the tree it read instead.
-export const signalsLine = (item) => (item.kind === 'tree'
+export const signalsLine = (item) => (item.kind === 'tree' || item.kind === 'loose'
   ? `${BREADTH_SIGNALS_LINE}processes=${item.processes ?? 0};revision=${item.revision ?? 0}`
   : `${BREADTH_SIGNALS_LINE}events=${item.events ?? 0};quantities=${item.quantities ?? 0};share=${item.share ?? 0}`);
 const grown = (now, then) => {

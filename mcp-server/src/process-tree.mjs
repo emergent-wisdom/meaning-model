@@ -8,6 +8,7 @@
 // with life_breadth_record under the candidate tree:whole, with the size of the tree it read, so the question returns
 // only when the tree or the construction has moved on.
 import { breadthAnswers } from './breadth.mjs';
+import { isPositionProcess } from './thing-lines.mjs';
 
 export const TREE_CANDIDATE = 'tree:whole';
 // A tree smaller than this is read whole by every outline anyway.
@@ -22,7 +23,9 @@ const REVISIONS = 50;
 // a process, since whatever the walk does not reach is listed after it at the top level. The walk keeps its own stack,
 // so a tree of any depth is read.
 export function processTree(model) {
-  const processes = model?.processes ?? [];
+  // Where something stands is not a process of the tree (thing-lines.mjs): positions are counted beside it.
+  const all = model?.processes ?? [];
+  const processes = all.filter((process) => !isPositionProcess(process));
   const ids = new Set(processes.map((process) => process.id));
   const children = new Map(); const parentOf = new Map(); const parts = new Map(); const shared = new Map();
   // Each list keeps the order edges were filed in; beside each map, a set of the values already filed under each key
@@ -57,7 +60,7 @@ export function processTree(model) {
   const levels = [];
   for (const level of depth.values()) levels[level] = (levels[level] ?? 0) + 1;
   const undivided = order.filter((id) => !(parts.get(id) ?? []).length).length;
-  return { order, depth, children, parts, shared, parentOf, levels: [...levels].map((count) => count ?? 0), undivided, roots: order.filter((id) => depth.get(id) === 0) };
+  return { order, depth, children, parts, shared, parentOf, levels: [...levels].map((count) => count ?? 0), undivided, roots: order.filter((id) => depth.get(id) === 0), positions: all.length - processes.length };
 }
 
 // How many processes without parts a recorded decision keeps whole. Only processes in the tree count, so a decision
@@ -115,7 +118,9 @@ export function treeReviewLine(review) {
       : `${review.revision - review.last.revision} revisions have passed since the tree of processes, now ${size}, was last read whole.`;
   return `Whole-tree review: ${since} Read it whole (life_model_outline with sections ["processes"] and detail "skeleton") and ask, `
     + 'from the whole, where more could be added: a part one branch has that its siblings lack, a place, group or period the rest of '
-    + 'the tree covers that one branch leaves out, a measure the whole implies that no process follows. Open what is worth following, '
+    + 'the tree covers that one branch leaves out, a measure the whole implies that no process follows. The largest gain is often '
+    + 'not where the work in hand is: a person\'s whole life before it begins, how an ordinary person spent an ordinary day at that '
+    + 'time and place, what led to an Event it takes as given. Open what is worth following, '
     + `with a measure and values over time, then record the review with life_breadth_record (candidate "${TREE_CANDIDATE}"): modeled, `
     + 'naming a process you opened, or not_modeled, with why nothing more is worth following now.';
 }

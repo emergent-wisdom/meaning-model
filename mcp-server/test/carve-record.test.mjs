@@ -116,6 +116,21 @@ test('the parts are not opened: each comes back as a template that says what it 
   assert.deepEqual(series.series.answers.map((answer) => answer.key), ['cash', 'debt', 'customers']);
 });
 
+test('a part that sits somewhere only for now is filed under the whole; a part of another process is moved by a revision', () => {
+  const input = carveInput();
+  const whole = { id: 'town', value_type: { kind: 'scalar', bounds: { minimum: 0, maximum: 10 } }, initial_value: { kind: 'scalar', value: 5 }, provenance: ['sketch'], support: ['s'],
+    unit: '0 to 10', scale: { semantic_role: 'The town: how it fares', label: 'The town' } };
+  const filed = (kind) => ({ ...baseModel(), processes: [...baseModel().processes, whole], decomposition: [{ id: 'd.bakery.debt_nok', parent: 'town', child: 'bakery.debt_nok', kind }] });
+  // Filed by a membership view, as a process opened with no parent named is: life_values_record takes it from there.
+  const forNow = carveChange(filed('membership_view'), input).plan;
+  assert.deepEqual(forNow.parts.map((part) => [part.key, part.process]), [['cash', 'to open'], ['debt', 'to file'], ['customers', 'to open']]);
+  assert.deepEqual(openTemplates(forNow, input)[2], { processId: 'bakery.debt_nok', process: { parent: 'bakery.standing' }, needs: [] });
+  // Filed as a part of another process, it is moved only by a revision, as before.
+  const part = carveChange(filed('functional_refinement'), input).plan;
+  assert.equal(part.parts[1].process, 'to move');
+  assert.match(openTemplates(part, input)[2].needs[0], /it is part of town now: move its decomposition edge to bakery\.standing with life_model_revise/u);
+});
+
 test('existing concepts are never edited, fewer than two parts records no cut, and a carve can withdraw the one it replaces', () => {
   const model = baseModel();
   const { change } = carveChange(model, carveInput({ concept: { id: 'concept.old', label: 'New label', process: 'bakery.standing' } }));
@@ -224,6 +239,10 @@ test('on the engine: one call revises the model, rebinds the graph and records t
   const result = await recordCarve(service, input);
   assert.ok(!result.partial, JSON.stringify(result.failure));
   assert.equal(result.schema, 'meaning-model-carve-record/v1');
+  assert.equal(result.graphHash, result.graph.graphHash);
+  assert.equal(result.revisionCheck.arguments.graphHash, result.graphHash);
+  assert.equal(result.revisionCheck.arguments.toModelHash, result.modelHash);
+  assert.equal(result.revisionCheck.arguments.fromModelHash, modelHash);
   assert.notEqual(result.modelHash, modelHash);
   assert.equal(result.carve.recorded, true);
   assert.deepEqual(result.carve.parts.map((part) => [part.key, part.process]), [['cash', 'to open'], ['debt', 'to file'], ['customers', 'to open']]);
@@ -276,6 +295,8 @@ test('a rebind that fails leaves the registered revision standing and says what 
   const result = await recordCarve(service, { ...carveInput(), previousModelHash: modelHash, graph: { graphHash, accessScopes: ['nobody'] } });
   assert.equal(result.partial, true);
   assert.equal(result.failure.stage, 'rebind');
+  assert.equal(result.graphHash, undefined, 'a failed rebind must never supply a pair to continue on');
+  assert.equal(result.revisionCheck, undefined);
   assert.notEqual(result.modelHash, modelHash);
   assert.match(result.next[0], /The model revision is registered/);
   await service.inspectModel({ modelHash: result.modelHash });

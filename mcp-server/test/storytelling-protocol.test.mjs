@@ -52,7 +52,7 @@ const storytellingPrompts = [
 
 async function connectClient(t, enabled) {
   const client = new Client({ name: 'storytelling-addon-protocol-test', version: '0.1.0' });
-  const env = { ...process.env };
+  const env = { ...process.env, MEANING_MODEL_SURFACE: 'full' };
   // Explicitly exercise both configurations even if the developer enables the add-on locally.
   delete env.MEANING_MODEL_ADDONS;
   if (enabled) env.MEANING_MODEL_ADDONS = 'storytelling';
@@ -1186,6 +1186,23 @@ test('storytelling scene round-trip appends reviewed prose through Rust without 
   const historicalDepthIds = new Set(successorNodes.filter((node) => {
     try { return JSON.parse(node.text).data?.schema === 'meaning-model-story-model-depth-assessment/v1'; } catch { return false; }
   }).map((node) => node.id));
+  // The model only grew. Bound to it with nothing else changed, the story keeps the depth review recorded on the
+  // earlier revision, and the next scene prepares: going back into the model between scenes costs no review.
+  const keptEdges = newGraph.edges.filter((edge) => !(historicalDepthIds.has(edge.source.node_id)
+    && edge.target.kind === 'anchor' && edge.target.anchor_kind === 'model'
+    && edge.target.anchor_id === registeredModel.modelHash));
+  const grownGraph = await call(client, 'life_narrative_revise', { requestId: 'bind-grown-model',
+    previousGraphHash: committed.graphHash, narrativeGraph: {
+      schema: 'life-sim-rust-narrative-graph/v1', id: newGraph.graph.id,
+      revision: { number: newGraph.graph.revision.number + 1, previous_graph_hash: committed.graphHash,
+        reason: 'Bind the grown model; the story evidence is unchanged.', provenance },
+      source: { kind: 'model', model_hash: refined.modelHash }, roots: newGraph.roots,
+      nodes: successorNodes.map((node) => structuredClone(node)), edges: keptEdges,
+    },
+  });
+  const carried = await call(client, 'life_story_scene_prepare', { ...preparation, graphHash: grownGraph.graphHash,
+    scene: { ...preparation.scene, id: 'scene.after-growth', order: 2, readerOrder: 1 } });
+  assert.equal(carried.authorModelDepthReview.nodeId, depthReceipt.modelDepthReviewNodeId, 'the earlier depth review holds on the grown model');
   const contextNode = successorNodes.find((node) => node.id === 'canon.temperature');
   contextNode.text = 'The vessel temperature is eighty degrees; the gauge has zero calibration offset at this initial instant.';
   const successorGraph = await call(client, 'life_narrative_revise', { requestId: 'rebind-refined-model',
@@ -1202,7 +1219,7 @@ test('storytelling scene round-trip appends reviewed prose through Rust without 
   const nextScene = { ...preparation, graphHash: successorGraph.graphHash,
     scene: { ...preparation.scene, id: 'scene.followup', order: 2, readerOrder: 1 } };
   const stale = await client.callTool({ name: 'life_story_scene_prepare', arguments: nextScene });
-  assert.equal(stale.isError, true, 'historical depth approval cannot authorize a changed model');
+  assert.equal(stale.isError, true, 'a depth review does not survive a change to the context it read');
   assert.match(JSON.stringify(stale), /stale/);
   const nextDepthPreparation = { ...depthPreparation, graphHash: successorGraph.graphHash };
   const nextTask = await call(client, 'life_story_model_depth_review', nextDepthPreparation);

@@ -65,7 +65,7 @@ export async function readAuthorGraph(service, record) {
   const source = view.graph.source_snapshot;
   if (source.source_kind === 'candidate' && source.candidate_status !== 'committed') throw new Error('Authoring requires a model, world or committed-candidate source.');
   if (!view.nodes.some((node) => node.id === record.storyRootId && node.role === 'document_root')) {
-    throw new Error('Authoring story root is unknown, inaccessible or not a document root.');
+    throw new Error('Authoring story root is unknown, inaccessible or not a document root. If the document is not started in this graph yet, start it there with life_passage_write (graphHash, document {id, title}, no passages), then record against that id.');
   }
   return view;
 }
