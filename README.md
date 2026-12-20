@@ -1,4 +1,4 @@
-# The Meaning Model
+# <img src="mcp-server/viewer/public/logo.svg" width="36" height="36" align="center" alt=""> The Meaning Model
 
 [Project website and getting started](https://meaningmodel.ai/) · [Try the story viewer](https://meaningmodel.ai/meaning-model/twelve-words/?reading=off)
 

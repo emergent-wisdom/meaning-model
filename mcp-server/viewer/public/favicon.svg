@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="Meaning Model">
+  <defs>
+    <clipPath id="mm-tab-world"><circle cx="32" cy="32" r="31.5"/></clipPath>
+  </defs>
+  <g clip-path="url(#mm-tab-world)">
+    <path d="M0 0H64V64H0Z" fill="#14213c"/>
+    <g fill="none" stroke-width="7.7" stroke-linecap="round">
+      <path d="M-3 15 C 11 19 24 24 38 14" stroke="#7ca6ff"/>
+      <path d="M-3 32 C 10 35 21 37 29.5 34 M 53 22 Q 61 16 68 13" stroke="#ff795f"/>
+      <path d="M18 49 C39 52 48 42 68 32" stroke="#4ed2a4"/>
+    </g>
+    <circle cx="42" cy="30" r="6.25" fill="#ffc565"/>
+  </g>
+</svg>
