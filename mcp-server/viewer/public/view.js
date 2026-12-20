@@ -18,24 +18,23 @@ import { partsAtTime, measureStoryUnits, firstNamedStoryParts } from './story-ti
 import { appendDocumentSpans } from './document-spans.js';
 import { appendDocumentProcesses } from './document-processes.js';
 import { isPlaybackVisible, playbackSpan } from './playback-time.js';
-import { isCalendarTime, nativeTimeText, numericTimeTicks, temporalWindow, calendarDateOf, calendarTimeOf, calendarTickAt } from './temporal-layout.js';
+import { isCalendarTime, dayOrigin, nativeTimeText, nativeDurationText, numericTimeTicks, temporalWindow, calendarDateOf, calendarTimeOf, calendarTickAt } from './temporal-layout.js';
 import { recordedCutSegments, visibleRecordedCuts, recordedCutMarker, appendRecordedCut, appendRecordedNumbers, appendTypedScalarSeries, readingNeedsReview } from './recorded-numbers.js';
 import { unopenedProcessEvents } from './process-visibility.js';
 import { createProcessDetail } from './process-detail.js';
 import { nestedEventLayout } from './nested-event-layout.js';
-import { cutTrajectories } from './cut-trajectories.js';
-import { readingAt, readingsDomain, readingReason, readingConfidence, smoothWithinStretches } from './interval-readings.js';
-import { typedScalarTrajectories } from './scalar-trajectories.js';
-import { buildModelGraph } from './model-graph.js';
+import { prepareReadings, readingsDomain, readingReason, readingConfidence, smoothWithinStretches } from './interval-readings.js';
+import { snapshotGraph, snapshotRows } from './snapshot-index.js';
 import { readingActs, actShares, actCounts } from './lens-readings.js';
 import { bigNamesOn, namePlace, nameHeight, screenHeight } from './character-names.js';
 import { renderReaderBlocks } from './reader-markdown.js';
 import { onPlainClick } from './pointer-click.js';
 import { curationAt, openingLevel } from './view-settings.js';
+import { indexTemporalRows } from './row-index.js';
 import { createFrameGate } from './frame-gate.js';
 import { timeAxis } from './time-axis.js';
 import { createGlowBatches } from './glow-batch.js';
-import { openingFrame, fitBox, cameraMoved } from './opening-frame.js';
+import { openingFrame, fitBox, cameraMoved, fieldDistance } from './opening-frame.js';
 import { passDragsToCanvas, watchFingerDrag } from './scene-touch.js';
 import { partPending, whenPart } from './snapshot-format.js';
 
@@ -81,8 +80,7 @@ const push = (map, key, value) => { if (!map.has(key)) map.set(key, []); map.get
 const COLORS = new Map(); const color = (hex) => { let c = COLORS.get(hex); if (!c) { c = new THREE.Color(hex); COLORS.set(hex, c); } return c; }; // shared: clone before changing one
 
 // ---- what the view shows: the URL's choices, each defaulting to the processes view as it was ---------------------------------
-const nativeMeasures = cutTrajectories(data);
-const scalarMeasures = typedScalarTrajectories(data);
+const { cuts: nativeMeasures, scalars: scalarMeasures } = snapshotRows(data);
 const recordedMeasures = [...nativeMeasures, ...scalarMeasures];
 const boundedMeasure = (measure) => measure.kind === 'cut-answer' || measure.kind === 'typed-scalar';
 // The view the model chose, when the address follows it, at the reader's level of detail: the rows it shows, and the
@@ -211,6 +209,7 @@ const depth = z - GAP; for (const row of rows) row.z -= depth / 2;
 for (const row of rows) { row.zT = row.z; row.yT = 0; row.rise = 1; row.riseTo = 1; }
 const zFront = rows.length ? Math.max(...rows.map((row) => row.z)) : ROW;
 const zBack = rows.length ? Math.min(...rows.map((row) => row.z)) : -ROW;
+const rowIndex = indexTemporalRows(rows, ownerOf);
 const rowOf = new Map(rows.map((row) => [row.measure.id, row]));
 const sourceEventRows = new Map();
 for (const row of rows) for (const eventId of row.measure.sourceEventIds ?? []) push(sourceEventRows, eventId, row);
@@ -241,7 +240,16 @@ const measurePosition = (points, t) => {
 // A reading opens into its detail once a reading inside it is a sixty-sixth of the window: quarters open across the
 // thirteen years of a story's present, and fold back into their periods across a whole life.
 const readingResolution = () => ({ minSpan: F.s * 0.015, momentHalfWidth: (F.s / NX) * 1.5 });
-const readingShown = (row, t) => readingAt(row.points ?? row.measure.points, t, readingResolution());
+// The same resolution is read hundreds of times along a curtain and again
+// wherever a causal link crosses it. Construction replaces the point array.
+const readingShown = (row, t) => {
+  const points = row.points ?? row.measure.points;
+  if (row.readingPoints !== points || row.readingSpan !== F.s) {
+    row.readingLookup = prepareReadings(points, readingResolution());
+    row.readingPoints = points; row.readingSpan = F.s;
+  }
+  return row.readingLookup(t);
+};
 // A state holds from the date it is recorded until the next recorded state.
 const stepAt = (points, t) => { if (!points.length || t < points[0].t || t > points.at(-1).t) return null; let v = points[0].v; for (const p of points) { if (p.t > t) break; v = p.v; } return v; };
 function rowValue(row, t) {
@@ -374,7 +382,7 @@ function timeText(t, span = F.s) {
   const d = dateOf(t); if (span > 1.5) return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
-const spanText = (a, b) => { if (!calendarTime) return nativeTimeText(b - a, data.timeUnit); const years = b - a; if (years >= 2) return `${grouped(years)} years`; if (years >= 2 / 12) return `${Math.round(years * 12)} months`; return `${Math.max(1, Math.round(years * 365.2425))} days`; };
+const spanText = (a, b) => { if (!calendarTime) return nativeDurationText(b - a, data.timeUnit); const years = b - a; if (years >= 2) return `${grouped(years)} years`; if (years >= 2 / 12) return `${Math.round(years * 12)} months`; return `${Math.max(1, Math.round(years * 365.2425))} days`; };
 // Ticks: at the story's years every year, as the view always showed them; elsewhere coarse ones first and finer ones where
 // they fit, so the axis reads at every scale, on a log scale too.
 function tickMarks() {
@@ -787,22 +795,35 @@ const visibleAmplitude = () => rows.some((row) => row.measure.kind === 'cut-answ
 const frontOf = (rowsOf) => rowsOf.reduce((a, b) => (rowAt(b).z > rowAt(a).z ? b : a));
 
 // ---- the processes: curtains of light, each on its own scale ------------------------------------------------------------------
-// Each process a wall of light, bright at its value, fading to the ground.
+// The index pattern is the same for every curtain. Only allocate the sample buffers
+// once a curve is actually shown. A saved view may use very few of the model's rows.
+const curtainIndex = new Uint16Array((NX - 1) * 6);
+for (let i = 1; i < NX; i += 1) {
+  const a = (i - 1) * 2;
+  curtainIndex.set([a, a + 1, a + 2, a + 2, a + 1, a + 3], (i - 1) * 6);
+}
+function prepareCurtain(row) {
+  const wall = row.wall.geometry, line = row.crest.geometry;
+  const c = new THREE.Color(row.measure.remainder ? '#77756f' : row.group.hue);
+  const colors = new Float32Array(NX * 8);
+  const pair = [c.r, c.g, c.b, 0, c.r, c.g, c.b, row.topAlpha];
+  for (let i = 0; i < NX; i += 1) colors.set(pair, i * 8);
+  wall.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NX * 6), 3));
+  wall.setAttribute('color', new THREE.BufferAttribute(colors, 4));
+  wall.setIndex(new THREE.BufferAttribute(curtainIndex, 1));
+  line.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NX * 3), 3));
+  line.setAttribute('color', new THREE.BufferAttribute(new Float32Array(NX * 3), 3));
+  row.sampleT = new Float64Array(NX);
+}
+
 for (const row of rows) {
-  // What a Cut's answers leave open is drawn apart from the answers: grey, with a faint curtain.
   const open = Boolean(row.measure.remainder); const c = new THREE.Color(open ? '#77756f' : row.group.hue);
-  const positions = new Float32Array(NX * 2 * 3); const colors = new Float32Array(NX * 2 * 4); const index = [];
-  for (let i = 0; i < NX; i += 1) { colors.set([c.r, c.g, c.b, 0.0, c.r, c.g, c.b, open ? 0.08 : 0.3], i * 8); if (i) index.push((i - 1) * 2, (i - 1) * 2 + 1, i * 2, i * 2, (i - 1) * 2 + 1, i * 2 + 1); }
-  const wall = new THREE.BufferGeometry(); wall.setAttribute('position', new THREE.BufferAttribute(positions, 3)); wall.setAttribute('color', new THREE.BufferAttribute(colors, 4)); wall.setIndex(index);
-  // A curtain lies in its row's plane, so all of it faces one way: one pass draws it as three.js's two (its back faces,
-  // then its front) did, without a second draw and a second program check each frame.
-  row.wall = new THREE.Mesh(wall, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }));
-  const line = new THREE.BufferGeometry(); line.setAttribute('position', new THREE.BufferAttribute(new Float32Array(NX * 3), 3));
-  // Per-sample brightness: full for a recorded level, dimmer for a derived one, dark where there is no value.
-  line.setAttribute('color', new THREE.BufferAttribute(new Float32Array(NX * 3).fill(1), 3));
-  row.crest = new THREE.Line(line, additive(c.clone().lerp(new THREE.Color('#ffffff'), 0.35), 1)); row.crest.material.vertexColors = true;
+  // A curtain lies in its row's plane. Draw it in a single pass, with a fainter wall for a remainder.
+  row.wall = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true }));
+  row.crest = new THREE.Line(new THREE.BufferGeometry(), additive(c.lerp(new THREE.Color('#ffffff'), 0.35), 1)); row.crest.material.vertexColors = true;
   row.topAlpha = open ? 0.08 : 0.3;
-  row.wall.frustumCulled = false; row.crest.frustumCulled = false; row.sampleT = new Float64Array(NX);
+  row.wall.frustumCulled = false; row.crest.frustumCulled = false;
+  row.wall.visible = row.crest.visible = false;
   field.add(row.wall, row.crest);
   const name = label('row', clip(NAMES[row.measure.id] ?? row.measure.id.split('.').slice(-1)[0].replace(/_/g, ' '), 64), new THREE.Vector3(-LENGTH / 2 - 1.2, 0.8, row.z), [1, 0.5]);
   name.element.title = [open ? 'remainder: the share of each reading that its answers leave open' : NAMES[row.measure.id], row.measure.question, row.measure.role, row.measure.support].filter(Boolean).join('\n\n');
@@ -854,6 +875,7 @@ function layRow(row) {
   row.name.position.set(-LENGTH / 2 - 1.2, p.y + 0.8, p.z); row.value.position.set(LENGTH / 2 + 1.2, p.y + 0.8, p.z);
   row.wall.material.opacity = vis; row.crest.material.opacity = vis;
   if (!shown) return;
+  if (!row.sampleT) prepareCurtain(row);
   const x0 = X(d0); const x1 = X(d1); const amp = row.measure.kind === 'cut-answer' ? 1 : 1 - smooth(blend.now) * (1 - LAMP / AMP);
   const positions = row.wall.geometry.attributes.position.array; const crest = row.crest.geometry.attributes.position.array;
   const wallColors = row.wall.geometry.attributes.color.array; const crestColors = row.crest.geometry.attributes.color.array;
@@ -946,12 +968,13 @@ for (let i = 0; i < 48; i += 1) {
 // Events that move processes: a thread through the crests they touch, at the moment they begin.
 const threads = []; const eventSparks = [];
 for (const event of data.events) {
-  const touched = rows.filter((row) => (event.processIds ?? []).includes(row.measure.processId ?? row.measure.id)).sort((a, b) => a.z - b.z);
+  const touched = rowIndex.touched(event.processIds ?? []);
   if (!touched.length || !Number.isFinite(event.start)) continue;
   const group = new THREE.Group(); group.userData = { t: event.start, event, touched, lines: [], sparks: [] };
+  const about = touched.map((item) => NAMES[item.measure.id] ?? item.measure.id);
   for (const row of touched) {
     const stem = batched(new THREE.Line(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3)), additive('#ffffff', 0.35))); stem.frustumCulled = false; group.add(stem); group.userData.lines.push(stem);
-    const s = spark('#ffffff', 1.5); s.userData.hover = { kind: 'Event', title: event.label, text: event.description, about: touched.map((item) => NAMES[item.measure.id] ?? item.measure.id),
+    const s = spark('#ffffff', 1.5); s.userData.hover = { kind: 'Event', title: event.label, text: event.description, about,
       valueRows: touched, valueTime: event.start }; group.add(s); eventSparks.push(s); group.userData.sparks.push(s);
   }
   if (touched.length > 1) { const link = batched(new THREE.Line(new THREE.BufferGeometry().setAttribute('position', new THREE.BufferAttribute(new Float32Array(touched.length * 3), 3)), additive('#fff3d6', 0.9))); link.frustumCulled = false; group.add(link); group.userData.link = link; }
@@ -977,7 +1000,7 @@ function layThread(group) {
 // Decisions the model drew, and the love-or-fear split behind the acts, on each person's front row.
 const decisions = []; const lenses = [];
 const fearLove = lensList.find((lens) => lens.id === 'fear-love') ?? null;
-const ownRows = (person) => rows.filter((row) => ownerOf(row.measure) === person);
+const ownRows = rowIndex.owned;
 principals.forEach((person) => {
   const own = ownRows(person);
   const hue = HUES[principals.indexOf(person) % HUES.length];
@@ -1061,7 +1084,7 @@ function layOnFront(item) {
 // prose passages. Keep the original band and its links as the default; nearby and overhead are alternate display
 // arrangements of the same records. Their general-note positions are display slots, never additional Event dates.
 const tip = document.getElementById('tip');
-const NOTE = { root: ['Document', '#ffe6ae', 6], thought: ['Thought', '#c9d4ff', 0], author: ['Author record', '#ffd49a', 1], draw: ['Draw', '#ffffff', 2], world: ['World stage', '#b9aefc', 3], reference: ['Model reference', '#8fe3c9', 4], director: ['Director', '#ffb3c7', 2], review: ['Review', '#ffe08a', 1], passage: ['Prose', '#fff0d0', 5] };
+const NOTE = { root: ['Document', '#ffe6ae', 6], thought: ['Thought', '#8dbdff', 0], author: ['Author record', '#ffd49a', 1], draw: ['Draw', '#ffffff', 2], world: ['World stage', '#b9aefc', 3], reference: ['Model reference', '#8fe3c9', 4], director: ['Director', '#ffb3c7', 2], review: ['Review', '#ffe08a', 1], passage: ['Prose', '#ffd697', 5] };
 const hoverable = []; const notes = []; const mind = new THREE.Group(); mind.visible = opt.show.has('notes'); field.add(mind);
 const mindLines = new Lines(); const noteLinks = new Lines(); field.remove(mindLines.object, noteLinks.object); mind.add(mindLines.object, noteLinks.object);
 const graphNodes = data.graph.nodes;
@@ -1072,8 +1095,9 @@ const readingEnds = new Map();
 for (const measure of [...nativeMeasures].sort((a, b) => (a.level ?? 0) - (b.level ?? 0))) if (measure.series?.first) for (const point of measure.points ?? []) if (point.eventId && !byId.has(point.eventId) && !readingEnds.has(point.eventId))
   readingEnds.set(point.eventId, { id: point.eventId, start: point.t, end: point.end, born: point.born, get label() { return `${measure.group?.label ?? ''} · ${measure.question}`; }, reading: measure });
 const linkEnd = (id) => byId.get(id) ?? readingEnds.get(id);
-const neighbours = new Map(); const moments = new Map(); const noteScopeEvents = new Map();
+const neighbours = new Map(); const moments = new Map(); const noteScopeEvents = new Map(), anchorsBySource = new Map();
 for (const edge of data.graph.edges) {
+  if (edge.target.anchor) push(anchorsBySource, edge.source, edge);
   if (edge.target.node) { for (const [a, b] of [[edge.source, edge.target.node], [edge.target.node, edge.source]]) push(neighbours, a, b); }
   // A declared process/referent home establishes scope, without assigning a
   // date to the note or changing the dated moments used for its placement.
@@ -1097,8 +1121,8 @@ const kindWords = (...words) => words.filter((word, i, all) => word && all.index
 const TYPE_WORDS = { 'understanding.report': 'Report','understanding.plan': 'Plan', 'understanding.decision': 'Decision', 'storytelling.selection': 'Selection', 'storytelling.candidate': 'Candidate', 'storytelling.idea': 'Idea', 'storytelling.context': 'Context', 'storytelling.author_model': 'Author model', 'storytelling.world': 'World stage', 'storytelling.decision': 'Story decision', model_reference: 'Model reference', direction_draw: 'Drawn decision', story_part: 'Part of the story' };
 function attachmentsOf(node) {
   const out = []; const seen2 = new Set();
-  for (const edge of data.graph.edges) {
-    if (edge.source !== node.id || !edge.target.anchor) continue; const key = `${edge.target.anchorKind}:${edge.target.anchor}`; if (seen2.has(key)) continue; seen2.add(key);
+  for (const edge of anchorsBySource.get(node.id) ?? []) {
+    const key = `${edge.target.anchorKind}:${edge.target.anchor}`; if (seen2.has(key)) continue; seen2.add(key);
     const kind = edge.target.anchorKind; const id = edge.target.anchor;
     const text = kind === 'event' ? byId.get(id)?.label : kind === 'referent' ? referents.get(id)?.name ?? data.people.find((person) => person.id === id)?.name : kind === 'process' ? NAMES[id]
       : kind === 'normalized_cut' ? cutQuestion.get(id) ?? byId.get(edge.target.event)?.label : String(id).split('.').at(-1).replace(/_/g, ' ');
@@ -1188,12 +1212,12 @@ function undatedHome(light) {
   }
   return null;
 }
-function placeOnFloor(light, occupied, homes) {
+function placeOnFloor(light, occupied, homes, top) {
   const home = (homes ?? floorHomes()).get(light) ?? null, order = noteOrder.get(light.userData.id) ?? 0;
   light.userData.floorHome = home;
   light.userData.localAnchor = home?.kind === 'moment' ? { event: home.event, point: home.point } : null;
   if (!home) {
-    const top = mindTop(), columns = Math.max(1, Math.ceil(Math.sqrt(noteOrder.size)));
+    const columns = Math.max(1, Math.ceil(Math.sqrt(noteOrder.size)));
     light.position.set(-LENGTH / 2 - 5, top.y + (order % columns) * 0.7, top.z + Math.floor(order / columns) * 0.7);
     return;
   }
@@ -1201,19 +1225,32 @@ function placeOnFloor(light, occupied, homes) {
   const k = occupied ? occupied.get(home.key) ?? 0 : order % 9; occupied?.set(home.key, k + 1);
   light.position.set(home.point.x + ((k % 3) - 1) * 0.5, home.point.y + 0.9 + Math.floor(k / 9) * 0.5, home.point.z + ((Math.floor(k / 3) % 3) - 1) * 0.45);
 }
-function positionNote(light, occupied = null, centeredBand = null, homes = null) {
-  if (opt.noteLayout === 'floors') { placeOnFloor(light, occupied, homes); return; }
+// Bounds depend on the layout, not on the individual note. Take them once per placement pass.
+function noteBounds(top = mindTop()) {
+  const back = zBackNow(), front = zFrontNow();
+  return { top, back, front };
+}
+function positionNote(light, occupied = null, centeredBand = null, homes = null, bounds = noteBounds()) {
+  const { top } = bounds;
+  if (opt.noteLayout === 'floors') { placeOnFloor(light, occupied, homes, top); return; }
   light.userData.floorHome = null;
   if (opt.noteLayout === 'original') {
     light.userData.localAnchor = null;
     light.position.copy(light.userData.originalPosition);
+    // Keep each time coordinate. Separate coincident lights in height and depth only.
+    if (occupied && noteOrder.size > 80) {
+      const key = `${Math.round(light.position.x)}:${light.position.y}`;
+      const rank = occupied.get(key) ?? 0; occupied.set(key, rank + 1);
+      const radius = Math.sqrt(rank) * 0.86, angle = rank * 2.399963229728653;
+      light.position.y += radius * (0.65 + 0.55 * Math.sin(angle));
+      light.position.z -= radius * (0.55 + Math.cos(angle));
+    }
     return;
   }
   const candidates = light.userData.moments.filter((event) => ((!opt.detailProjection || opt.detailProjection.eventIds.has(event.id)) && !opt.unimportant?.has(event.id)) && shownByPlay(event.start, bornAt(event)))
     .sort((a, b) => a.start - b.start || a.id.localeCompare(b.id)).map((event) => ({ event, points: meet(event) })).filter((item) => item.points.length);
   const candidate = candidates[Math.floor(candidates.length / 2)];
   const order = noteOrder.get(light.userData.id) ?? 0;
-  const top = mindTop();
   if (candidate) {
     const point = candidate.points[0];
     light.userData.localAnchor = { event: candidate.event, point };
@@ -1240,7 +1277,7 @@ function positionNote(light, occupied = null, centeredBand = null, homes = null)
     const lines = Math.max(1, Math.ceil(noteOrder.size / columns));
     // A separate labelled plane uses display slots, never inherited or invented Event dates.
     const band = opt.noteLayout === 'centered' ? centeredBand ?? centeredNoteBand() : null;
-    const back = band ? band.center - band.halfWidth : zBackNow(), front = band ? band.center + band.halfWidth : zFrontNow();
+    const back = band ? band.center - band.halfWidth : bounds.back, front = band ? band.center + band.halfWidth : bounds.front;
     light.position.set(-LENGTH / 2 + ((order % columns) + 0.5) / columns * LENGTH, top.y + 30,
       back + (Math.floor(order / columns) + 0.5) / lines * (band ? front - back : Math.max(12, front - back)));
   }
@@ -1272,7 +1309,8 @@ function placeNotes() {
   }
   // Every note's moments are known before any is placed: on floors a note may stand beside another.
   const homes = opt.noteLayout === 'floors' ? floorHomes() : null;
-  for (const light of notes) positionNote(light, occupied, null, homes);
+  const bounds = noteBounds(top), centered = opt.noteLayout === 'centered' ? centeredNoteBand() : null;
+  for (const light of notes) positionNote(light, occupied, centered, homes, bounds);
 }
 // The layer of thoughts sits above and behind whatever the view holds.
 function mindTop() {
@@ -1287,18 +1325,22 @@ const zFrontNow = () => { const zs = visibleZ(); return zs.length ? Math.max(...
 function drawNotes() {
   mindLines.begin(); noteLinks.begin();
   const shown = new Set(), occupied = new Map(), centeredBand = opt.noteLayout === 'centered' ? centeredNoteBand() : null;
+  const bounds = noteBounds();
+  const full = opt.glare === 'full';
+  const gain = full ? 1 : Math.min(1, Math.sqrt(30 / Math.max(1, notes.filter((light) => light.visible).length)));
   const homes = opt.noteLayout === 'floors' ? floorHomes() : null;
   for (const light of notes) {
-    positionNote(light, occupied, centeredBand, homes);
-    const selected = noteSelected(light);
-    light.scale.setScalar((light.userData.node.category === 'passage' ? 2.6 : 2.0) * (selected ? 1.8 : 1));
+    positionNote(light, occupied, centeredBand, homes, bounds);
+    const selected = noteSelected(light), focused = selected || lit === light;
+    light.scale.setScalar((light.userData.node.category === 'passage' ? 2.6 : 2) * (selected ? 1.8 : focused ? 1 : 0.45 + 0.55 * gain));
+    light.material.opacity = full ? 1 : focused ? 0.85 : 0.5 * Math.sqrt(gain);
     if (light.visible && !selected && pinnedTarget !== light && waitsForPlayhead(light.position.x)) light.visible = false;
     if (!light.visible) continue; shown.add(light.userData.id); const on = lit === light || selected; if (!opt.edges && !on) continue;
     const anchors = on || opt.allNoteAttachments || opt.noteLayout === 'original' ? light.userData.moments.filter((event) => ((!opt.detailProjection || opt.detailProjection.eventIds.has(event.id)) && !opt.unimportant?.has(event.id)) && shownByPlay(event.start, bornAt(event))).flatMap((event) => meet(event)) : light.userData.localAnchor ? [light.userData.localAnchor.point] : light.userData.floorHome?.kind === 'slot' ? [light.userData.floorHome.point] : [];
-    for (const point of anchors) mindLines.add(light.position.x, light.position.y, light.position.z, point.x, point.y, point.z, light.userData.color, on ? 0.95 : opt.allNoteAttachments ? 0.3 : opt.noteLayout === 'original' ? 0.13 : 0.2);
+    for (const point of anchors) mindLines.add(light.position.x, light.position.y, light.position.z, point.x, point.y, point.z, light.userData.color, on ? 0.95 : gain * (opt.allNoteAttachments ? 0.3 : opt.noteLayout === 'original' ? 0.13 : 0.2));
     // Inspection and All attachments include declared people/process targets, regardless of note placement.
     if (on || opt.allNoteAttachments) for (const item of light.userData.attached) {
-      const own = (item.kind === 'process' ? rows.filter((row) => row.measure.id === item.id || row.measure.processId === item.id) : item.kind === 'referent' ? rows.filter((row) => row.group.id === item.id || ownerOf(row.measure)?.id === item.id) : []).filter((row) => {
+      const own = rowIndex.attached(item.kind, item.id).filter((row) => {
         if (presence(row) <= 0.5) return false;
         if (!opt.allNoteAttachments) return true;
         const points = row.points ?? row.measure.points;
@@ -1319,7 +1361,7 @@ function drawNotes() {
       }
       if (rowValue(row, t) === null || !shownByPlay(t, bornAt(row.measure))) continue;
       const target = new THREE.Vector3(X(Math.max(F.a, Math.min(F.b, t))), p.y + heightAt(row, Math.max(F.a, Math.min(F.b, t))) + 0.05, p.z);
-      mindLines.add(light.position.x, light.position.y, light.position.z, target.x, target.y, target.z, item.kind === 'process' ? color(row.group.hue) : WHITE, on ? 0.9 : 0.3, 0.5);
+      mindLines.add(light.position.x, light.position.y, light.position.z, target.x, target.y, target.z, item.kind === 'process' ? color(row.group.hue) : WHITE, on ? 0.9 : 0.3 * gain, on ? 0.5 : 0.5 * gain);
     }
   }
   generalNotesLabel.visible = !terrain.on && opt.noteLayout !== 'original' && notes.some((light) => light.visible && !light.userData.localAnchor && !light.userData.floorHome);
@@ -1333,7 +1375,7 @@ function drawNotes() {
     const first = noteById.get(a), second = noteById.get(b);
     const inspected = [first, second].some((light) => lit === light || noteSelected(light));
     if (!(opt.edges && opt.allNoteAttachments) && (opt.noteLayout === 'original' ? !opt.edges : !inspected)) continue;
-    const p = first.position, q = second.position; noteLinks.add(p.x, p.y, p.z, q.x, q.y, q.z, edge, opt.allNoteAttachments ? inspected ? 0.7 : 0.3 : opt.noteLayout === 'original' ? 0.16 : 0.45);
+    const p = first.position, q = second.position; noteLinks.add(p.x, p.y, p.z, q.x, q.y, q.z, edge, opt.allNoteAttachments ? inspected ? 0.7 : 0.22 * gain : opt.noteLayout === 'original' ? 0.16 * gain : 0.45);
   }
   const selected = terrain.on ? terrain.mind?.find((point) => point.userData.node.id === selectedPart?.unit.id) : noteById.get(selectedPart?.unit.id);
   const labelParent = terrain.on ? terrain.group : mind;
@@ -1377,7 +1419,14 @@ function readingRow(event, t) {
   return (seriesKey ? candidates.find((row) => row.measure.series.key === seriesKey) : null)
     ?? candidates.sort((a, b) => (a.measure.level ?? 0) - (b.measure.level ?? 0))[0] ?? null;
 }
-function eventPoint(event) {
+// Sort once per draw. At the same height and depth, the original row order
+// breaks ties exactly as it does when finding the front by reduction.
+function frontRows() {
+  const active = [];
+  for (const row of rows) if (presence(row) > .5) active.push({ row, ...rowAt(row) });
+  return active.sort((a, b) => b.z - a.z);
+}
+function eventPoint(event, visible) {
   const t = Math.max(F.a, Math.min(F.b, event.start)); let best = null;
   if (event.reading) { const row = readingRow(event, t); if (!row) return null; const p = rowAt(row); return new THREE.Vector3(X(t), p.y + heightAt(row, t) + 0.05, p.z); }
   for (const row of rowsForEvent(event, t)) { const p = rowAt(row); const y = p.y + heightAt(row, t) + 0.05; if (!best || y > best.y) best = new THREE.Vector3(X(t), y, p.z); }
@@ -1385,15 +1434,28 @@ function eventPoint(event) {
   const eventNode = nearestShown(event.id);
   if (eventNode && (!rows.length || opt.layout === 'layers')) { const p = nodeAt(eventNode); return new THREE.Vector3(X(t), p.y + BAR, p.z); }
   const person = principals.find((item) => item.id === event.owner || event.participants?.includes(item.id));
-  const available = rows.filter((row) => presence(row) > 0.5 && rowValue(row, t) !== null);
-  const own = available.filter((row) => (person ? ownerOf(row.measure) === person : !ownerOf(row.measure))); const list = own.length ? own : available;
-  if (!list.length) return null;
-  const front = frontOf(list); const p = rowAt(front);
+  // A fallback needs only the nearest reading at this time. Prefer the
+  // subject's own row, retaining the nearest general one when it has none.
+  let fallback = null;
+  for (const slot of visible ?? frontRows()) {
+    const owner = ownerOf(slot.row.measure), own = person ? owner === person : !owner;
+    if ((fallback && !own) || rowValue(slot.row, t) === null) continue;
+    fallback = slot; if (own) break;
+  }
+  if (!fallback) return null;
+  const front = fallback.row, p = fallback;
   return new THREE.Vector3(X(t), p.y + heightAt(front, t) + 0.05, p.z);
 }
 let arcTargets = [];
 function drawArcs() {
   arcsBuffer.begin(); let s = 0, marked = 0; arcTargets = []; const on = opt.show.has('causal') && opt.edges; laneTag.visible = false;
+  // Endpoints move as the window, layout and playhead change. Reuse an
+  // endpoint only within a single draw and only for that exact record.
+  const ends = new Map(), litEnds = new Map(), visible = on || opt.curation ? frontRows() : [];
+  const pointFor = (event) => {
+    if (!ends.has(event)) ends.set(event, eventPoint(event, visible));
+    return ends.get(event);
+  };
   if (on) for (const relation of causalAll) {
     // The links the model chose are drawn bright; the other links of the rows on show stay as faint context, so a view
     // that highlights a few still shows the causes around them.
@@ -1403,18 +1465,30 @@ function drawArcs() {
     if (opt.unimportant && [source, target].some((end) => opt.unimportant.has(end.id))) continue;
     if (!inView(source.start, 0.05) || !inView(target.start, 0.05) || !seen(relation, Math.max(source.start, target.start))
       || !shownByPlay(source.start, bornAt(source)) || !shownByPlay(target.start, bornAt(target))) continue;
-    const a = eventPoint(source); const b = eventPoint(target); if (!a || !b) continue; const hex = KIND[relation.kind] ?? '#9a9a9a'; const c = color(hex); const lit3 = litArc?.relation === relation || pinnedTarget === relation.id;
+    const a = pointFor(source); const b = pointFor(target); if (!a || !b) continue; const hex = KIND[relation.kind] ?? '#9a9a9a'; const c = color(hex); const lit3 = litArc?.relation === relation || pinnedTarget === relation.id;
     if (opt.curation?.relations.has(relation.id)) { placeMark(marked++, b, markName(source.label), hex); if (Math.abs(target.start - source.start) < 0.02 * F.s) continue; }
-    const mid = new THREE.Vector3((a.x + b.x) / 2, arcControlY(a, b), (a.z + b.z) / 2); const pts = new THREE.QuadraticBezierCurve3(a, mid, b).getPoints(40);
+    const mid = new THREE.Vector3((a.x + b.x) / 2, arcControlY(a, b, visible), (a.z + b.z) / 2); const pts = new THREE.QuadraticBezierCurve3(a, mid, b).getPoints(40);
     for (let i = 1; i < pts.length; i += 1) arcsBuffer.add(pts[i - 1].x, pts[i - 1].y, pts[i - 1].z, pts[i].x, pts[i].y, pts[i].z, lit3 ? WHITE : c, lit3 ? 1 : context ? 0.22 : 0.8);
     if (context) { arcTargets.push({ kind: 'arc', relation, source, target, pts: pts.filter((_, i) => i % 3 === 0 || i === pts.length - 1) }); continue; }
-    for (const point of [a, b]) { if (s >= arcSparks.length) { const sprite = spark('#ffffff', 1.1); field.add(sprite); arcSparks.push(sprite); } const sprite = arcSparks[s]; sprite.material.color.set(hex); sprite.position.copy(point); sprite.visible = true; s += 1; }
+    // A hub may connect to dozens of other events. Use one light per
+    // colour at a shared endpoint, keeping every arc as a separate target.
+    for (const point of [a, b]) {
+      if (opt.glare === 'soft') {
+        if (!litEnds.has(hex)) litEnds.set(hex, new Set());
+        if (litEnds.get(hex).has(point)) continue;
+        litEnds.get(hex).add(point);
+      }
+      if (s >= arcSparks.length) { const sprite = spark('#ffffff', 1.1); field.add(sprite); arcSparks.push(sprite); }
+      const sprite = arcSparks[s++]; sprite.material.color.set(hex); sprite.position.copy(point); sprite.visible = true;
+    }
     arcTargets.push({ kind: 'arc', relation, source, target, pts: pts.filter((_, i) => i % 3 === 0 || i === pts.length - 1) });
   }
+  const opacity = opt.glare === 'soft' ? Math.min(0.5, Math.sqrt(30 / Math.max(1, s))) : 1;
+  for (let i = 0; i < s; i += 1) arcSparks[i].material.opacity = opacity;
   for (let i = s; i < arcSparks.length; i += 1) arcSparks[i].visible = false;
   if (opt.curation && opt.show.has('processes')) {
-    for (const id of opt.curation.events) { const event = byId.get(id); const point = event && inView(event.start) && shownByPlay(event.start, bornAt(event)) ? eventPoint(event) : null; if (point) placeMark(marked++, point, markName(event.label), '#ffffff'); }
-    for (const id of opt.curation.cuts) { const cut = numericCutById.get(id), end = cut && linkEnd(cut.parentEventId); const point = end && inView(end.start) && shownByPlay(end.start, bornAt(end)) ? eventPoint(end) : null; if (point) placeMark(marked++, point, markName(opt.curation.why.get(`cut:${id}`), 64), '#ffffff'); }
+    for (const id of opt.curation.events) { const event = byId.get(id); const point = event && inView(event.start) && shownByPlay(event.start, bornAt(event)) ? pointFor(event) : null; if (point) placeMark(marked++, point, markName(event.label), '#ffffff'); }
+    for (const id of opt.curation.cuts) { const cut = numericCutById.get(id), end = cut && linkEnd(cut.parentEventId); const point = end && inView(end.start) && shownByPlay(end.start, bornAt(end)) ? pointFor(end) : null; if (point) placeMark(marked++, point, markName(opt.curation.why.get(`cut:${id}`), 64), '#ffffff'); }
   }
   if (opt.curation) hideMarks(marked);
   arcsBuffer.end();
@@ -1422,12 +1496,20 @@ function drawArcs() {
 // A causal link that crosses other processes passes over them, not through them: its arc clears every curtain it crosses
 // in its middle stretch (by a margin that grows the farther it crosses), so in a broad model the long links stand above
 // it as bridges instead of running across it at the height of its moments. A link within one row keeps its usual arc.
-function arcControlY(a, b) {
+function arcControlY(a, b, visible) {
   let y = Math.max(a.y, b.y) + 1.2 + Math.abs(b.x - a.x) * 0.12; const dz = b.z - a.z;
   if (Math.abs(dz) < ROW) return y;
   const margin = 1.5 + Math.abs(dz) * 0.03;
-  for (const row of rows) {
-    if (presence(row) <= 0.5) continue; const p = rowAt(row); const s = (p.z - a.z) / dz; if (s < 0.2 || s > 0.8) continue;
+  // Only the middle three fifths can change the arc height. Locate the
+  // first crossing in the depth-sorted rows, for either direction of travel.
+  let lo = 0, hi = visible.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1, s = (visible[mid].z - a.z) / dz;
+    if (dz > 0 ? s > .8 : s < .2) lo = mid + 1; else hi = mid;
+  }
+  for (let index = lo; index < visible.length; index += 1) {
+    const p = visible[index], row = p.row, s = (p.z - a.z) / dz;
+    if (s < .2 || s > .8) break;
     // The curve's height where it passes this row, (1-s)^2 a + 2s(1-s) control + s^2 b, must clear the row's crest there.
     const crest = p.y + heightAt(row, timeAtX(a.x + (b.x - a.x) * s)) + margin;
     y = Math.max(y, (crest - (1 - s) * (1 - s) * a.y - s * s * b.y) / (2 * s * (1 - s)));
@@ -1459,7 +1541,7 @@ function anchor(eventId, t) {
   const node = nearestShown(eventId);
   if (!node) {
     const event = byId.get(eventId); const explicit = event ? rowsForEvent(event, t) : [];
-    const person = principals.find((p) => p.id === event?.owner); const own = explicit.length ? explicit : rows.filter((row) => ownerOf(row.measure) === person && presence(row) > 0.5 && rowValue(row, t) !== null);
+    const person = principals.find((p) => p.id === event?.owner); const own = explicit.length ? explicit : ownRows(person).filter((row) => presence(row) > 0.5 && rowValue(row, t) !== null);
     if (!own.length || !Number.isFinite(t)) return null; const p = rowAt(frontOf(own)); const top = Math.max(...own.map((row) => heightAt(row, t)));
     return { x: X(t), y: p.y + top + 1.2, z: p.z + 0.8, node: null, own: false };
   }
@@ -2137,7 +2219,7 @@ const seekTo = (fraction) => {
 // Locked is the explorer's framing: from the front and above, nearly flat, the whole view in the part of the window the
 // title, the numbers, the legend or the panel and the play bar leave free.
 const LOCKED = { fov: 17, elevation: 0.8, pose: null, scroll: 0 };
-const HOME_DISTANCE = HOME.position.distanceTo(HOME.target); const FOG = 0.0048;
+const HOME_DISTANCE = fieldDistance(HOME.position.distanceTo(HOME.target), LENGTH); const FOG = 0.0048;
 function freeRoom() {
   const title = document.querySelector('.hud.title').getBoundingClientRect(); const stats = document.getElementById('stats').getBoundingClientRect(); const bar = document.querySelector('.hud.bar').getBoundingClientRect();
   const panels = [document.getElementById('details'), document.getElementById('legend'), document.getElementById('chosen-view')].filter(Boolean).map((el) => el.getBoundingClientRect());
@@ -2324,7 +2406,8 @@ for (const [id, factor] of [['zoom-in', 0.5], ['zoom-out', 2]]) document.getElem
 function showSpan(start, end) {
   if (!Number.isFinite(start) || !Number.isFinite(end)) return false;
   const lo = Math.min(start, end), hi = Math.max(start, end);
-  const pad = Math.max((hi - lo) * 0.06, calendarTime ? 0.5 : (BOUNDS[1] - BOUNDS[0]) * 0.002);
+  const dated = dayOrigin(data.timeUnit) !== null;
+  const pad = dated ? (hi > lo ? 0 : 0.5) : Math.max((hi - lo) * 0.06, calendarTime ? 0.5 : (BOUNDS[1] - BOUNDS[0]) * 0.002);
   let [a, b] = [Math.max(BOUNDS[0], lo - pad), Math.min(BOUNDS[1], hi + pad)];
   if (b - a < MIN_SPAN) [a, b] = windowAt((a + b) / 2, 0.5, MIN_SPAN);
   if (playing) stop();
@@ -2742,9 +2825,14 @@ fetch('data/index.json', { cache: 'no-store' }).then((response) => response.json
 // Shining, or less shining: the full glare of the stage or a quieter one.
 function applyShine() {
   [bloom.strength, bloom.radius, bloom.threshold] = (terrain.on ? TERRAIN_GLARE : GLARE)[opt.glare];
+  // Many short events can land on the same pixel. In the soft view,
+  // overlapping markers and links keep their hue instead of adding to white.
+  for (const layer of [extraGlows, arcsBuffer, mindLines, noteLinks]) {
+    layer.object.material.blending = opt.glare === 'soft' ? THREE.NormalBlending : THREE.AdditiveBlending;
+  }
   const dim = opt.glare === 'soft' ? 0.5 : 1; scene.traverse((object) => { if (object.isSprite) object.material.opacity = dim; });
 }
-const setShine = (glare) => { opt.glare = glare; applyShine(); syncPanel(); syncURL(); };
+const setShine = (glare) => { opt.glare = glare; applyShine(); dirty = true; syncPanel(); syncURL(); };
 document.getElementById('shine').addEventListener('click', () => setShine(opt.glare === 'full' ? 'soft' : 'full'));
 // Edges: the lines that link one thing to another, shown or hidden.
 function setEdges(on) { opt.edges = on; dirty = true; extrasDirty = true; syncPanel(); syncURL(); }
@@ -2915,10 +3003,25 @@ namesButton.addEventListener('click', () => setBigNames(!bigNamesNow));
   }
   if (!lensList.length) box.closest('section').hidden = true; }
 if (!hasTree) { document.querySelector('#layouts [data-layout="layers"]').hidden = true; document.getElementById('depth-section').hidden = true; }
-// Whose colour is whose, always in view under the title: each person's processes and Events in their colour, the
-// world's in its own, and grey for what a Cut's answers leave open.
+// On large models the full key can take up the entire height used to frame the scene.
+// Expand it over the field so the camera never shrinks the model to make room for a long list.
 { const key = document.getElementById('colour-key');
-  const entry = (hue, text, about) => { const item = document.createElement('span'); const dot = document.createElement('i'); dot.style.background = hue; item.title = about; item.append(dot, document.createTextNode(text)); key.append(item); };
+  let list = key;
+  if (groups.length > 4) {
+    const menu = document.createElement('details'), summary = document.createElement('summary');
+    const swatches = document.createElement('span'); swatches.setAttribute('aria-hidden', 'true');
+    for (const hue of [...new Set(groups.map((group) => group.hue))].slice(0, 5)) {
+      const dot = document.createElement('i'); dot.style.background = hue; swatches.append(dot);
+    }
+    summary.append(swatches, `Colour key · ${groups.length.toLocaleString()} groups`);
+    list = document.createElement('div'); list.className = 'colour-list'; list.tabIndex = 0;
+    menu.append(summary, list); key.append(menu);
+    addEventListener('pointerdown', (event) => { if (menu.open && !menu.contains(event.target)) menu.open = false; });
+    menu.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && menu.open) { event.stopPropagation(); menu.open = false; summary.focus(); }
+    });
+  }
+  const entry = (hue, text, about) => { const item = document.createElement('span'); const dot = document.createElement('i'); dot.style.background = hue; item.title = about; item.append(dot, document.createTextNode(text)); list.append(item); };
   for (const group of groups) entry(group.hue, group.label, `${group.label}: processes and Events in this colour`);
   if (rows.some((row) => row.measure.remainder)) entry('#77756f', 'left open', 'Grey: what a Cut\'s answers leave open');
   key.hidden = !groups.length; }
@@ -3188,7 +3291,7 @@ numbersButton.addEventListener('click', () => {
   const body = document.createElement('div'); appendRecordedNumbers(body, data.numerics, numericOptions()); showDetails([body]); tip.hidden = true;
   quietAt = pointerAt ? { ...pointerAt } : null;
 });
-addEventListener('keydown', (event) => { if (event.key === 'Escape') hideDetails(); });
+addEventListener('keydown', (event) => { if (temporalActive && !event.defaultPrevented && event.key === 'Escape') hideDetails(); });
 onPlainClick(renderer.domElement, (event) => {
   if (!temporalActive) return;
   if (litUnit) { openReader(litUnit.id); return; }
@@ -3524,6 +3627,12 @@ function drawScene() { scene.updateMatrixWorld(); syncBatches(); composer.render
 function frame() {
   temporalFrame = null; if (!temporalActive) return;
   const clock = performance.now(); const dt = Math.max(0, Math.min(0.1, (clock - last) / 1000)); last = clock;
+  // A full reader is opaque. Leave the 3D view at its last pose instead
+  // of redrawing the entire model on each page scroll. Playback keeps its
+  // own clock, and a side reader still shows the scene.
+  if (!readerPanel.hidden && readerPanel.classList.contains('full') && !playing) {
+    temporalFrame = requestAnimationFrame(() => frame()); return;
+  }
   const changed = tick(clock, dt) || glide !== null || playing;
   if (glide) { const u = Math.min(1, (clock - glide.start) / glide.duration), e = u * u * (3 - 2 * u); camera.position.lerpVectors(glide.from.position, glide.to.position, e); controls.target.lerpVectors(glide.from.target, glide.to.target, e); if (u >= 1) glide = null; }
   if (opt.camera === 'locked') placeLocked(); else controls.update();
@@ -3598,7 +3707,7 @@ function useSharedSelection(selection) {
     whenPart(data, 'inspection/graph').then(retry, () => { graphUnavailable = true; retry(); });
     return;
   }
-  selectionGraph ??= buildModelGraph(data.inspection);
+  selectionGraph ??= snapshotGraph(data.inspection);
   const record = selectionGraph.nodes.find((node) => node.kind === selection.kind && node.nativeId === selection.id);
   if (!record) { selectedPart = null; selectedEventIds.clear(); expandedPart = null; drawReadingChildren(); extrasDirty = true; if (!details.hidden) { details.hidden = true; document.body.classList.remove('details-open'); } return; }
   selectedEventIds.clear(); litChain = new Set(); const eventId = record.kind === 'event' ? record.nativeId : record.record?.parent_event_id;
@@ -3706,7 +3815,10 @@ export const temporalController = {
     document.getElementById('play').disabled = false; document.getElementById('play').removeAttribute('aria-pressed');
     for (const attribute of ['role', 'tabindex', 'aria-label', 'aria-disabled', 'aria-valuemin', 'aria-valuemax', 'aria-valuenow', 'aria-valuetext']) document.getElementById('track').removeAttribute(attribute);
     renderer.setSize(innerWidth, innerHeight); labels.setSize(innerWidth, innerHeight); camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix(); composer.setSize(innerWidth, innerHeight);
-    if (opt.camera === 'locked') { fitLocked(); placeLocked(true); } syncPanel(); syncURL(true); relayout = true;
+    if (opt.camera === 'locked') { fitLocked(); placeLocked(true); } syncPanel(); syncURL(true);
+    // Initial geometry was just laid out above. A layout or selection change
+    // can still request a fresh pass, as can returning from another view.
+    if (framesDrawn) relayout = true;
     if (state.temporalCamera?.layout === view) {
       if (opt.camera === 'locked') { LOCKED.scroll = state.temporalCamera.scroll ?? 0; placeLocked(true); }
       else posed = restoreCamera(camera, controls, state.temporalCamera) || posed;

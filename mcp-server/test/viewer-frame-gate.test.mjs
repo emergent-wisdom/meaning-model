@@ -29,3 +29,12 @@ test('a change, a moved camera or an input draws at once and for the settling ti
   gate.wake(); clock.t = 6616; assert.equal(gate.due(false, [0.001]), true, 'an input woke it');
   assert.equal(gate.due(false, [0.001, 1]), true, 'a pose of another length counts as moved');
 });
+
+test('a settled orbit sleeps through rounding noise while slow camera motion still accumulates', () => {
+  const clock = clockAt(), gate = createFrameGate({ now: clock.now });
+  gate.due(false, [0, 180.25]);
+  clock.t = 700;
+  assert.equal(gate.due(false, [1e-12, 180.25 - 1e-13]), false);
+  for (let i = 1; i <= 4; i++) assert.equal(gate.due(false, [i * 2.4e-10, 180.25]), false);
+  assert.equal(gate.due(false, [1.2e-9, 180.25]), true);
+});

@@ -469,3 +469,34 @@ test('the opened process survives a reload wherever the address is the reader\'s
     });
   }
 });
+
+test('a long chart reserves every row and draws unseen series only as they approach the viewport', () => {
+  const processes = Array.from({ length: 180 }, (_, i) => process('line.' + i, 'Reading ' + i));
+  const snapshot = { ...data, inspection: { model: { ...model, processes } },
+    typedScalarSeries: processes.map((p, i) => series('s' + i, 5, 'alice', p.id)) };
+  const old = globalThis.IntersectionObserver;
+  let notify;
+  globalThis.IntersectionObserver = class { constructor(f) { notify = f; } observe() {} disconnect() {} };
+  try {
+    const { host, chart } = mount(snapshot, () => {});
+    chart.activate('chart', { time: { now: 0 } });
+    const all = host.querySelectorAll('.cv-row-measure'), first = all[0], last = all.at(-1);
+    const value = (row) => row.querySelector('.cv-row-val').textContent;
+    const painted = (row) => row.querySelector('.cv-art').children.length > 0;
+    assert.equal(all.length, 180);
+    assert.ok(painted(first));
+    assert.equal(painted(last), false);
+    assert.equal(first.style['--cv-row-h'], last.style['--cv-row-h']);
+    assert.ok(parseFloat(last.style['--cv-row-h']) > 0);
+    notify([{ target: first, isIntersecting: false }, { target: last, isIntersecting: true }]);
+    assert.ok(painted(last)); assert.equal(value(last), '5');
+    clickAt(host, snapshot, 4);
+    assert.equal(value(last), '~ 7');
+    notify([{ target: first, isIntersecting: true }]);
+    assert.equal(value(first), '~ 7', 'the returning row reads the newly pinned moment');
+    chart.deactivate();
+    chart.activate('chart', { time: { now: 10 } });
+    assert.equal(value(last), '10', 'returning from another view restores shared time');
+    chart.destroy();
+  } finally { globalThis.IntersectionObserver = old; }
+});

@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as THREE from '../viewer/public/vendor/three/three.core.js';
 import { createProcessDetail } from '../viewer/public/process-detail.js';
-import { readingAt, readingsDomain } from '../viewer/public/interval-readings.js';
+import { readingAt, prepareReadings, readingsDomain } from '../viewer/public/interval-readings.js';
 
 const source = readFileSync(new URL('../viewer/public/view.js', import.meta.url), 'utf8');
 function between(startText, endText) {
@@ -55,7 +55,7 @@ function fixture({ nativeCount = 0, detail = false } = {}) {
     processDetail: createProcessDetail(nodes.map((node) => node.event), rows),
     opt: { hideFlat: false, hideUnopened: false, layout: 'layers', depth: 4, camera: 'free', edges: false,
       show: new Set(['events', 'subsidiary', 'processes', 'numbers']), lenses: new Set() },
-    ROW: 2.7, GAP: 4.4, AMP: 10, NX: 3, T1: 2, LENGTH: 100, F: { a: 0, b: 2, s: 2 }, readingAt, readingsDomain,
+    ROW: 2.7, GAP: 4.4, AMP: 10, NX: 3, T1: 2, LENGTH: 100, F: { a: 0, b: 2, s: 2 }, readingAt, prepareReadings, readingsDomain,
     dirty: false, relayout: false, extrasDirty: false, smooth: (value) => value,
     apply() {}, syncPanel() {}, syncURL() {}, fitLocked() {}, X: (t) => t, timeAtX: (x) => x,
     wallNdc: { set() {} }, wallRay: { setFromCamera() {}, intersectObjects(objects) { context.intersected = objects; return []; } },

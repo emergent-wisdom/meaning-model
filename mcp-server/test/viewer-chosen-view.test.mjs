@@ -159,6 +159,19 @@ test('a hidden first answer keeps the series question and causal link on a visib
   assert.equal(targets[0].relation, relation, 'the original whole-Event relation is retained');
   assert.equal(targets[0].pts.at(-1).z, rows[1].name.position.z);
   assert.match(targets[0].target.label, /How is effort allocated/u);
+  // Many relations can share an Event. In soft light, each endpoint of
+  // a given colour shines once while each distinct link remains pickable.
+  scene.opt.glare = 'soft';
+  vm.runInContext("causalAll.push({ ...causalAll[0], id: 'cause2' }, { ...causalAll[0], id: 'other', kind: 'enables' })", scene);
+  scene.drawArcs();
+  assert.equal(vm.runInContext('arcTargets.length', scene), 3);
+  assert.equal(scene.arcSparks.filter((point) => point.visible).length, 4);
+  scene.opt.glare = 'full';
+  scene.drawArcs();
+  assert.equal(scene.arcSparks.filter((point) => point.visible).length, 6);
+  scene.opt.glare = 'soft';
+  scene.drawArcs();
+  assert.equal(scene.arcSparks.filter((point) => point.visible).length, 4);
   const end = targets[0].target;
   const ordinaryReading = { ...end, reading: { about: [], holder: 'root', perspective: 'modeler' } };
   assert.equal(scene.eventPoint(ordinaryReading).z, rows[1].name.position.z,

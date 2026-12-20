@@ -70,7 +70,8 @@ export function mountLiveViewer({ data, getState, restored = null, document = gl
   const currentHash = data.viewerLive.graphHash ?? null, currentModel = data.viewerLive.modelHash ?? data.modelHash ?? null;
   const reader = () => document.getElementById(getState().view === 'graph' ? 'graph-reader' : 'reader');
   if (restored?.reader?.open) {
-    if (getState().view !== 'graph') document.getElementById('read')?.click();
+    // Materialize the reader before restoring its paragraph and offset.
+    if (reader()?.hidden) document.getElementById(getState().view === 'graph' ? 'graph-read' : 'read')?.click();
     restoreReader(reader(), restored.reader);
   }
   const activity = () => { lastActivity = Date.now(); };

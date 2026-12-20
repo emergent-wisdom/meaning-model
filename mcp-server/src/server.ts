@@ -135,7 +135,7 @@ const serverInstructions = composeInstructions(agentInstructions, {
 });
 const server = new McpServer({
   name: 'meaning-model',
-  version: '0.24.0',
+  version: '0.25.0',
 }, {
   instructions: serverInstructions,
 });

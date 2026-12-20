@@ -2,8 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { indexTemporalRows } from '../viewer/public/row-index.js';
 import * as THREE from '../viewer/public/vendor/three/three.core.js';
-import { readingAt, readingsDomain, readingReason, readingConfidence } from '../viewer/public/interval-readings.js';
+import { prepareReadings, readingsDomain, readingReason, readingConfidence } from '../viewer/public/interval-readings.js';
 
 const source = readFileSync(new URL('../viewer/public/view.js', import.meta.url), 'utf8');
 const boundedDeclaration = source.split('\n').find((line) => line.startsWith('const boundedMeasure ='));
@@ -27,8 +28,8 @@ const points = () => [
 function fixture() {
   const context = { madeAt: (born) => (born?.at ? Date.parse(born.at) : NaN), constructionByClock: true, timeText: (t) => String(t), month: (t) => String(t), AMP: 5.6, CUT_AMP: 18, T1: 40, money: () => { throw new Error('Cut weights are not physical quantities'); } };
   vm.createContext(context);
-  Object.assign(context, { readingAt, readingsDomain, readingReason, readingConfidence, F: { s: 40 }, NX: 400 });
-  vm.runInContext([boundedDeclaration, arrow('valueAt'), arrow('measurePosition'), line('readingResolution'), line('readingShown'), arrow('format'), fn('rowValue'), fn('rowPosition'), fn('rowValueText'), fn('updateRowSamples'), fn('measureValueLines')].join('\n'), context);
+  Object.assign(context, { prepareReadings, readingsDomain, readingReason, readingConfidence, F: { s: 40 }, NX: 400 });
+  vm.runInContext([boundedDeclaration, arrow('valueAt'), arrow('measurePosition'), line('readingResolution'), arrow('readingShown'), arrow('format'), fn('rowValue'), fn('rowPosition'), fn('rowValueText'), fn('updateRowSamples'), fn('measureValueLines')].join('\n'), context);
   return context;
 }
 
@@ -156,9 +157,9 @@ test('dated scalar curtains keep units, sample bounds and review status through 
 
 test('Event threads find typed process series and hide links before their samples exist', () => {
   const context = fixture();
-  const row = { z: 0, measure: { id: 'typed-series-id', processId: 'tank.level', kind: 'typed-scalar', points: points() } };
+  const row = { z: 0, group: { id: 'typed-scalars' }, measure: { id: 'typed-series-id', processId: 'tank.level', kind: 'typed-scalar', points: points() } };
   row.points = row.measure.points;
-  Object.assign(context, { THREE, rows: [row], data: { events: [{ id: 'inspection', start: 15, processIds: ['tank.level'], label: 'Inspection' }] },
+  Object.assign(context, { THREE, rows: [row], rowIndex: indexTemporalRows([row], () => null), data: { events: [{ id: 'inspection', start: 15, processIds: ['tank.level'], label: 'Inspection' }] },
     field: new THREE.Group(), NAMES: { 'typed-series-id': 'Tank level' }, spark: () => new THREE.Object3D(), batched: (object) => object,
     additive: () => new THREE.LineBasicMaterial(), F: { a: 0 }, X: (time) => time, presence: () => 1,
     rowAt: () => ({ y: 0, z: 0 }), heightAt: () => 1 });
@@ -298,14 +299,15 @@ test('a whose-name with no curves follows only its Events drawn in this view', (
 test('a causal link that crosses other curtains arcs over them; one within a row keeps its arc', () => {
   const row = (z, height) => ({ z, height });
   const context = { ROW: 2.7, presence: () => 1, rowAt: (item) => ({ y: 0, z: item.z }), heightAt: (item) => item.height, timeAtX: (x) => x, rows: [row(10, 18), row(20, 5.6)] };
-  vm.createContext(context); vm.runInContext(fn('arcControlY'), context);
+  vm.createContext(context); vm.runInContext([fn('frontRows'), fn('arcControlY')].join('\n'), context);
   const a = { x: 0, y: 2, z: 0 }, b = { x: 10, y: 3, z: 30 };
-  const control = context.arcControlY(a, b);
+  const visible = context.frontRows(), control = context.arcControlY(a, b, visible);
+  assert.ok(Math.abs(context.arcControlY(b, a, visible) - control) < 1e-10, 'the reverse crossing clears the same rows');
   const at = (s) => (1 - s) ** 2 * a.y + 2 * s * (1 - s) * control + s ** 2 * b.y;
   assert.ok(at(1 / 3) >= 18 + 1.5, 'the arc clears the tall curtain it crosses');
   assert.ok(at(2 / 3) >= 5.6 + 1.5, 'and the lower one');
   const near = { x: 10, y: 3, z: 1 };
-  assert.equal(context.arcControlY(a, near), 3 + 1.2 + 10 * 0.12, 'a link within one row keeps the usual arc');
+  assert.equal(context.arcControlY(a, near, visible), 3 + 1.2 + 10 * 0.12, 'a link within one row keeps the usual arc');
 });
 
 test('the play sweep stands from the lowest floor or Event drawn to above the highest curtain', () => {
@@ -352,4 +354,38 @@ test('a reading says how sure it is when its provenance does', () => {
   assert.equal(readingConfidence({ provenance: ['source: The roadmap.', 'confidence 1'] }), 1);
   assert.equal(readingConfidence({ provenance: ['inferred: No confidence given.'] }), null);
   assert.equal(readingConfidence({ provenance: ['confidence 1.5'] }), null, 'out of range is not a confidence');
+});
+
+test('a prepared reading changes with zoom and construction, preserving the original point', () => {
+  const view = fixture();
+  const broad = { t: 0, end: 100, v: .3 }, fine = { t: 20, end: 21, v: .9 };
+  const row = { measure: { kind: 'cut-answer', points: [broad, fine] } };
+  view.F.s = 100;
+  assert.equal(view.rowValue(row, 20.25), .3);
+  view.F.s = 1;
+  assert.equal(view.rowValue(row, 20.25), .9);
+  assert.equal(view.rowPosition(row, 20.25).samples[0], fine);
+  row.points = [broad];
+  assert.equal(view.rowValue(row, 20.25), .3);
+  row.points = [];
+  assert.equal(view.rowValue(row, 20.25), null);
+});
+
+test('the arc height matches a full scan for reversed, occluded and boundary crossings', () => {
+  const rows = Array.from({ length: 121 }, (_, i) => ({ z: ((i * 13) % 121) - 60, y: i % 8, height: i % 11, hidden: i % 9 === 0 }));
+  const context = { ROW: 2.7, presence: (row) => row.hidden ? 0 : 1, rowAt: ({ y, z }) => ({ y, z }),
+    heightAt: (row, t) => row.height + t / 7, timeAtX: (x) => x, rows };
+  vm.createContext(context); vm.runInContext([fn('frontRows'), fn('arcControlY')].join('\n'), context);
+  const visible = context.frontRows();
+  for (const z of [-100, -13.1, 0, 100]) for (const dz of [-90, -15, 5, 23.625, 50, 180]) {
+    const a = { x: 0, y: 1, z }, b = { x: 12, y: 3, z: z + dz };
+    let expected = 3 + 1.2 + 12 * .12;
+    for (const row of rows) {
+      const t = (row.z - z) / dz;
+      if (row.hidden || t < .2 || t > .8) continue;
+      const crest = row.y + context.heightAt(row, 12 * t) + 1.5 + Math.abs(dz) * .03;
+      expected = Math.max(expected, (crest - (1 - t) ** 2 - t ** 2 * 3) / (2 * t * (1 - t)));
+    }
+    assert.ok(Math.abs(context.arcControlY(a, b, visible) - expected) < 1e-9);
+  }
 });

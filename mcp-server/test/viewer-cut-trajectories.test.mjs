@@ -152,3 +152,37 @@ test('two readings that partly overlap, neither inside the other, are a conflict
   model.meaning_model.normalized_cuts.push(cut('straddle-reading', 'straddle', 0.5));
   assert.deepEqual(cutTrajectories(dataOf(model)), [], 'both readings stay in the independent Cut view');
 });
+
+function located(event_id, referent_id) {
+  return { target: { kind: 'event', event_id }, binding_type: 'located_in', role: 'place', referent_id };
+}
+test('a changing location leaves a direct or inherited subject in charge of its readings', () => {
+  for (const declared of [false, true]) {
+    const model = fixture(), mm = model.meaning_model;
+    mm.referents.push({ id: 'a' }, { id: 'b' });
+    if (declared) for (const e of mm.events.slice(2)) e.participants = { subject: 'device:x' };
+    const previous = cutTrajectories(dataOf(model));
+    mm.event_referent_bindings = [located('first', 'a'), located('later', 'b'), located('later', 'a')];
+    const series = (rows) => rows.map(({ owner, answerKey, points }) =>
+      ({ owner, answerKey, anchors: points.map(({ cutId, interval, v }) => ({ cutId, interval, v })) }));
+    const rows = cutTrajectories(dataOf(model));
+    assert.deepEqual(series(rows), series(previous));
+    assert.equal(rows[0].points[1].cut.bindings.length, 2, 'the source still describes both places');
+  }
+});
+test('a setting leaves actual competing participants ambiguous', () => {
+  const model = fixture(), mm = model.meaning_model;
+  mm.referents.push({ id: 'a' }, { id: 'y' });
+  mm.event_referent_bindings = ['first', 'later'].flatMap(id => [
+    located(id, 'a'), { ...located(id, 'y'), binding_type: 'participant', role: 'subject' },
+  ]);
+  assert.deepEqual(cutTrajectories(dataOf(model)), []);
+});
+test('a place can itself be the explicit subject', () => {
+  const model = fixture(), mm = model.meaning_model;
+  delete mm.referents[0].lifecycle_event_id;
+  mm.referents.push({ id: 'a' }, { id: 'b' });
+  for (const e of mm.events.slice(2)) e.participants = { subject: 'a' };
+  mm.event_referent_bindings = [located('first', 'b'), located('later', 'b')];
+  assert.deepEqual(cutTrajectories(dataOf(model)).map(r => r.owner), ['a', 'a']);
+});

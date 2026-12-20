@@ -7,8 +7,9 @@ import { takeLiveContext, mountLiveViewer } from './live-viewer.js';
 import { openingView } from './view-settings.js';
 import { mountChosenView, noteAddress } from './chosen-view.js';
 import { mountSearch } from './search.js';
+import { mountPassageTrace } from './reader-markdown.js';
 import { parseTimeQuery } from './time-query.js';
-import { isCalendarTime } from './temporal-layout.js';
+import { isCalendarTime, dayOrigin } from './temporal-layout.js';
 import { whenPart, whenAllParts } from './snapshot-format.js';
 
 // A branch of the model is hypothetical: say so above everything it shows, with the premise it assumes.
@@ -27,6 +28,11 @@ function showBranch(branch) {
 const labels = { together: 'Processes', layers: 'Tree', terrain: 'Terrain', chart: 'Chart', graph: 'Graph', structure: 'Structure', space: 'Space' };
 const timeViews = new Set(['together', 'layers', 'terrain']);
 const params = new URLSearchParams(location.search);
+const loading = document.getElementById('model-loading');
+function loadingMessage(message) {
+  if (loading) { loading.textContent = message; loading.hidden = !message; }
+}
+loadingMessage('Opening model…');
 let notice = null, data = null, dataName = null;
 try { ({ data, name: dataName } = await loadData(params)); } catch (error) { notice = `The model snapshot could not be opened: ${error.message}`; }
 // The view the model chose opens unless the reader has chosen: the address is rewritten before any view reads it.
@@ -132,7 +138,8 @@ const session = createViewerSession({
     graph: async () => {
       await graphRecords();
       const { showGraph } = await import('./graph-view.js'), parts = graphParts();
-      try { return showGraph(data, { ...parts, onSelect: (record) => session.selectRecord(record) }); }
+      try { return showGraph(data, { ...parts, onSelect: (record) => session.selectRecord(record),
+        onChart: temporal ? () => switchView('chart') : null }); }
       catch (error) { parts.surface.remove(); parts.detail.remove(); parts.reader.remove(); parts.tools.replaceChildren(); throw error; }
     },
     structure: async () => {
@@ -176,18 +183,19 @@ const session = createViewerSession({
   },
 });
 const opened = new Set();
-// The Chart has its own reading panel on the right, where the model's view card would cover it: the card folds to its title.
+// Keep the chosen view available without covering the graph and chart inspectors.
 let chosenCard = null;
 async function switchView(view) {
   const key = timeViews.has(view) ? 'temporal' : view;
   if (data && !opened.has(key)) {
     // A representation is built the first time it is shown, which can take a moment: say so before the work starts.
+    loadingMessage(`Preparing ${labels[view] ?? view}…`);
     document.getElementById('t-show').textContent = `Opening ${labels[view] ?? view}…`; document.body.setAttribute('aria-busy', 'true');
     await new Promise((done) => { const timer = setTimeout(done, 60); globalThis.requestAnimationFrame?.(() => setTimeout(() => { clearTimeout(timer); done(); }, 0)); });
   }
-  try { const state = await session.setView(view); opened.add(key); if (state.view === 'chart') chosenCard?.fold(true); return state; }
+  try { const state = await session.setView(view); opened.add(key); if (state.view === 'chart' || state.view === 'graph') chosenCard?.fold(true); return state; }
   catch (error) { console.error(error); notice = error.snapshotPart ? error.message : 'The 3D view is unavailable in this browser. The recorded model is available below.'; return session.setView('structure'); }
-  finally { document.body.setAttribute('aria-busy', 'false'); }
+  finally { loadingMessage(''); document.body.setAttribute('aria-busy', 'false'); }
 }
 window.modelViewer = { switchView, selectRecord: (record) => session.selectRecord(record), getState: () => session.snapshot(), getSnapshot: () => ({ name: dataName, data }), noteAddress };
 // A found record opens where the reader is: in a time view at its place in time (a row in Processes, where rows are
@@ -195,7 +203,7 @@ window.modelViewer = { switchView, selectRecord: (record) => session.selectRecor
 // A time typed into search is read in the model's own clock, counting "years ago" back from the latest time the model
 // declares, as the time view's labels do.
 const present = Math.max(...[data?.extent?.end, ...(data?.events ?? []).map((event) => (Array.isArray(event.reach) ? event.reach[1] : event.end ?? event.start))].filter(Number.isFinite));
-if (temporal) document.getElementById('search')?.setAttribute('placeholder', isCalendarTime(data?.timeUnit) ? 'Search, or a time: 1914–1945' : 'Search, or a time');
+if (temporal) document.getElementById('search')?.setAttribute('placeholder', dayOrigin(data?.timeUnit) !== null ? 'Search or YYYY-MM-DD' : isCalendarTime(data?.timeUnit) ? 'Search or 1914–1945' : 'Search, or a time');
 mountSearch({ data, input: document.getElementById('search'), list: document.getElementById('search-results'),
   timeQuery: temporal ? (query) => parseTimeQuery(query, { unit: data?.timeUnit, present }) : null,
   onOpenList: () => { if (openPanel) togglePanel(openPanel); },
@@ -222,6 +230,11 @@ for (const button of document.querySelectorAll('#layouts button')) {
   if (!temporal && needsTime) button.title = 'This snapshot has no declared time axis for this representation.';
   button.addEventListener('click', () => switchView(button.dataset.layout));
 }
+const connections = document.getElementById('connections');
+if (connections) {
+  connections.hidden = !temporal;
+  connections.addEventListener('click', () => switchView('graph'));
+}
 const coarseButton = document.getElementById('coarse-view');
 coarseButton.disabled = !temporal;
 // The coarse overview is the least detail of the time view being looked at; only a view without detail opens the tree.
@@ -241,8 +254,19 @@ addEventListener('keydown', (event) => {
   event.preventDefault(); session.recenter();
 });
 addEventListener('pagehide', (event) => { if (!event.persisted) session.destroy(); });
+// The time and space views share this reader. The Graph view has its own
+// reader and can follow the same passage without switching representation.
+if (data?.story?.units?.length) mountPassageTrace(document.getElementById('reader'), async (id, signal) => {
+  await graphRecords();
+  if (signal.aborted || document.getElementById('reader').hidden || !data.inspection?.graph?.nodes?.some((node) => node.id === id)) return false;
+  document.getElementById('reader-close').click();
+  session.selectRecord({ kind: 'narrative', id });
+  await switchView('graph');
+  return true;
+});
 await mountModelPicker();
 await switchView(initialView);
+if (session.snapshot().view === 'graph' && params.has('read')) document.getElementById('graph-read')?.click();
 // What the first view did not need is fetched while the reader looks at it, so the other views open at once.
 if (data) setTimeout(() => whenAllParts(data).catch(() => {}), 0);
 // A highlight opens in the time view when there is a clock, otherwise as a native record in Graph (or its fallback).
@@ -257,7 +281,7 @@ chosenCard = mountChosenView({ data, opening, onHighlight: async (target) => {
   if (!timeViews.has(session.snapshot().view)) await switchView('together');
   if (timeViews.has(session.snapshot().view)) { chosenCard?.fold(true); (await import('./view.js')).temporalController.showHighlight(target); }
 } });
-if (session.snapshot().view === 'chart') chosenCard?.fold(true);
+if (['chart', 'graph'].includes(session.snapshot().view)) chosenCard?.fold(true);
 fitPanels();
 const stopLive = mountLiveViewer({ data, getState: () => session.snapshot(), restored: liveContext });
 document.documentElement?.removeAttribute('data-live-reader-refresh');

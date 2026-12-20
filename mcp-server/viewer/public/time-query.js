@@ -2,7 +2,7 @@
 // since 1970) takes years, ranges, decades, centuries, millennia and "years ago", labelled as the views label them: year
 // -500 is 500 BCE, and "years ago" counts back from the model's present. Any other clock takes numbers and ranges of its
 // own unit and never calls them years. The whole query must be a time; anything else is left to the record search.
-import { calendarTickAt, isCalendarTime } from './temporal-layout.js';
+import { calendarTickAt, isCalendarTime, dayOrigin, isoDay } from './temporal-layout.js';
 
 const ERA = '(bce|bc|ce|ad)';
 const NUMBER = '(\\d{1,3}(?:[,\\s_]\\d{3})+|\\d+(?:\\.\\d+)?)';
@@ -94,7 +94,16 @@ function nativeSpan(text, unit) {
 export function parseTimeQuery(query, { unit, present } = {}) {
   const text = clean(query);
   if (!text || !/\d/u.test(text)) return null;
-  if (!isCalendarTime(unit)) return nativeSpan(text, unit);
+  if (!isCalendarTime(unit)) {
+    const origin = dayOrigin(unit);
+    // Keep numbers in the original clock. A full date names a day, two dates delimit a span.
+    const dates = origin !== null && /^(\d{4}-\d{2}-\d{2})(?:\s+(?:to|until|and|-)\s+(\d{4}-\d{2}-\d{2}))?$/u.exec(text);
+    if (!dates) return nativeSpan(text, unit);
+    const a = isoDay(dates[1]), b = dates[2] ? isoDay(dates[2]) : a;
+    if (a === null || b === null) return null;
+    const start = Math.min(a, b) - origin, end = Math.max(start + 1, Math.max(a, b) - origin);
+    return { start, end, label: a === b ? dates[1] : [dates[1], dates[2]].sort().join(' to ') };
+  }
   const span = calendarSpan(text, present);
   if (!span || !Number.isFinite(span.start) || !Number.isFinite(span.end)) return null;
   // Decimal years are the model's time as written; civil days convert through the same calendar the views draw with.

@@ -1,3 +1,5 @@
+import { datedDay } from './temporal-layout.js';
+
 // Index declared relationships only. Event containment, process decomposition and
 // conditional Cuts are different structures; none is inferred from names or values.
 const records = (items) => new Map((items ?? []).filter((item) => item?.id != null).map((item) => [item.id, item]));
@@ -57,12 +59,8 @@ export function formatModelInterval(interval, timeUnit) {
   if (!interval) return 'No interval declared';
   const start = interval.start, end = interval.end;
   const native = `${start ?? 'unspecified'} → ${end ?? 'unspecified'} ${timeUnit || '(unit not declared)'}`;
-  if (timeUnit !== 'civil_day_since_1970_01_01') return native;
-  const date = (day) => {
-    if (!Number.isFinite(day)) return null;
-    const value = new Date(day * 86400000);
-    return Number.isFinite(value.getTime()) ? value.toISOString().replace(/T00:00:00\.000Z$/, '') : null;
-  };
+  const unit = timeUnit === 'civil_day_since_1970_01_01' ? 'day since 1970-01-01' : timeUnit;
+  const date = (day) => datedDay(day, unit);
   const first = date(start), last = date(end);
   return first && last ? `${first} → ${last} · ${native}` : native;
 }

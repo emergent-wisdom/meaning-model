@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from '../viewer/public/vendor/three/three.core.js';
 import { readFileSync } from 'node:fs';
-import { openingFrame, openingDirection, deepness, coverage, axisShown, fitBox, cameraMoved } from '../viewer/public/opening-frame.js';
+import { openingFrame, fieldDistance, openingDirection, deepness, coverage, axisShown, fitBox, cameraMoved } from '../viewer/public/opening-frame.js';
 
 // The time views' field: time along x, rows along z with the front at z1. The usual direction is the one the view has
 // always opened from; the rooms are the free parts of a wide and of a tall screen, in normalised coordinates.
@@ -85,4 +85,22 @@ test('the view rewrites the address once it has placed the opening camera, and r
   assert.match(source, /placed = \{ position: camera\.position\.clone\(\), target: controls\.target\.clone\(\) \}/);
   assert.match(source, /placed && cameraMoved\(camera\.position, controls\.target, placed\)\) next\.set\('pose'/);
   assert.match(source, /let placed = params\.has\('pose'\) \? HOME : null;/);
+});
+
+test('a few visible curves among thousands stay lit and open above the field', () => {
+  const full = new THREE.Vector3(-12, 96, 8100);
+  const direction = openingDirection(THREE, { ...wide, usual: full.clone().normalize(), box: field(4) });
+  assert.ok(elevation(direction) >= 0.39, 'a distant home does not turn the selected curves edge-on');
+  const distance = fieldDistance(full.length(), 116);
+  assert.ok(Math.exp(-((distance * .0048) ** 2)) > .6, 'fog leaves most of the light at the target');
+  assert.equal(fieldDistance(120, 116), 120, 'keep the ordinary scale for small scenes');
+});
+
+test('thousands of rows behind the front cannot shrink the opening view to a strip', () => {
+  for (const screen of [wide, tall]) {
+    const box = field(6000), frame = open(box, screen);
+    const view = { box, position: frame.position, target: frame.target, fov: 40, ...screen };
+    assert.ok(Math.abs(coverage(THREE, view) - 0.75) < 0.01, 'the field still fills the free area');
+    assert.ok(axisShown(THREE, view) >= 1 / 7, 'the front time axis stays in the room');
+  }
 });

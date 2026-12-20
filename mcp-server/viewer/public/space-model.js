@@ -4,7 +4,9 @@
 // always-active evolution of a coordinate by a constant or by a static process from the model's start (time 0), or an
 // always-active occurrence that sets coordinates to constants when the clock reaches a time. A position process bound
 // to a referent for an interval is where that referent is during that interval. Other laws are named, not evaluated.
-import { buildModelGraph, modelGraphId } from './model-graph.js';
+import { snapshotGraph } from './snapshot-index.js';
+import { modelGraphId, graphRecordText as spatialRecordText } from './model-graph.js';
+export { spatialRecordText };
 
 const array = (value) => (Array.isArray(value) ? value : []);
 const finite = (value) => typeof value === 'number' && Number.isFinite(value);
@@ -440,20 +442,10 @@ export function locationSequence(frame, referentId = null) {
   return links;
 }
 
-// Understanding notes store a typed envelope in text. Render its prose, not its serialization. Other text is literal.
-export function spatialRecordText(record = {}) {
-  if (typeof record.text !== 'string') return record.description ?? record.boundary ?? '';
-  try {
-    const payload = JSON.parse(record.text);
-    if (payload?.schema === 'meaning-model-understanding-note/v1' && typeof payload.text === 'string') return payload.text;
-  } catch { /* Ordinary narrative prose is not JSON. */ }
-  return record.text;
-}
-
 // A single native graph projection supplies context: only typed model relationships and declared narrative
 // grounding edges. Neither provenance strings nor word overlap manufactures connections.
 export function spaceConnections(inspection) {
-  const graph = buildModelGraph(inspection), nodes = new Map(graph.nodes.map((node) => [node.id, node]));
+  const graph = snapshotGraph(inspection), nodes = new Map(graph.nodes.map((node) => [node.id, node]));
   const adjacent = new Map();
   for (const edge of graph.edges) {
     if (edge.kind === 'record_endpoint') continue;

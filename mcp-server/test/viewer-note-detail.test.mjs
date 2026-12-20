@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { indexTemporalRows } from '../viewer/public/row-index.js';
 
 const source = readFileSync(new URL('../viewer/public/view.js', import.meta.url), 'utf8');
 const mapping = source.slice(source.indexOf('const neighbours ='), source.indexOf('const noteLayer ='));
@@ -12,7 +13,7 @@ class Vector3 {
   set(x, y, z) { Object.assign(this, { x, y, z }); return this; }
   copy(point) { return this.set(point.x, point.y, point.z); }
 }
-const light = (id, moments = [], time = 4) => ({ visible: false, position: new Vector3(1, 2, 3), scale: { setScalar() {} },
+const light = (id, moments = [], time = 4) => ({ visible: false, material: {}, position: new Vector3(1, 2, 3), scale: { setScalar() {} },
   userData: { id, t: time, born: { at: '2026-01-01T00:00:00.000Z' }, node: { id, category: 'thought' }, moments, attached: [], color: '#ffffff' } });
 
 function fixture() {
@@ -330,7 +331,7 @@ test('All attachments shows Event, process, referent and document links at rest 
     Object.assign(context, { mind, mindLines: buffer(), noteLinks: buffer(), noteEdges: [['person-note', 'indirect-note']],
       noteById: new Map(context.notes.map((note) => [note.userData.id, note])), selectedDocumentLabel: { parent: mind, visible: false },
       terrain: { on: false }, lit: null, color: (value) => value, WHITE: '#fff', F: { a: 0, b: 20 }, X: (time) => time,
-      timeAtX: () => 1, rows, rowOf: new Map(rows.map((row) => [row.measure.id, row])),
+      timeAtX: () => 1, rows, rowIndex: indexTemporalRows(rows, () => null), rowOf: new Map(rows.map((row) => [row.measure.id, row])),
       presence: (row) => Number(row.shown), frontOf: (own) => own.at(-1), rowAt: () => ({ y: 1, z: 2 }), heightAt: () => 3,
       rowValue: (row, time) => time >= row.start ? 1 : null, ownerOf: () => null,
       shownByPlay: (time) => time <= context.now });
@@ -476,4 +477,21 @@ test('while the years play, a document whose place is still to come waits for th
   context.playing = false; assert.equal(waits(40), true, 'paused mid-way, the future stays empty');
   context.atEnd = true; assert.equal(waits(40), false, 'the whole view at rest shows every light');
   context.atEnd = false; context.opt.mode = 'construction'; assert.equal(waits(40), false, 'the construction replays by when things were made, not by world time');
+});
+
+test('a crowded band keeps the exact time and spreads lights in height and depth without accumulating drift', () => {
+  const context = fixture(); context.opt.noteLayout = 'original';
+  context.notes = Array.from({ length: 250 }, (_, i) => light('note-' + i));
+  for (const n of context.notes) n.userData.originalPosition = new Vector3(3.75, 4, 8);
+  installPlacement(context);
+  const draw = () => {
+    const occupied = new Map();
+    for (const n of context.notes) context.positionNote(n, occupied);
+    return context.notes.map((n) => [n.position.x, n.position.y, n.position.z]);
+  };
+  const points = draw();
+  assert.ok(points.every(([x]) => x === 3.75));
+  assert.equal(new Set(points.map((p) => p.join(','))).size, points.length);
+  assert.deepEqual(draw(), points);
+  assert.ok(context.notes.every((n) => n.userData.originalPosition.y === 4 && n.userData.t === 4));
 });

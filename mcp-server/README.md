@@ -2,7 +2,7 @@
 
 ## Reviewing new evidence
 
-The third *Book of Conditions* was written on Meaning Model 0.20.0 (commit `3bf5095`). Version 0.24.0 can import its saved history and render the same manuscript. The later review features played no part in writing that Book.
+The third *Book of Conditions* was written on Meaning Model 0.20.0 (commit `3bf5095`). Version 0.25.0 can import its saved history and render the same manuscript. The later review features played no part in writing that Book.
 
 For a judgment, an interval spanning several events, or a change between two readings, `life_model_questions` can return an `evidenceHash`. After investigating, use `life_understanding_record` to store a note. Link it to the process or every named Cut using `about`. Set `data` to the following shape, copying `kind` and `evidenceHash` from the question.
 
@@ -142,15 +142,26 @@ processes they own (address setting `about`); **Showing … ✕** shows everythi
 again. Terrain and the Chart draw every Event, so a referent picked there opens
 in Tree; a time typed in the Chart opens that stretch on its own axis. The **−** and **+** beside **Time** zoom out and in around the playhead.
 
-The alternative **Graph mode** displays the native records and links. Filter record
-types, and select a record to inspect its declared incoming
-and outgoing links, local answer weights, and full native record. **Neighbors only**
-focuses its connections; **Recenter** restores an overview. Positions are a graph
-layout, not time or measured values.
+Choose **Connections** on the timeline to open **Graph** at the selected record.
+In the overview, select a name to explore its direct links. **Neighbors only**
+keeps these records and the links between them together. Use **Back** to retrace
+a path, **Show all** for the overview, and **Recenter** to fit the visible records.
+The positions show graph structure. Use the timeline for dates and values.
 
-When the graph contains prose, **Read full document** opens the complete manuscript.
-**Read this passage** opens that same document at a selected passage. **Close the story** returns to exploration, and **Show this passage in the graph** locates its
-record. Selecting a graph record does not open the reader automatically.
+Filter the connections by record type or search for a name or relationship.
+Each link shows its direction and opens its evidence under **Link details**.
+The overview groups Cut answers with their Cut and relation records with their
+links. **Every record** draws these separately. The inspector keeps the local
+answer weights and the full native record.
+
+A process shows its scale name and unit when provided. **What the values mean**
+lists the definitions the model gives for particular scores. For processes with
+a plottable series, **Open in Chart** follows the selected process through time.
+
+When prose is available, **Read full document** opens the manuscript. Choose
+**Trace passage** and select a paragraph to open the record it belongs to.
+**Read this passage** returns to the manuscript there. **Close the story**
+returns to exploration.
 
 The optional **Structure** view expands declared Event containment, process
 decomposition and conditional Cut answers. Shared nodes remain references and

@@ -7,6 +7,10 @@
 // room, while the rows run on behind, into the distance and off the screen; but never so close that less of the front
 // row's time axis stays in the room than the whole of it for a shallow field, a seventh of it for a deep one.
 // Nothing here depends on what a model is about: only on the box of what is drawn, the screen and the camera.
+// Fog and travel to a highlight use the size of one field of view. Basing them on the
+// depth of every hidden row makes even a small selection black in a large snapshot.
+export const fieldDistance = (distance, length) => Math.min(distance, length * 1.1);
+
 const LOWEST = (32 * Math.PI) / 180; // the height a field four times as deep as long is seen from
 const HIGHEST = (60 * Math.PI) / 180; // the highest a field framed whole is seen from, to fill a room taller than its picture
 const AXIS_LEAST = 1 / 7; // the least share of the front row's time axis that stays in the room, for the deepest field
@@ -87,7 +91,8 @@ export const deepness = (box) => Math.max(0, Math.min(1, ((box.z1 - box.z0) / (b
 // diagonal follows from the room's shape.
 export function openingDirection(THREE, { box, usual, aspect, room }) {
   const deep = deepness(box);
-  const usualAzimuth = Math.atan2(usual.x, usual.z), usualElevation = Math.atan2(usual.y, Math.hypot(usual.x, usual.z));
+  // A narrow selection in a deep model can otherwise start almost parallel to the floor.
+  const usualAzimuth = Math.atan2(usual.x, usual.z), usualElevation = Math.max(Math.PI / 8, Math.atan2(usual.y, Math.hypot(usual.x, usual.z)));
   const diagonal = (room.top - room.bottom) / ((room.right - room.left) * aspect);
   const turned = Math.atan2(Math.sin(LOWEST), diagonal);
   const azimuth = usualAzimuth + (turned - usualAzimuth) * deep, elevation = usualElevation + (LOWEST - usualElevation) * deep;
@@ -117,7 +122,12 @@ export function openingFrame(THREE, { box, usual, fov, aspect, room }) {
   // Of the points where both hold, the farthest camera wins, which shows the most of the model; where they hold
   // nowhere, the camera that fills the most of the room with enough of the axis.
   const length = box.x1 - box.x0, reach = Math.min(box.z1 - box.z0, 2 * length);
-  const edge = (holds, near, far) => { for (let step = 0; step < 14; step += 1) { const mid = (near + far) / 2; if (holds(mid)) far = mid; else near = mid; } return far; };
+  // A fixed fraction of the full distance can be hundreds of time axes
+  // away when thousands of rows trail behind the first one. Search close
+  // enough to fit the front and preserve precision over that larger range.
+  const nearLimit = Math.min(whole.distance * 0.1, length / 4);
+  const steps = nearLimit > 0 ? 14 + Math.max(0, Math.ceil(Math.log2(whole.distance * 0.1 / nearLimit))) : 14;
+  const edge = (holds, near, far) => { for (let step = 0; step < steps; step += 1) { const mid = (near + far) / 2; if (holds(mid)) far = mid; else near = mid; } return far; };
   let fills = null;
   for (let i = 0; i <= 6; i += 1) for (let k = 0; k <= 6; k += 1) {
     const target = new THREE.Vector3(box.x0 + (length * i) / 6, 0, box.z1 - (reach * k) / 6);
@@ -125,7 +135,7 @@ export function openingFrame(THREE, { box, usual, fov, aspect, room }) {
     const enough = (distance) => axisShown(THREE, { ...view, position: at(distance), target }) >= least;
     const covers = (distance) => coverage(THREE, { ...view, position: at(distance), target });
     const top = whole.distance * 1.5; if (!enough(top)) continue;
-    const nearest = edge(enough, whole.distance * 0.1, top), covered = covers(nearest);
+    const nearest = edge(enough, nearLimit, top), covered = covers(nearest);
     if (covered >= FILLED) {
       const farthest = edge((distance) => covers(distance) < FILLED, nearest, top);
       if (!fills || farthest > fills.distance) fills = { distance: farthest, target, position: at(farthest), direction, kind: 'fills', covered: covers(farthest) };

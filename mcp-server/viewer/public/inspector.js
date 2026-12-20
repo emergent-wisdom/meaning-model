@@ -1,6 +1,6 @@
 // Read native records without fabricating a clock, trajectory or decomposition.
 import { buildStructureIndex, formatModelInterval } from './structure-model.js';
-import { buildModelGraph } from './model-graph.js';
+import { snapshotGraph } from './snapshot-index.js';
 const text = (tag, value, className) => {
   const element = document.createElement(tag); element.textContent = value;
   if (className) element.className = className;
@@ -195,7 +195,7 @@ export function showInspector(data, notice = null, { host = null, onSelect = () 
     rows.get(lastSelection)?.removeAttribute('aria-current'); rows.get(key)?.setAttribute('aria-current', 'true'); lastSelection = key;
     selectedRecord.hidden = !selection; selectedRecord.replaceChildren();
     if (!selection) return;
-    selectionGraph ??= buildModelGraph(data.inspection ?? { model, graph: data.graph });
+    selectionGraph ??= snapshotGraph(data.inspection ?? { model, graph: data.graph });
     const node = selectionGraph.nodes.find((node) => node.kind === selection.kind && node.nativeId === selection.id);
     const clear = text('button', 'Clear selection', 'inspection-clear'); clear.type = 'button'; clear.addEventListener('click', () => choose(null));
     selectedRecord.append(text('h2', `Selected ${words(selection.kind)}`), text('p', node?.label ?? selection.id), text('p', selection.id, 'inspection-meta'), clear);

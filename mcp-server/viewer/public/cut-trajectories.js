@@ -3,6 +3,19 @@
 // Each reading is the average over its Event's interval (see interval-readings.js).
 import { readingsDomain } from './interval-readings.js';
 
+// Several answers can point to the same long record. The curve only needs its
+// weight, timing and provenance. Copy the full record on first inspection of an
+// answer, keeping both the source and other display rows independent.
+function answerPoint(cut, answerKey) {
+  let details;
+  return {
+    t: cut.t, v: cut.answers.find((answer) => answer.key === answerKey).weight,
+    cutId: cut.id, eventId: cut.parentEventId, end: cut.end,
+    interval: structuredClone(cut.interval), born: structuredClone(cut.born ?? null),
+    get cut() { return details ??= structuredClone(cut); },
+  };
+}
+
 export function cutTrajectories(data) {
   const model = data?.inspection?.model;
   if (!model?.meaning_model || !Array.isArray(data?.numerics?.cuts)) return [];
@@ -47,10 +60,15 @@ export function cutTrajectories(data) {
   const identityOf = (id) => {
     if (identityCache.has(id)) return identityCache.get(id);
     const event = events.get(id);
-    const declared = [...(bindings.get(id) ?? []).map((binding) => binding.referent_id), ...Object.values(event?.participants ?? {}).flat()];
-    const direct = sorted(declared);
     const lineage = branches(id, (ancestor) => lives.get(ancestor.id));
     const inherited = sorted(lineage.values.flat());
+    // A location qualifies a reading without competing with its subject. Retain
+    // the old place-only fallback when there is no subject or lifecycle at all.
+    const attached = bindings.get(id) ?? [];
+    const subjects = attached.filter((b) => b.binding_type !== 'located_in');
+    const participants = Object.values(event?.participants ?? {}).flat();
+    const owners = participants.length || subjects.length || inherited.length ? subjects : attached;
+    const direct = sorted([...participants, ...owners.map((b) => b.referent_id)]);
     const process = branches(id, (ancestor) => ancestor.process_ids);
     let result = null;
     if (event && direct.every((value) => referents.has(value)) && direct.length <= 1 && inherited.length <= 1 && !lineage.invalid
@@ -155,8 +173,7 @@ export function cutTrajectories(data) {
       contexts: structuredClone(records[0].contexts), conditioningSchema: structuredClone(schema.conditioningSchema),
       processScope: [...schema.processScope],
       interpolation: { kind: 'interval-average', nested: 'finest-visible', extrapolate: false },
-      points: records.map((cut) => ({ t: cut.t, v: cut.answers.find((answer) => answer.key === answerKey).weight,
-        cutId: cut.id, eventId: cut.parentEventId, end: cut.end, interval: structuredClone(cut.interval), born: structuredClone(cut.born ?? null), cut: structuredClone(cut) })),
+      points: records.map((cut) => answerPoint(cut, answerKey)),
     });
   }
   return nested(rows);

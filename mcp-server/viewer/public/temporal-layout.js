@@ -1,8 +1,35 @@
 // A viewing window is presentation, never a new model interval or value sample.
 export const isCalendarTime = (unit) => unit === 'year' || unit === 'years' || String(unit ?? '').startsWith('civil_day_since_1970');
-export const nativeTimeText = (value, unit) => `${Number(value.toPrecision(8)).toLocaleString('en-GB', { maximumSignificantDigits: 8 })} ${unit}`;
+const numericText = (value, unit) => `${Number(value.toPrecision(8)).toLocaleString('en-GB', { maximumSignificantDigits: 8 })} ${unit}`;
 
 const DAY_MS = 86400000;
+// A raw day count with an explicit ISO origin keeps its native coordinates in every
+// selection and bookmark. Only the displayed dates change. Bare "day" stays numeric.
+export function isoDay(text) {
+  if (!/^\d{4}-\d{2}-\d{2}$/u.test(text)) return null;
+  const stamp = Date.parse(`${text}T00:00:00Z`);
+  if (!Number.isFinite(stamp) || new Date(stamp).toISOString().slice(0, 10) !== text) return null;
+  return stamp / DAY_MS;
+}
+export function dayOrigin(unit) {
+  const match = /^days? since (\d{4}-\d{2}-\d{2})$/iu.exec(unit);
+  return match ? isoDay(match[1]) : null;
+}
+export function datedDay(value, unit) {
+  const origin = dayOrigin(unit);
+  if (origin === null || !Number.isFinite(value)) return null;
+  const date = new Date(Math.round(value * DAY_MS) + origin * DAY_MS);
+  if (!Number.isFinite(date.getTime())) return null;
+  return date.toISOString().replace(/T00:00:00\.000Z$/u, '');
+}
+const shortMonths = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export function nativeTimeText(value, unit) {
+  const iso = datedDay(value, unit);
+  if (!iso || !/^\d{4}-/u.test(iso)) return numericText(value, unit);
+  const date = `${Number(iso.slice(8, 10))} ${shortMonths[Number(iso.slice(5, 7)) - 1]} ${iso.slice(0, 4)}`;
+  return iso.length === 10 ? date : `${date}, ${iso.slice(11, -1).replace(/\.000$/u, '').replace(/^(\d\d:\d\d):00$/u, '$1')}`;
+}
+export const nativeDurationText = (value, unit) => numericText(value, dayOrigin(unit) === null ? unit : value === 1 ? 'day' : 'days');
 const DISPLAY_YEAR_DAYS = 365.2425;
 const civilDays = (unit) => String(unit ?? '').startsWith('civil_day_since_1970');
 function utcDate(year, month = 0, day = 1) {

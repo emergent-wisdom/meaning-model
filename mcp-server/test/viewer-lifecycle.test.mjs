@@ -31,6 +31,7 @@ test('the actual temporal controller owns one frame loop and pauses keyboard/pla
     params: new URLSearchParams(), opt: { camera: 'free', layout: 'layers', mode: 'story' }, glide: null, posed: false, placed: null, HOME: {}, labelsAside: false, fitFree() {},
     now: 1843, tau: 20, atEnd: false, F: { a: 1836, b: 1857 },
     playing: true, timer: 17, liveTimer: 18, urlTimer: null,
+    readerPanel: { hidden: true, classList: { contains: (name) => name === 'full' } },
     held: new Set(['w']), pointerAt: { x: 3, y: 4 }, tip: { hidden: false },
     last: 90, framesDrawn: 0, relayout: false,
     setLayout(view) { context.opt.layout = view; }, setProcessDetail() {}, useSharedSelection() {},
@@ -52,6 +53,14 @@ test('the actual temporal controller owns one frame loop and pauses keyboard/pla
   keydown.callback({}); assert.equal(context.keyboardCalls, 1);
   const next = [...frames.entries()][0]; frames.delete(next[0]); next[1]();
   assert.equal(frames.size, 1); assert.equal(renders, 2);
+  const step = () => { const [[id, tick]] = frames; frames.delete(id); tick(); assert.equal(frames.size, 1); };
+  context.readerPanel.hidden = false;
+  context.playing = false;
+  step(); assert.equal(renders, 2, 'the opaque full reader lets the covered scene rest');
+  context.playing = true;
+  step(); assert.equal(renders, 3, 'an active playback clock keeps going');
+  context.readerPanel.hidden = true;
+  step(); assert.equal(renders, 4, 'closing the reader resumes drawing in the same frame loop');
   const before = JSON.parse(JSON.stringify(control.getState().time));
   control.deactivate();
   assert.equal(frames.size, 0); assert.equal(context.playing, false); assert.equal(context.controls.enabled, false);

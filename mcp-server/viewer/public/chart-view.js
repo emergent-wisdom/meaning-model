@@ -245,6 +245,17 @@ export function showChart(data, { host: surface, tools, onSelect = () => {}, not
     return { val, li: el('li', { title }, [el('span', { class: `cv-chip${chip ? ` ${chip}` : ''}`, style: chip === 'is-over' ? null : `--chip:${m.remainder ? REST : inkOf(row, m)}`, 'aria-hidden': 'true' }),
       el('span', { class: 'cv-share-name', text: m.label }), val]) };
   };
+  // Keep the distinguishing part of a long label visible even when
+  // several consecutive measures start with the same name.
+  function rowLabel(row) {
+    const text = row.kind === 'group' ? shortTitle(row.label) : row.label;
+    const split = row.kind === 'measure' && text.length > 18 ? text.search(/ · |: /u) : -1;
+    if (split <= 0) return el('span', { class: 'cv-row-label', text });
+    return el('span', { class: 'cv-row-label cv-compound' }, [
+      el('span', { text: text.slice(0, split) }), el('span', { text: text.slice(split) }),
+    ]);
+  }
+  const visibleRows = new Set(), rowMargin = 300;
   function mountRows() {
     rowById = new Map(treeRows.map((r) => [r.id, r]));
     // A process's own row (its first); a process with several series has a row for each.
@@ -273,7 +284,7 @@ export function showChart(data, { host: surface, tools, onSelect = () => {}, not
       const toggle = hasKids ? el('button', { type: 'button', class: 'cv-disclose', 'aria-expanded': 'true', 'aria-label': `Hide what ${row.label} holds`, onclick: (event) => { event.stopPropagation(); toggleRow(row.id); } })
         : el('span', { class: 'cv-disclose-space', 'aria-hidden': 'true' });
       const name = el('button', { type: 'button', class: 'cv-row-name', title: `${row.label}${row.unit ? `, ${row.unit}` : ''}`, onclick: () => open(row.kind === 'group' && row.event ? { kind: 'event', id: row.event } : { kind: 'row', id: row.id }) },
-        el('span', { class: 'cv-row-label', text: row.kind === 'group' ? shortTitle(row.label) : row.label }));
+        rowLabel(row));
       // A process that holds parts can be opened as the top of the rows: only it and what it holds are drawn.
       const openTop = row.kind === 'measure' && hasKids && row.process !== within
         ? el('button', { type: 'button', class: 'cv-open', text: 'Open', title: `Open ${row.label} as the top: draw only it and its parts`, 'aria-label': `Open ${row.label} as the top of the rows`,
@@ -302,10 +313,14 @@ export function showChart(data, { host: surface, tools, onSelect = () => {}, not
       plot.append(art);
       const node = el('div', { class: `cv-row cv-row-${row.kind}`, role: 'listitem', 'data-id': row.id }, [stub, plot]);
       rowList.append(node);
-      return { row, node, toggle, name, val, tag, values, stackVals, unitLine, art, plot, hatch: `cv-hatch-${++hatches}`, dirty: true, visible: true };
+      return { row, node, toggle, name, val, tag, values, stackVals, unitLine, art, plot, hatch: `cv-hatch-${++hatches}`, dirty: true };
     });
     viewById = new Map(rowViews.map((v) => [v.row.id, v]));
-    io.disconnect();
+    io.disconnect(); visibleRows.clear();
+    // Prime the first screen before the observer reports. Even the shortest
+    // group heading takes 26 pixels. Row names remain in the document.
+    const count = Math.ceil((scroller.clientHeight + rowMargin) / 26);
+    for (const view of rowViews.slice(0, count)) visibleRows.add(view);
     for (const view of rowViews) io.observe(view.node);
     applyCollapsed();
   }
@@ -321,10 +336,21 @@ export function showChart(data, { host: surface, tools, onSelect = () => {}, not
       view.node.classList.toggle('is-collapsed', !isOpen);
     }
   }
-  function toggleRow(id) { if (collapsed.has(id)) collapsed.delete(id); else collapsed.add(id); applyCollapsed(); drawRows(true); }
+  function toggleRow(id) { if (collapsed.has(id)) collapsed.delete(id); else collapsed.add(id); applyCollapsed(); drawRows(); }
   const io = new IntersectionObserver((entries) => {
-    for (const entry of entries) { const view = viewById.get(entry.target.dataset.id); if (!view) continue; view.visible = entry.isIntersecting; if (view.visible && view.dirty) drawRow(view); }
-  }, { root: scroller, rootMargin: '300px 0px' });
+    const entering = [];
+    for (const entry of entries) {
+      const view = viewById.get(entry.target.dataset.id);
+      if (view?.node !== entry.target) continue;
+      if (!entry.isIntersecting) { visibleRows.delete(view); continue; }
+      visibleRows.add(view);
+      if (active && L && !view.node.hidden) {
+        if (view.dirty) drawRow(view);
+        entering.push(view);
+      }
+    }
+    if (entering.length) readRows(entering, hoverT ?? pinT ?? C.readAt);
+  }, { root: scroller, rootMargin: `${rowMargin}px 0px` });
   mountRows();
 
   // ---- the path to the opened top, and opening and closing it --------------------------------------------------------------------
@@ -673,7 +699,6 @@ export function showChart(data, { host: surface, tools, onSelect = () => {}, not
     const { row, art } = view;
     if (view.node.hidden) return;
     const h = rowHeight(row), W = L.plotW;
-    view.plot.style.height = `${h}px`; view.node.style.setProperty('--cv-row-h', `${h}px`);
     art.setAttribute('viewBox', `0 0 ${W} ${h}`); art.setAttribute('width', W); art.setAttribute('height', h);
     const parts = [];
     for (const x of tickXs) parts.push(svg('line', { x1: f1(x), x2: f1(x), y1: 0, y2: h, class: 'cv-tick-line' }));
@@ -807,7 +832,16 @@ export function showChart(data, { host: surface, tools, onSelect = () => {}, not
     row.members.forEach((m, k) => { for (const p of m.points) if (!(p.end > p.t)) { if (!moments.has(p.cutId)) moments.set(p.cutId, { t: p.t, levels: [] }); moments.get(p.cutId).levels[k] = { value: p.v }; } });
     for (const moment of moments.values()) stackAt(along(moment.t), along(moment.t) + 3, moment.levels);
   }
-  function drawRows(all = false) { for (const view of rowViews) { view.dirty = true; if (all || view.visible) drawRow(view); } placeOverlays(); }
+  function drawRows() {
+    // Size even the distant rows so scroll targets do not move as we draw.
+    for (const view of rowViews) {
+      const h = rowHeight(view.row);
+      if (view.height !== h) { view.height = h; view.node.style.setProperty('--cv-row-h', `${h}px`); }
+      view.dirty = true;
+    }
+    for (const view of visibleRows) drawRow(view);
+    placeOverlays();
+  }
 
   // ---- the reading column: every row read at one moment ------------------------------------------------------------------------------
   const visibleSpan = () => (focus ? focus.end - focus.start : C.axis.end - C.axis.start);
@@ -831,7 +865,11 @@ export function showChart(data, { host: surface, tools, onSelect = () => {}, not
   function readAt(t) {
     const when = t ?? C.readAt;
     const yearNode = headLabels.get('ticks')?.querySelector('.cv-hs-year-value'); if (yearNode) yearNode.textContent = at(when, visibleSpan());
-    for (const view of rowViews) {
+    readRows(visibleRows, when);
+  }
+  function readRows(views, when) {
+    for (const view of views) {
+      if (view.node.hidden) continue;
       const { row } = view;
       if (row.kind === 'measure') {
         const r = row.series ? readSeries(row.series, when) : null;
@@ -1114,9 +1152,21 @@ export function showChart(data, { host: surface, tools, onSelect = () => {}, not
     } else if (opened?.kind === 'row') {
       let p = rowById.get(id)?.parent, unfolded = false;
       while (p) { if (collapsed.has(p)) { collapsed.delete(p); unfolded = true; } p = rowById.get(p)?.parent; }
-      if (unfolded) { applyCollapsed(); drawRows(true); }
+      if (unfolded) { applyCollapsed(); drawRows(); }
       const view = viewById.get(id);
-      if (view) { const topY = view.node.offsetTop - L.headH - 12; if (topY < scroller.scrollTop || topY > scroller.scrollTop + scroller.clientHeight - L.headH - 80) scroller.scrollTo({ top: Math.max(0, topY), behavior: reducedMotion.matches ? 'auto' : 'smooth' }); }
+      if (view && !visibleRows.has(view)) {
+        if (view.dirty) drawRow(view);
+        readRows([view], hoverT ?? pinT ?? C.readAt);
+      }
+      if (view) {
+        const topY = view.node.offsetTop - L.headH - 12;
+        if (topY < scroller.scrollTop || topY > scroller.scrollTop + scroller.clientHeight - L.headH - 80) {
+          // A distant selection can cross thousands of rows. Jump to it
+          // directly so the observer need only draw the destination.
+          const near = Math.abs(topY - scroller.scrollTop) <= scroller.clientHeight * 2;
+          scroller.scrollTo({ top: Math.max(0, topY), behavior: near && !reducedMotion.matches ? 'smooth' : 'auto' });
+        }
+      }
       const process = rowById.get(id)?.process;
       if (share && process) onSelect({ kind: 'process', id: process });
     } else if (!opened && share) onSelect(null);

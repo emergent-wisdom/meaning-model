@@ -94,7 +94,8 @@ body[data-representation="chart"] #coarse-view { display: none !important; }
 .cv-row-stub::before { content: ""; position: absolute; top: 0; bottom: 0; left: calc(var(--edge) - 7px + var(--depth) * 12px); border-left: 1px solid var(--cv-rule); }
 .cv-row-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; line-height: 1.25; }
 .cv-row-line-2 { color: var(--muted); font-size: 11px; padding-left: 20px; }
-.cv-row-line-3 { padding-left: 20px; gap: 8px; }
+/* Reserve the value line before a distant row enters the viewport. */
+.cv-row-line-3 { padding-left: 20px; gap: 8px; min-height: 1.32em; }
 .cv-disclose, .cv-disclose-space { flex: none; width: 14px; height: 14px; }
 /* Open: draws a process with parts as the top of the rows. Quiet until pointed at, but always there on a row that has parts. */
 .cv-open { flex: none; align-self: center; margin: 0; padding: 0 8px; height: 18px; border: 0; border-radius: 9px; background: rgba(255, 255, 255, 0.06); box-shadow: 0 0 0 1px var(--ring) inset;
@@ -108,6 +109,9 @@ body[data-representation="chart"] #coarse-view { display: none !important; }
 .cv-disclose[aria-expanded="false"]::before { transform: rotate(-90deg); }
 .cv-row-name { flex: 1; min-width: 0; margin: 0; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; font-weight: 600; color: var(--ink); }
 .cv-row-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-row-label.cv-compound { display: flex; }
+.cv-compound span { overflow: hidden; white-space: pre; text-overflow: ellipsis; }
+.cv-compound span:last-child { flex: none; max-width: 67%; }
 .cv-row-name:hover .cv-row-label { text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 0.18em; }
 .cv-row-group { background: rgba(255, 255, 255, 0.025); }
 .cv-row-group .cv-row-name { color: var(--ink-2); }
@@ -228,7 +232,7 @@ button.cv-crumb:hover { background: rgba(255, 255, 255, 0.1); color: #fff; }
 .cv.is-narrow .cv-row-stub { padding: 4px 10px 0 calc(10px + var(--depth) * 8px); display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
 .cv.is-narrow .cv-row-stub > .cv-row-line:first-child { flex: 1; min-width: 0; }
 .cv.is-narrow .cv-row-line-2 { display: none; }
-.cv.is-narrow .cv-row-line-3 { padding-left: 0; }
+.cv.is-narrow .cv-row-line-3 { padding-left: 0; align-self: center; }
 .cv.is-narrow .cv-row-shares { display: flex; flex-wrap: wrap; gap: 0 10px; margin: 2px 0 0 20px; font-size: 10.5px; }
 .cv.is-narrow .cv-row-shares li.cv-share-listed { flex: 1 1 100%; }
 .cv.is-narrow .cv-open { align-self: baseline; }

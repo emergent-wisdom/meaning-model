@@ -1,10 +1,14 @@
 // Adapt explicitly projected scalar readings without guessing dates, joining
 // separate series, resolving conflicting records or promoting review approval.
-export function typedScalarTrajectories(data) {
-  return (data?.typedScalarSeries ?? []).filter((series) => ['linear-visual-guide', 'step-hold'].includes(series.interpolation?.kind)
+export function plottableScalar(series) {
+  return ['linear-visual-guide', 'step-hold'].includes(series.interpolation?.kind)
     && !series.conflicts?.length && Array.isArray(series.points) && series.points.length >= 2
     && series.points.every((point, index) => Number.isFinite(point.t) && Number.isFinite(point.v)
-      && (index === 0 || point.t > series.points[index - 1].t)))
+      && (index === 0 || point.t > series.points[index - 1].t));
+}
+
+export function typedScalarTrajectories(data) {
+  return (data?.typedScalarSeries ?? []).filter(plottableScalar)
     .map((series) => {
       const row = structuredClone(series);
       return { ...row, kind: 'typed-scalar', owner: null, home: row.home ?? null, sourceEventIds: row.sourceEventIds ?? [],

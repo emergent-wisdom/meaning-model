@@ -19,10 +19,11 @@ function pointerExists(record, path) {
   return true;
 }
 
-/** Project one access-checked native snapshot; records are retained by reference. */
-export function buildModelGraph(inspection = {}) {
+// Index the declared records before resolving links. Search needs these records
+// without the synthetic endpoints or an edge object for each reference.
+function declaredRecords(inspection) {
   const model = inspection.model ?? {}, graph = inspection.graph ?? {}, meaning = model.meaning_model ?? {};
-  const nodes = new Map(), edges = [], edgeIds = new Set(), timeUnit = model.time_unit ?? null;
+  const nodes = new Map(), timeUnit = model.time_unit ?? null;
   const roots = new Map();
   for (const context of array(meaning.context_roots)) {
     if (!roots.has(context.event_id)) roots.set(context.event_id, []);
@@ -42,22 +43,6 @@ export function buildModelGraph(inspection = {}) {
         evidenceCutoff: record?.evidence_cutoff ?? null },
       unresolved: false, ...extra });
     return id;
-  };
-  const resolve = (kind, nativeId) => {
-    const id = modelGraphId(kind, nativeId);
-    if (!nodes.has(id)) addNode(kind, nativeId, null, null, { unresolved: true,
-      label: `Unresolved ${kind}: ${nativeId}`, reason: 'Referenced record is absent from this snapshot.' });
-    return id;
-  };
-  const edge = (source, target, kind, relation, record, path, extra = {}) => {
-    const id = JSON.stringify([kind, path, source, target]);
-    if (edgeIds.has(id)) return;
-    edgeIds.add(id);
-    edges.push({ id, source, target, kind, relation, record, path, ...extra });
-  };
-  const link = (ownerKind, owner, targetKind, targetId, relation, path, extra = {}) => {
-    if (targetId == null) return;
-    edge(resolve(ownerKind, owner.id), resolve(targetKind, targetId), 'reference', relation, owner, path, extra);
   };
   const collections = [
     ['process', model.processes, '/processes'], ['law', model.laws, '/laws'],
@@ -80,6 +65,32 @@ export function buildModelGraph(inspection = {}) {
   for (const [kind, records, path] of collections) array(records).forEach((record, i) => {
     if (record?.id != null) addNode(kind, record.id, record, `${path}/${i}`);
   });
+  return { model, graph, meaning, nodes, addNode, roots };
+}
+export function declaredModelNodes(inspection = {}) {
+  return [...declaredRecords(inspection).nodes.values()].sort((a, b) => compare(a.id, b.id));
+}
+
+/** Project one access-checked native snapshot; records are retained by reference. */
+export function buildModelGraph(inspection = {}) {
+  const { model, graph, meaning, nodes, addNode, roots } = declaredRecords(inspection);
+  const edges = [], edgeIds = new Set();
+  const resolve = (kind, nativeId) => {
+    const id = modelGraphId(kind, nativeId);
+    if (!nodes.has(id)) addNode(kind, nativeId, null, null, { unresolved: true,
+      label: `Unresolved ${kind}: ${nativeId}`, reason: 'Referenced record is absent from this snapshot.' });
+    return id;
+  };
+  const edge = (source, target, kind, relation, record, path, extra = {}) => {
+    const id = JSON.stringify([kind, path, source, target]);
+    if (edgeIds.has(id)) return;
+    edgeIds.add(id);
+    edges.push({ id, source, target, kind, relation, record, path, ...extra });
+  };
+  const link = (ownerKind, owner, targetKind, targetId, relation, path, extra = {}) => {
+    if (targetId == null) return;
+    edge(resolve(ownerKind, owner.id), resolve(targetKind, targetId), 'reference', relation, owner, path, extra);
+  };
   for (const eventId of roots.keys()) resolve('event', eventId);
   const each = (items, base, callback) => array(items).forEach((record, i) => callback(record, `${base}/${i}`));
   const direct = (kind, record, sourceKind, sourceId, targetKind, targetId, relation, path, sourceField, targetField) => {
@@ -452,3 +463,17 @@ export function layoutStructured(graph, { radius = 120, spacing = 2.4 } = {}) {
 
 /** Whether a link is declared containment, the structure the layout follows. */
 export function isContainment(edge) { return edge?.relation === 'contains' && (edge.kind === 'event_relation' || edge.kind === 'narrative_edge'); }
+
+// Render the prose in a known note or author record. Treat all other text literally.
+export function graphRecordText(record) {
+  if (typeof record?.text !== 'string') {
+    const text = record?.description ?? record?.boundary;
+    return typeof text === 'string' ? text : '';
+  }
+  try {
+    const payload = JSON.parse(record.text);
+    if ((payload?.schema === 'meaning-model-understanding-note/v1' || payload?.schema === 'meaning-model-story-author-record/v1')
+      && typeof payload.text === 'string') return payload.text;
+  } catch { /* Ordinary narrative prose is not JSON. */ }
+  return record.text;
+}

@@ -4,6 +4,15 @@ User-facing changes to the Meaning Model engine, MCP package, and bundled
 artifacts. Released entries use package versions and UTC publication dates;
 unpublished work stays under Unreleased. This is not a development transcript.
 
+## 0.25.0 — 2026-12-20
+
+- Install the matching 0.25.0 engine and MCP package together. The viewer opens existing constructions and snapshots without a data migration.
+- Select a record on the timeline and choose **Connections** to follow its links. Filter by type, search the links, inspect the evidence and use **Back** to retrace a path. **Every record** shows individual Cut answers and relation records.
+- In the reader, choose **Trace passage** and select a paragraph to see the records behind it. **Read this passage** returns to the same part of the text.
+- The timeline reuses work within a snapshot. Charts draw rows near the screen as you scroll. A paused scene can rest while the full reader covers it.
+- Process details show the units and score definitions supplied by the model. Day counts with a declared calendar origin display as dates. A location linked to an Event no longer hides a time series for its subject.
+- The opening view fits deep timelines more closely. Large colour keys fold away and the chart leaves more room for rows on small screens.
+
 ## 0.24.0 — 2026-12-15
 
 - Install the matching engine and MCP package together. The server opens with 27 tools. Use the same add-ons as before for an existing construction.

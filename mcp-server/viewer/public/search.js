@@ -1,9 +1,7 @@
 // Search the snapshot: every record the views can select (the model's records and the graph's notes and passages) and
 // every row the time view draws, under the names the views show, matched on all they say. A result opens where the
 // reader is: a row or a note at its place in time, any other record through the shared selection.
-import { buildModelGraph } from './model-graph.js';
-import { cutTrajectories } from './cut-trajectories.js';
-import { typedScalarTrajectories } from './scalar-trajectories.js';
+import { searchableNodes, snapshotRows } from './snapshot-index.js';
 import { processLabel } from './common.js';
 import { partPending, whenPart } from './snapshot-format.js';
 
@@ -64,7 +62,7 @@ function textOf(node) {
 // process series, and the run's own measures.
 function rowsOf(data) {
   let rows = [];
-  try { rows = [...(data.measures ?? []), ...cutTrajectories(data), ...typedScalarTrajectories(data)]; } catch { rows = [...(data.measures ?? [])]; }
+  try { const { cuts, scalars } = snapshotRows(data); rows = [...(data.measures ?? []), ...cuts, ...scalars]; } catch { rows = [...(data.measures ?? [])]; }
   return rows.filter((row) => row?.id && (row.points?.length ?? 0) >= 2);
 }
 
@@ -73,7 +71,7 @@ const entry = (kind, id, label, text, extra = {}) => ({ kind, id: String(id), la
   foldedLabel: fold(label), foldedId: kind === 'row' ? '' : fold(id), foldedText: fold(text) });
 
 export function buildSearchIndex(data, graph = null) {
-  const nodes = (graph ?? buildModelGraph(data?.inspection ?? {})).nodes ?? [];
+  const nodes = graph ? graph.nodes ?? [] : searchableNodes(data?.inspection);
   const rows = rowsOf(data ?? {});
   // A process the time view draws once is found under the name the view gives it and opens at its curve. A process
   // drawn as several series (one per holder: Alice's and Bob's readings of one temperature) keeps one result per

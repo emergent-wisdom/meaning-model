@@ -26,7 +26,7 @@ See the [changelog](https://github.com/emergent-wisdom/meaning-model/blob/main/C
 
 ## Reviewing new evidence
 
-The third *Book of Conditions* was written on Meaning Model 0.20.0 (commit `3bf5095`). Version 0.24.0 can import its saved history and render the same manuscript. The later review features played no part in writing that Book.
+The third *Book of Conditions* was written on Meaning Model 0.20.0 (commit `3bf5095`). Version 0.25.0 can import its saved history and render the same manuscript. The later review features played no part in writing that Book.
 
 With `at` and `moment: true`, `life_model_questions` shows whose readings appear under each person. A shared holder is named once. If several holders record the same process, the short view shows up to three accounts side by side and counts any others. Use `life_values_query` for the fuller history.
 
@@ -69,11 +69,13 @@ When `life_events_record`, `life_breadth_record` or `life_carve_record` revises 
 
 If a later change revises only the model, use `life_narrative_rebind` with the current graph head. A new rebind from a past revision would put subsequent notes on a different branch. The tool now stops before creating that branch. Check `life_saved_work_list` with the same scopes, then select the intended head. To branch from the earlier revision deliberately, pass `allowBranch: true`. The scope and model ancestry checks still apply.
 
-## Upgrading to 0.24.0
+## Upgrading to 0.25.0
 
-Install or rebuild the matching 0.24.0 engine with this package. The default `core` surface exposes 27 tools. Add `storytelling`, `author`, `route` or `revision` as needed, or set `MEANING_MODEL_SURFACE=full` for the legacy surface. When continuing a construction, use the model and graph hashes returned by the latest write. Set `allowBranch: true` only if you mean to branch from an earlier graph.
+Install or rebuild the matching 0.25.0 engine with this package. The default `core` surface exposes 27 tools. Add `storytelling`, `author`, `route` or `revision` as needed, or set `MEANING_MODEL_SURFACE=full` for the legacy surface. When continuing a construction, use the model and graph hashes returned by the latest write. Set `allowBranch: true` only if you mean to branch from an earlier graph.
 
-Existing 0.19.0 models and graphs keep their hashes. The 0.20.0 engine introduced `value_series` anchors for thoughts about dated process values. Older engines cannot read graphs that use those anchors. The evidence and forecast review changes followed in 0.21. The 0.22 and 0.23 changes let the modeler revisit evidence and explore possible consequences in any mode. Earlier histories need no conversion for these reads. Version 0.24.0 changes one write: `life_events_record` now refuses an Event id that already names an Event at other dates. Use a new id for another occurrence, or give the existing start and end in `revises` to move the same Event with its links. An update within the same or an overlapping interval works as before.
+The 0.25.0 viewer works with existing snapshots and saved constructions. You can trace a passage to its graph record and follow its connections without converting the model.
+
+Existing 0.19.0 models and graphs keep their hashes. The 0.20.0 engine introduced `value_series` anchors for thoughts about dated process values. Older engines cannot read graphs that use those anchors. The evidence and forecast review changes followed in 0.21. The 0.22 and 0.23 changes let the modeler revisit evidence and explore possible consequences in any mode. Earlier histories need no conversion for these reads. Since 0.24.0, `life_events_record` refuses an Event id that already names an Event at other dates. Use a new id for another occurrence, or give the existing start and end in `revises` to move the same Event with its links. An update within the same or an overlapping interval works as before.
 
 ## Upgrading to 0.19.0
 
@@ -274,15 +276,29 @@ what it says: Events, processes and rows under the names the views show,
 people, Cuts, notes with everything they store, and passages, in full. A result
 opens in the view you are in, at its moment in a time view.
 
-The alternative **Graph mode** displays each saved revision's native records.
-Filter record types, and click a record to inspect
-its declared links and full record. **Neighbors only** focuses its connections;
-**Recenter** restores an overview. Positions are a layout, not time or measured
-values. Exact snapshot links stay fixed; live graph links follow saved revisions.
+Choose **Connections** on the timeline to open **Graph** at the selected record.
+In the overview, select a name to explore its direct links. **Neighbors only**
+keeps these records and the links between them together. Use **Back** to retrace
+a path, **Show all** for the overview, and **Recenter** to fit the visible records.
+The positions show graph structure. Use the timeline for dates and values.
 
-When prose is present, **Read full document** opens the complete manuscript.
-**Read this passage** opens it at a selected passage; **Close the story** returns to
-exploration. Selecting a record keeps the reader closed. **Structure** offers an
+Filter the connections by record type or search for a name or relationship.
+Each link shows its direction and opens its evidence under **Link details**.
+The overview groups Cut answers with their Cut and relation records with their
+links. **Every record** draws these separately. The inspector keeps the local
+answer weights and the full native record.
+
+A process shows its scale name and unit when provided. **What the values mean**
+lists the definitions the model gives for particular scores. For processes with
+a plottable series, **Open in Chart** follows the selected process through time.
+
+When prose is available, **Read full document** opens the manuscript. Choose
+**Trace passage** and select a paragraph to open the record it belongs to.
+**Read this passage** returns to the manuscript there. **Close the story**
+returns to exploration.
+Exact snapshot links stay fixed. Live graph links follow saved revisions.
+
+**Structure** offers an
 expandable record view. **Show it as** switches among Processes, Tree, Terrain,
 Chart, Graph, Structure and Space on the same page, retaining the record selection and time.
 **Chart** puts the whole model on one time axis: the declared parts of one Event, its Events in rows by
@@ -442,7 +458,7 @@ can use the explicit source build below.
 In a directory where you want to keep the installation, run:
 
 ```sh
-npm install @emergent-wisdom/meaning-model-mcp@0.24.0
+npm install @emergent-wisdom/meaning-model-mcp@0.25.0
 npx meaning-model-mcp --install-engine
 ```
 
@@ -918,7 +934,7 @@ configuration looks like this:
   "mcpServers": {
     "meaning-model": {
       "command": "npx",
-      "args": ["--yes", "@emergent-wisdom/meaning-model-mcp@0.24.0"],
+      "args": ["--yes", "@emergent-wisdom/meaning-model-mcp@0.25.0"],
       "env": {
         "LIFE_SIM_ENGINE_BIN": "/absolute/path/to/life-sim-engine",
         "LIFE_SIM_STATE_FILE": "/absolute/private/path/meaning-model.sqlite"
@@ -1019,7 +1035,7 @@ for release.
 Record the reviewed tarball's checksum and inspect the publication preview:
 
 ```sh
-release_tarball="/absolute/path/to/emergent-wisdom-meaning-model-mcp-0.24.0.tgz"
+release_tarball="/absolute/path/to/emergent-wisdom-meaning-model-mcp-0.25.0.tgz"
 shasum -a 256 "$release_tarball"
 npm publish "$release_tarball" --dry-run --access public --ignore-scripts --registry=https://registry.npmjs.org/
 ```
@@ -1031,7 +1047,7 @@ exact tarball, authenticate with an npm account that can publish to
 ```sh
 npm whoami --registry=https://registry.npmjs.org/
 npm publish "$release_tarball" --access public --ignore-scripts --registry=https://registry.npmjs.org/
-npm view @emergent-wisdom/meaning-model-mcp@0.24.0 version dist.integrity --registry=https://registry.npmjs.org/
+npm view @emergent-wisdom/meaning-model-mcp@0.25.0 version dist.integrity --registry=https://registry.npmjs.org/
 ```
 
 A dry run does not establish registry authentication or scope access. Any change

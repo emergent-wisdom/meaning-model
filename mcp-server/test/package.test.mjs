@@ -63,7 +63,7 @@ test('npm stage contains an executable JavaScript server, Rust sources, and ever
   const { packageDirectory } = await stageNpmPackage(root, temporary);
   const metadata = JSON.parse(await readFile(join(packageDirectory, 'package.json'), 'utf8'));
   assert.equal(metadata.name, '@emergent-wisdom/meaning-model-mcp');
-  assert.equal(metadata.version, '0.24.0');
+  assert.equal(metadata.version, '0.25.0');
   // The npm page's install command installs this version; from 0.10.0 through 0.12.0 it still said 0.10.0.
   const pinned = [...(await readFile(join(packageDirectory, 'README.md'), 'utf8')).matchAll(/meaning-model-mcp@(\d+\.\d+\.\d+(?:-[\w.-]+)?)/gu)].map((match) => match[1]);
   assert.ok(pinned.length > 0, 'the npm page has an install command');
@@ -128,6 +128,7 @@ test('npm stage contains an executable JavaScript server, Rust sources, and ever
   assert.equal(parsed.status, 0, parsed.stderr);
   for (const path of ['rust-engine/Cargo.toml', 'rust-engine/Cargo.lock', 'rust-engine/src/main.rs', 'LICENSE', 'LICENSE-CONTENT', 'NOTICE',
     'mcp-server/src/viewer-server.mjs', 'mcp-server/src/viewer-data.mjs', 'mcp-server/viewer/public/index.html',
+    'mcp-server/viewer/public/graph-guide.js', 'mcp-server/viewer/public/row-index.js', 'mcp-server/viewer/public/snapshot-index.js',
     'mcp-server/viewer/public/view.js', 'mcp-server/viewer/public/playback-time.js', 'mcp-server/viewer/public/structure-model.js', 'mcp-server/viewer/public/inspector.js', 'mcp-server/viewer/public/inspector.css', 'mcp-server/viewer/public/vendor/three/LICENSE']) {
     assert.ok((await stat(join(packageDirectory, path))).isFile(), path);
   }

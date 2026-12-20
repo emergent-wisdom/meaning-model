@@ -31,7 +31,7 @@ test('the MCP opens a complete browser snapshot from its own model and graph', a
   const html = await fetch(opened.url);
   assert.equal(html.status, 200);
   assert.match(await html.text(), /start\.js/);
-  for (const path of ['start.js', 'model-picker.js', 'temporal-layout.js', 'graph-view.js', 'graph-view.css', 'model-graph.js', 'inspector.js', 'inspector.css', 'vendor/three/three.module.js']) {
+  for (const path of ['start.js', 'model-picker.js', 'temporal-layout.js', 'graph-view.js', 'graph-view.css', 'graph-guide.js', 'row-index.js', 'snapshot-index.js', 'model-graph.js', 'inspector.js', 'inspector.css', 'vendor/three/three.module.js']) {
     const response = await fetch(new URL(path, opened.url));
     assert.equal(response.status, 200, path);
     assert.ok((await response.text()).length > 0, path);

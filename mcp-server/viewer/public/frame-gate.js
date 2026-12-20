@@ -7,7 +7,9 @@ export function createFrameGate({ now = () => performance.now(), settle = 600, h
   // changed: the frame's own work moved something; cameraPose: the numbers that place the camera (any array of numbers).
   function due(changed, cameraPose = []) {
     if (changed) wake();
-    if (!pose || pose.length !== cameraPose.length || cameraPose.some((value, i) => value !== pose[i])) { pose = Float64Array.from(cameraPose); wake(); }
+    // Orbit controls convert to spherical coordinates and back even at rest. Ignore round-off
+    // against the last meaningful pose. Slow moves still accumulate until they cross the threshold.
+    if (!pose || pose.length !== cameraPose.length || cameraPose.some((value, i) => Math.abs(value - pose[i]) > 1e-9)) { pose = Float64Array.from(cameraPose); wake(); }
     const t = now();
     if (t < awakeUntil || t - lastDrawn >= heartbeat) { lastDrawn = t; return true; }
     return false;

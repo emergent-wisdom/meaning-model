@@ -5,9 +5,8 @@
 // stacked in its own row. Everything here is read from what the snapshot declares: containment and intervals, importance
 // scales, relations, cause assessments, the decomposition and its kinds, declared sums, dated values (as the time views
 // project them) and Cut series. Nothing is placed from a name or prose.
-import { typedScalarTrajectories } from './scalar-trajectories.js';
-import { cutTrajectories } from './cut-trajectories.js';
-import { temporalWindow, isCalendarTime, calendarDateOf, calendarTimeOf, calendarTickAt, numericTimeTicks, nativeTimeText } from './temporal-layout.js';
+import { snapshotRows } from './snapshot-index.js';
+import { temporalWindow, isCalendarTime, calendarDateOf, calendarTimeOf, calendarTickAt, numericTimeTicks, nativeTimeText, nativeDurationText } from './temporal-layout.js';
 
 // Records of the world (and of a model that declares no roots). A person's inner process is drawn in rows of its own;
 // readings and any other context (a holder's understanding, a document) are never drawn as Events of the world.
@@ -68,7 +67,7 @@ export function timeLabel(t, { unit, present, span = Infinity }) {
 }
 export function lengthLabel(a, b, unit) {
   if (!Number.isFinite(a) || !Number.isFinite(b) || b <= a) return null;
-  if (!isCalendarTime(unit)) return nativeTimeText(b - a, unit);
+  if (!isCalendarTime(unit)) return nativeDurationText(b - a, unit);
   const years = b - a;
   if (years >= 2) return `${grouped(years >= 1000 ? Math.round(years / 10) * 10 : years)} years`;
   if (years >= 2 / 12) return `${Math.round(years * 12)} months`;
@@ -205,7 +204,7 @@ export function chartModel(data) {
   // ---- rows: the process decomposition, one row per process with dated values ------------------------------------------------
   const processes = new Map((model.processes ?? []).map((p) => [p.id, p]));
   const viewerProcess = new Map((data.processes ?? []).map((p) => [p.id, p]));
-  const series = typedScalarTrajectories(data);
+  const { scalars: series, cuts: cutRows } = snapshotRows(data);
   const seriesOf = new Map();
   for (const s of series) { if (!seriesOf.has(s.processId)) seriesOf.set(s.processId, []); seriesOf.get(s.processId).push(s); }
   const label = (id) => processes.get(id)?.scale?.label ?? labelFromId(id);
@@ -351,7 +350,6 @@ export function chartModel(data) {
 
   // Cut series: one question asked again and again over time, its answers dividing one pool; stacked, with what the
   // answers leave open shown as the remainder, never spread over the answers.
-  const cutRows = cutTrajectories(data);
   const cutSeries = new Map();
   for (const row of cutRows) { if (!cutSeries.has(row.series.key)) cutSeries.set(row.series.key, []); cutSeries.get(row.series.key).push(row); }
   if (cutSeries.size) {
