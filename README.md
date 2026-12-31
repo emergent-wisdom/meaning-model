@@ -402,7 +402,7 @@ See the [changelog](CHANGELOG.md) for the affected example.
 
 ## Papers and worked examples
 
-The paper was revised on December 14, 2026, and the grammar appendix on November 29, 2026.
+The paper was revised on December 31, 2026, and the grammar appendix on December 27.
 The [Zenodo series](https://doi.org/10.5281/zenodo.22313515) provides the
 archived versions.
 
@@ -434,24 +434,14 @@ archived versions.
   preserves the issued distribution and the revised assessment
   so readers can compare them. It excludes the underlying price series.
   The paper gives the counts for both the full model and the selection.
-- [World history](https://github.com/emergent-wisdom/world-history#readme) - an
-  account of how the present came to be, built in the Meaning Model as processes,
-  Events and concepts with the reasoning behind each choice. It is available at
-  [emergent-wisdom/world-history](https://github.com/emergent-wisdom/world-history)
-  under CC BY 4.0, and its README says how to load the construction record into
-  an empty store with `life_construction_import` and replay it. The repository
-  holds a continuation of the October 18, 2026 state, with places, explicit laws,
-  source-based corrections and, from six passes on November 8 and 9, inner life,
-  representative lives and cities, money, artificial intelligence, and values
-  brought to 2025 from published data. Most of its values are still recalled by
-  the model, and no test against reference data has been made. The paper pins
-  this November 9 state to model revision 746, its commit and its content
-  hashes; the October 28 snapshot is revision 566 on the same line and keeps a
-  construction file of its own. The separate passes of October 19 and 20 that
-  the paper reports are there too, in a construction file of their own, which
-  the paper identifies by its content hashes. The November 9 account can be
-  explored at
-  [meaningmodel.ai/world-history](https://meaningmodel.ai/world-history/).
+- [World History](https://zenodo.org/records/25822019). The December 29 archive,
+  `world-history-2026-12-29.zip`, includes the earlier numerical history and
+  the construction through model revision 1812. Its 13,658 processes, 13,240
+  Events and 145,939 dated values include estimates and illustrative lives.
+  The archive explains how to restore the model and the graph. The
+  [repository](https://github.com/emergent-wisdom/world-history#readme)
+  preserves earlier versions, the separate October 20 branch and the original
+  structure. [Explore the history](https://meaningmodel.ai/world-history/).
 
 The six world-record forms are Concept, Thing, Event, Binding, Cut, and
 Realization. A Cut divides one declared unit among exclusive sibling answers

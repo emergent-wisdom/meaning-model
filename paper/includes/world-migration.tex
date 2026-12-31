@@ -1,0 +1,64 @@
+% World History. Each tuple gives lower, central and upper estimates
+% from the same holder's entry for the same place and year, in millions.
+% Before: model revision 1210. After: revisions 1225, 1224 and 1287.
+\begin{figure}[!htbp]
+\centering
+\begingroup
+\definecolor{mmink}{HTML}{143B52}
+\definecolor{mmblue}{HTML}{1E5875}
+\definecolor{mmrust}{HTML}{A14B25}
+\definecolor{mmgray}{HTML}{44525A}
+\begin{tikzpicture}[x=1cm,y=1cm,font=\footnotesize,
+   every node/.style={inner sep=0pt,outer sep=0pt},
+   band/.style={line width=.95pt},
+   labeltext/.style={font=\footnotesize\bfseries,fill=white,inner sep=.65pt}]
+\newcommand{\earlierestimate}[3]{%
+  \draw[band,mmrust] (#1,.22) -- (#3,.22);
+  \foreach \z in {#1,#3} \draw[mmrust,line width=.65pt] (\z,.14) -- (\z,.30);
+  \draw[draw=mmrust,fill=white,line width=1.05pt] (#2,.22) circle (2.35pt);
+  \node[labeltext,text=mmrust] at (#2,.53) {#2};}
+\newcommand{\laterestimate}[3]{%
+  \draw[band,mmblue] (#1,-.22) -- (#3,-.22);
+  \foreach \z in {#1,#3} \draw[mmblue,line width=.65pt] (\z,-.14) -- (\z,-.30);
+  \node[fill=mmink,minimum size=4.8pt] at (#2,-.22) {};
+  \node[labeltext,text=mmink] at (#2,-.53) {#2};}
+\node[anchor=west,font=\small\bfseries,text=mmink] at (0,5.97)
+  {Estimated population (millions)};
+\draw[mmrust,band] (7.72,5.97) -- (8.38,5.97);
+\draw[mmrust,line width=1.05pt,fill=white] (8.05,5.97) circle (2.35pt);
+\node[anchor=west,text=mmgray] at (8.55,5.97) {Earlier estimate};
+\draw[mmblue,band] (12.07,5.97) -- (12.73,5.97);
+\node[fill=mmink,minimum size=4.8pt] at (12.4,5.97) {};
+\node[anchor=west,text=mmgray] at (12.90,5.97) {Revised estimate};
+\foreach \name/\yr/\level in {Manchuria/1850/4.70,Pontic steppe/1850/3.03,Sichuan/1700/1.36}{
+  \node[anchor=west,text=mmink,font=\small\bfseries] at (0,\level+.16) {\name};
+  \node[anchor=west,text=mmgray] at (0,\level-.20) {\yr};
+}
+\foreach \level in {.525,2.195,3.865,5.535}
+  \draw[black!22,line width=.34pt] (0,\level) -- (16.15,\level);
+\begin{scope}[shift={(3.05,0)},x=.92cm]
+  \foreach \v in {0,2,...,14}{
+    \draw[black!14,line width=.34pt] (\v,.525) -- (\v,5.535);
+    \node[font=\scriptsize,text=mmgray] at (\v,.27) {\v};
+  }
+  \begin{scope}[yshift=4.70cm]
+    \earlierestimate{2.7}{3.2}{3.8}
+    \laterestimate{3.2}{4.5}{6.0}
+  \end{scope}
+  \begin{scope}[yshift=3.03cm]
+    \earlierestimate{9.3}{11.0}{13.0}
+    \laterestimate{5.6}{7.5}{9.5}
+  \end{scope}
+  \begin{scope}[yshift=1.36cm]
+    \earlierestimate{1.8}{2.3}{2.9}
+    \laterestimate{1.8}{3.5}{6.0}
+  \end{scope}
+\end{scope}
+\end{tikzpicture}
+\endgroup
+\caption{Three revisions to population estimates. Each pair concerns the same place and year.
+The lines span the modeler's uncertainty bands. All three revised estimates lie outside
+the earlier bands, yet each pair of bands overlaps. All six estimates are tagged
+\emph{inferred}.}
+\label{fig:world-migration}
+\end{figure}

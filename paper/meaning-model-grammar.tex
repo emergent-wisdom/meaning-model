@@ -35,7 +35,7 @@
 \title{The Meaning Model:\\Minimized Grammar}
 \author{Henrik Westerberg\\Emergent Wisdom\\
   \texttt{henrik.westerberg@emergentwisdom.org}}
-\ewreviseddates{September 4, 2026}{November 29, 2026}
+\ewreviseddates{September 4, 2026}{December 27, 2026}
 \begin{document}
 \maketitle
 
@@ -661,10 +661,41 @@ though they were weights. For temporal opening it uses A9 and checks residual
 feasibility before all periods have been filled. A level of a quantity held
 over an interval is opened the same way under a declared operator: the levels
 over its sub-intervals recompose to it as a duration-weighted mean for a rate
-or a reading, and as a sum for a count or an amount. No claim of conservative
+or a reading, and as a sum for a count or an amount accrued over the interval.
+A value or state that holds throughout holds on every part, and a value dated at
+one time implies no level over an interval. No claim of conservative
 refinement is made without such a witness. Passing protects the stated
 finite observations, not every possible future query; a failed opening may
 instead be proposed as an explicit revision under A11.
+
+An opening also preserves what each answer rests on. When a total was used to
+make its parts, by dividing it, scaling to it, or filling a remainder, the parts
+name that total in their provenance. Their agreement with it checks the
+arithmetic and adds no support for the total. Parts that were observed keep
+their own evidence: if nine households of a town were counted and a tenth was
+filled in to reach its 100 people, the nine counts are evidence and the tenth is
+not. Where a record does not say what it was made from, that is reported as
+unknown.
+
+Construction order is not causal direction. A life may be planned from the whole
+down to its episodes, and a small encounter found on the way may still change
+its course. Recording the encounter does not compute what follows from it: later
+states change where the modeler revises them or a declared law derives them.
+
+A detail can also change the modeler's account of that life. The answer
+reconstructed from the parts is compared with the earlier answer to the same
+question. If they disagree by more than the stated tolerance, the proposed
+refinement is rejected or an explicit revision is made, and the reason is
+recorded. A partial opening gives no complete answer yet; it only has to leave a
+feasible completion.
+
+Protected answers can include predictions and responses to an intervention. The
+coarse and the finer account are then compared at the same horizon, under the
+same assumptions and tolerance, and a finer account that overturns such an
+answer is rejected or made an explicit revision. Every forecast is kept as
+issued, with the information available at the time. A new forecast made on fresh
+evidence stands beside the old one: it is a later judgment, not a correction of
+the earlier one.
 
 The repository's \texttt{examples/refinement-trial} supplies a small
 JavaScript reference fixture for these checks. Its purpose is to make the
