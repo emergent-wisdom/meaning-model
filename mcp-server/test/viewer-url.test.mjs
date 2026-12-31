@@ -148,3 +148,49 @@ test('shared URLs preserve coarse scope and each detail level, then clear them w
   assert.equal(url.searchParams.has('detail'), false); assert.equal(url.searchParams.has('scope'), false);
   assert.equal(url.searchParams.get('depth'), '2');
 });
+
+test("a look at a time view keeps the Chart's whole and the drawing of the Earth in the address, and the reader's window beside the whole", () => {
+  const saved = [];
+  const context = { DEFAULT_SMOOTHING: 0.2, isCharacter: () => true,
+    URLSearchParams, ready: true, temporalActive: true, urlTimer: null, params: new URLSearchParams('view=space&focus=war&earth=map'),
+    opt: { layout: 'together', camera: 'locked', glare: 'soft', edges: true, readingPosition: false, readingOverview: 'story', onlyChanging: true, allNoteAttachments: true,
+      mode: 'story', speed: 1, depth: 2, show: new Set(['events']), lenses: new Set() },
+    currentPreset: 'story', F: { a: 1840, b: 1850, s: 10 }, lives: [], defaultShow: () => ['events'], defaultDepth: () => 2,
+    layerOverrides: new Map(), explicitDepth: false, explicitNoteLayout: false, explicitEverything: false, MAX_DEPTH: 6,
+    lensList: [], atEnd: true, playing: false, isEverything: () => false,
+    document: { getElementById: () => ({ hidden: true }) }, qrPanel: { hidden: true },
+    location: { pathname: '/model-token/', search: '?view=space&focus=war&earth=map&within=war.cost' }, history: { replaceState: (_state, _title, url) => saved.push(url) },
+    clearTimeout() {}, setTimeout() { throw new Error('A layout choice should save immediately.'); },
+  };
+  vm.createContext(context); vm.runInContext(syncURLSource, context);
+  const search = () => { context.syncURL(true); return new URL(saved.at(-1), 'http://127.0.0.1:1234').search; };
+  assert.equal(search(), '?camera=locked&t0=1840.00&t1=1850.00&view=together&within=war.cost&focus=war&earth=map',
+    'the whole would move the window when the address is opened again, so the window the reader has is written with it');
+  context.location.search = '?view=space&earth=globe';
+  assert.equal(search(), '?camera=locked&view=together&earth=globe', 'without a whole the whole story needs no window');
+});
+
+test('an address that turned to a life reopens that person\'s life, and an older one what it opened, where two people share a first name', () => {
+  const line = (from) => source.split('\n').find((item) => item.startsWith(from)), fn = (name) => source.slice(source.indexOf(`function ${name}(`), source.indexOf('\n}', source.indexOf(`function ${name}(`)) + 2);
+  const person = (id, name, start, end) => ({ id, name, principal: true, life: { eventId: `life.${id}`, start, end } });
+  const open = (people, address = '') => {
+    const context = { params: new URLSearchParams(address), URLSearchParams, data: { people }, principals: people, referents: new Map(people.map(({ id, name, life }) => [id, { id, name, person: true, life: life.eventId }])) };
+    vm.createContext(context);
+    vm.runInContext(`${line('const first =')}\n${line('const calledBy =') ?? ''}\n${fn('eventName')}\n${line('const lives =')}\n${line('const lifeAt =') ?? ''}\n${line('let lifeTurn =')}
+      this.opened = () => lives[lifeTurn % lives.length]; this.inTree = (id) => eventName({ id: 'life.' + id, role: 'life' });
+      this.turn = (i) => { lifeTurn = i; const currentPreset = 'life', next = new URLSearchParams(); ${source.split('\n').find((item) => item.includes("next.set('zoom', currentPreset)"))} return next.toString(); };`, context);
+    return context;
+  };
+  const people = [person('john_carter', 'John Carter', 1950, 2020), person('john', 'John Smith', 1900, 1960), person('person.ada', 'Ada Lind', 1815, 1852), person('clarissa', 'Mrs Dalloway', 1872, 1930), person('john_hale', 'John Hale', 1880, 1950)], view = open(people);
+  for (const [i, { life }] of people.entries()) assert.equal(open(people, view.turn(i)).opened().start, life.start, people[i].name);
+  assert.equal(view.turn(0), 'zoom=life&life=john', 'a first word that opens this life is written as before'); assert.equal(view.turn(2), 'zoom=life&life=ada'); assert.equal(view.turn(4), 'zoom=life&life=john_hale', 'and otherwise the id');
+  assert.equal(open(people, 'zoom=life&life=john').opened().start, 1950, 'an older address opens what it opened');
+  assert.equal(open(people, 'zoom=life&life=person.ada').opened().start, 1815, 'a person\'s id names the life too'); assert.equal(open(people, 'zoom=life&life=nobody').opened().start, 1950);
+  // 0.25.0 made some names from the id, and wrote their first word: "life=ystein" for Øystein Dahl.
+  const others = [person('ana', 'Ana Berg', 1800, 1860), person('person.ystein-dahl', 'Øystein Dahl', 1820, 1890), person('person.55a9f006', '李白', 701, 762), person('person.rohe', 'Ludwig Mies van der Rohe', 1886, 1969), person('person.old_miller', 'Ystein Moe', 1700, 1750)];
+  for (const [word, start] of [['55a9f006', 701], ['rohe', 1886], ['old', 1700], ['ystein', 1700], ['ana', 1800], ['', 1800]]) assert.equal(open(others, `zoom=life&life=${word}`).opened().start, start, `an older address with life=${word}`);
+  assert.equal(open(others.slice(0, 4), 'zoom=life&life=ystein').opened().start, 1820, 'and one that no name begins with now');
+  for (const [i, { life }] of others.entries()) assert.equal(open(others, open(others).turn(i)).opened().start, life.start, others[i].name);
+  assert.deepEqual(people.map(({ id }) => view.inTree(id)), ["John Carter's life", "John Smith's life", "Ada's life", "Mrs Dalloway's life", "John Hale's life"]);
+  assert.deepEqual(people.map((_, i) => { view.turn(i); return view.opened().name; }), ['John Carter', 'John Smith', 'Ada', 'Mrs Dalloway', 'John Hale'], 'the time button names the life it shows');
+});

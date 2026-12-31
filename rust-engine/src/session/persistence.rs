@@ -249,11 +249,55 @@ fn encode_sqlite_json(value: &impl Serialize) -> EngineResult<Vec<u8>> {
         .map_err(|cause| error(format!("failed to encode SQLite session row: {cause}")))
 }
 
+/// The deepest nesting a stored row is read with. A command nests at most 128 levels, the parser's own limit, and its
+/// row a few more.
+const DEEPEST_ROW: usize = 256;
+
+/// Reads the JSON of a stored row. A row nests a few levels deeper than the command that brought it, so one that only
+/// goes past the parser's nesting limit is read again without it. A row nested deeper than any command can be is
+/// refused, as before.
+pub(super) fn read_stored_json<T: for<'de> Deserialize<'de>>(
+    bytes: &[u8],
+) -> serde_json::Result<T> {
+    serde_json::from_slice(bytes).or_else(|refused| {
+        if !nests_within(bytes, DEEPEST_ROW) {
+            return Err(refused);
+        }
+        let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+        deserializer.disable_recursion_limit();
+        let value = T::deserialize(&mut deserializer)?;
+        deserializer.end()?;
+        Ok(value)
+    })
+}
+
+/// Whether no list or object of a JSON text lies more than `limit` levels deep.
+fn nests_within(bytes: &[u8], limit: usize) -> bool {
+    let (mut depth, mut in_string, mut escaped) = (0_usize, false, false);
+    for byte in bytes {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if in_string => escaped = true,
+            b'"' => in_string = !in_string,
+            _ if in_string => {}
+            b'[' | b'{' => {
+                depth += 1;
+                if depth > limit {
+                    return false;
+                }
+            }
+            b']' | b'}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    true
+}
+
 pub(super) fn decode_sqlite_json<T: for<'de> Deserialize<'de>>(
     bytes: Vec<u8>,
     label: &str,
 ) -> EngineResult<T> {
-    serde_json::from_slice(&bytes)
+    read_stored_json(&bytes)
         .map_err(|cause| error(format!("failed to decode SQLite {label} row: {cause}")))
 }
 
@@ -657,6 +701,20 @@ fn persist_project_checkpoint_row(
     Ok(())
 }
 
+/// Whether a state file holds a session. A path without a file holds none, and neither does a database without a
+/// single table, which is what an engine stopped during its very first write leaves. A file that cannot be read as a
+/// database is taken to hold one, so that opening it says what is wrong with it.
+pub(super) fn holds_a_session(path: &Path) -> bool {
+    path.exists()
+        && Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|connection| {
+                connection.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+            })
+            .map_or(true, |tables| tables > 0)
+}
+
 pub(super) fn persist_sqlite_changes(
     path: &Path,
     after: &MachineSession,
@@ -671,10 +729,11 @@ pub(super) fn persist_sqlite_changes(
             state_file_replaced: false,
         });
     }
-    let existed_before = path.exists();
     let mut commit_attempted = false;
     let mut committed_generation = None;
     let mut seals: Vec<Seal> = Vec::new();
+    #[cfg(test)]
+    before_open();
     let write_result = (|| -> EngineResult<()> {
         let mut connection = Connection::open(path).map_err(|cause| {
             sqlite_error(
@@ -903,12 +962,8 @@ pub(super) fn persist_sqlite_changes(
         harden_sqlite_permissions(path)?;
         Ok(())
     })();
-    if write_result.is_err() && !existed_before && !commit_attempted {
-        let _ = fs::remove_file(path);
-        for suffix in ["-wal", "-shm"] {
-            let _ = fs::remove_file(sqlite_sidecar_path(path, suffix));
-        }
-    }
+    // A failed first write leaves its file: without a table it still opens as a session not yet written, and by now it
+    // may be the file another engine has written.
     write_result
         .map(|()| {
             (
@@ -933,6 +988,20 @@ thread_local! {
 #[cfg(test)]
 fn after_schema_read() {
     let hook = AFTER_SCHEMA_READ.with(|cell| cell.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test can run something once, between a write finding no state file and opening it.
+    pub(super) static BEFORE_OPEN: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+fn before_open() {
+    let hook = BEFORE_OPEN.with(|cell| cell.borrow_mut().take());
     if let Some(hook) = hook {
         hook();
     }

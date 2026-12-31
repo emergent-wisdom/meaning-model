@@ -192,6 +192,31 @@ test('release grounding checks native next-chain prose beyond containment childr
   await assert.rejects(release(f.service, ready), /noLinkReason: next/);
 });
 
+test('a release opens the passages joined by next, as the render shows them', async (t) => {
+  const next = (id, from, to) => ({ ...contains(id, from, to, 0, author), relation: 'next' });
+  const f = await setup(t, [scene('one', 'She opened the letter.', author), scene('two', 'It was from her mother.', author), scene('three', 'She burned it.', author)],
+    [contains('story.one', 'story', 'one', 0, author), next('one.two', 'one', 'two'), next('two.three', 'two', 'three')]);
+  const released = await release(f.service, await directed(f.service, f.graphHash));
+  assert.deepEqual(released.releasedNodeIds, ['one', 'three', 'two']);
+  assert.match(await f.render(released.graphHash, ['reader']), /letter\.\n\nIt was from her mother\.\n\nShe burned it\./u);
+  assert.equal(await f.render(released.graphHash, ['reader']), await f.render(released.graphHash, author));
+  // A passage that a chapter holds is opened with its chapter, also when a chain leads to it sooner.
+  const chapter = (id) => scene(id, '', author, { render: 'exclude' });
+  const h = await setup(t, [scene('one', 'She opened the letter.', author), chapter('chapter'), chapter('section'), scene('two', 'It was from her mother.', author)],
+    [contains('story.one', 'story', 'one', 0, author), next('one.two', 'one', 'two'), contains('story.chapter', 'story', 'chapter', 1, author), contains('chapter.section', 'chapter', 'section', 0, author), contains('section.two', 'section', 'two', 0, author)]);
+  assert.deepEqual((await release(h.service, await directed(h.service, h.graphHash))).releasedNodeIds, ['chapter', 'one', 'section', 'two']);
+  // A chain through text the render does not show opens up to that text, as it did, and the reply says what stays closed.
+  const g = await setup(t, [scene('one', 'She opened the letter.', author), scene('aside', 'A note to myself.', author, { render: 'exclude' }), scene('three', 'She burned it.', author)],
+    [contains('story.one', 'story', 'one', 0, author), next('one.aside', 'one', 'aside'), next('aside.three', 'aside', 'three')]);
+  const ready = await directed(g.service, g.graphHash);
+  const part = await release(g.service, ready);
+  assert.deepEqual(part.releasedNodeIds, ['one']);
+  assert.match(part.nextStep, /1 rendered passage stays closed \(three\)/u);
+  const whole = await release(g.service, ready, { clearHiddenText: true });
+  assert.deepEqual([whole.releasedNodeIds, whole.clearedHiddenTextNodeIds], [['aside', 'one', 'three'], ['aside']]);
+  assert.doesNotMatch(whole.nextStep, /stays closed/u);
+});
+
 // Reproduces a review finding of 29 September: the decision record is visible to every scope the release was given,
 // so it must not copy a telling phase that some of those scopes cannot read.
 test('a release decision never shows an author-only telling phase to a wider scope, while the caller still hears of it', async (t) => {

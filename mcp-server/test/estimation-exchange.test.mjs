@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { LifeSimulationService, meaningModelCollections } from '../src/service.mjs';
-import { validateEstimationResponseInput } from '../src/estimation-exchange.mjs';
+import { buildObservationMaterializationPlan, validateEstimationResponseInput } from '../src/estimation-exchange.mjs';
 
 const baseHash = 'a'.repeat(64);
 const proposedHash = 'b'.repeat(64);
@@ -288,6 +288,25 @@ test('strong accepted observations cannot be silently overwritten', async () => 
   assert.equal(service.estimationProposals.size, 0);
 });
 
+test('an estimate that contradicts an observation stored one rounding step away names the conflict', async () => {
+  const { service, backend } = serviceWithWorld();
+  const call = backend.call;
+  backend.call = async (...args) => {
+    const result = await call(...args);
+    if (result.claims) result.claims = { 'accepted.stress.observation': { ...observationClaim(), value_time: 0.1 + 0.2 } };
+    return result;
+  };
+  const request = await service.createEstimationRequest({ worldId: 'world-estimation', requestId: 'create-past', operation: 'estimate', intent: 'reality', evidenceCutoff: 4,
+    coordinates: [{ id: 'stress-then', processId: 'person.stress', targetTime: 0.3 }], accessScopes: ['clinical'], context: 'What was it then?' });
+  const submit = (requestId, value, acknowledgedClaimIds) => service.submitEstimationResponse({ estimationRequestId: request.estimationRequestId, requestId,
+    dispositions: [{ coordinateId: 'stress-then', status: 'known', reason: 'provider produced a value' }],
+    provisionalClaims: [{ coordinateId: 'stress-then', outputMode: 'estimated', valueTime: 0.3, claim: providerClaim(value, 'estimate'), acknowledgedClaimIds }] });
+  const named = (acknowledged) => [{ coordinateId: 'stress-then', acceptedClaimId: 'accepted.stress.observation', acceptedEvidenceType: 'observation', acknowledged, overwritePerformed: false }];
+  assert.deepEqual((await submit('not-named', 0.7, [])).strongerClaimConflicts, named(false), 'taken, and the reply says what it contradicts');
+  assert.deepEqual((await submit('named', 0.7, ['accepted.stress.observation'])).strongerClaimConflicts, named(true));
+  assert.deepEqual((await submit('agrees', observationClaim().value.value, [])).strongerClaimConflicts, []);
+});
+
 test('request creation rejects a historical cutoff rather than leaking later head state', async () => {
   const { service } = serviceWithWorld();
   await assert.rejects(
@@ -414,6 +433,29 @@ test('approved positive forward observations return an exact Rust query fragment
   assert.equal(inspected.modelProposalIncluded, false);
   assert.equal(inspected.proposedModel, undefined);
   assert.deepEqual(inspected.semanticChanges, []);
+});
+
+test('an approved observation further ahead than one roll reaches is not called ready, and the plan says how to reach it', async () => {
+  const { service } = serviceWithWorld();
+  const planAt = async (valueTime) => {
+    const request = await service.createEstimationRequest({ worldId: 'world-estimation', requestId: `far-${valueTime}`, operation: 'assimilate', intent: 'reality', evidenceCutoff: valueTime,
+      coordinates: [{ id: 'later', processId: 'person.stress', targetTime: valueTime }], accessScopes: ['clinical'] });
+    const { proposalId } = await service.submitEstimationResponse({ estimationRequestId: request.estimationRequestId, requestId: `submit-${valueTime}`, dispositions: [{ coordinateId: 'later', status: 'known', reason: 'Read.' }],
+      provisionalClaims: [{ coordinateId: 'later', outputMode: 'observed', valueTime, claim: { ...providerClaim(0.7), id: 'later.reading', evidence_cutoff: valueTime }, acknowledgedClaimIds: [] }] });
+    return (await service.reviewEstimationProposal({ proposalId, requestId: `review-${valueTime}`, verdict: 'approved', rationale: 'Checked.' })).observationMaterializationNextStep;
+  };
+  assert.deepEqual([(await planAt(34)).status, (await planAt(34)).maximumOffset], ['ready', 30], 'the longest roll reaches it');
+  const far = await planAt(49);
+  assert.deepEqual([far.status, far.queryFragment, far.blockedOutputs[0].offset], ['blocked_beyond_one_roll', null, 45]);
+  assert.match(far.blockedOutputs[0].reason, /45 time units ahead.*at most 30.*accept.*new estimation request/u);
+  // From some heads a value 30 ahead by its decimals lies a rounding error further (2.02 to 32.02), which no roll would take.
+  const planFrom = (head, valueTime) => buildObservationMaterializationPlan({ request: { acceptedHeadTime: head }, baseModel: { processes: [{ id: 'person.stress', unit: 'level' }] }, maximumDeltaTime: 30, provisionalClaims: [{ coordinateId: 'later', outputMode: 'observed', valueTime, claim: { ...providerClaim(0.7), id: 'later.reading' } }] });
+  let rounded = 0;
+  for (let hundredth = 1; hundredth <= 1_000; hundredth += 1) {
+    const head = hundredth / 100, plan = planFrom(head, (hundredth + 3_000) / 100); if ((hundredth + 3_000) / 100 - head > 30) rounded += 1;
+    assert.equal(plan.status, 'ready', `from ${head}`); assert.ok(plan.maximumOffset <= 30 && plan.queryFragment.observations.every(({ offset }) => offset <= 30), `from ${head}: ${plan.maximumOffset}`);
+  }
+  assert.ok(rounded > 0); assert.equal(planFrom(2.02, 32.03).status, 'blocked_beyond_one_roll');
 });
 
 test('response validation rejects partial coverage, mistyped values, and undeclared semantic edits', async () => {

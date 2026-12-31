@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { exportRelease } from './export-release.mjs';
 
 async function fixture(files = ['README.md']) {
@@ -85,4 +87,24 @@ test('source exports reject generated bundled viewer data without excluding inte
   }
   const exported = await exportRelease(root);
   assert.equal(await readFile(join(exported.destination, 'docs/examples/data/model.json'), 'utf8'), '{"fixture":true}\n');
+});
+
+test('a script started through a linked folder runs as it does by its own path', async () => {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const folder = await mkdtemp(join(tmpdir(), 'meaning-model-linked-script-'));
+  const linked = join(folder, 'checkout');
+  await symlink(root, linked);
+  // Each call is one that the script refuses at once, so nothing is exported, packed or imported.
+  for (const [script, args, status, said] of [
+    ['scripts/six-forms.mjs', [], 2, /usage: node scripts\/six-forms\.mjs/u],
+    ['scripts/export-release.mjs', ['extra'], 1, /Usage: node scripts\/export-release\.mjs/u],
+    ['mcp-server/scripts/pack-release.mjs', ['extra'], 1, /Usage: npm run pack:release/u],
+    ['examples/progressive-authoring/run.mjs', [], 1, /Unset LIFE_SIM_STATE_FILE/u],
+    ['examples/book-of-conditions/import-rust.mjs', [], 1, /Usage: node examples\/book-of-conditions\/import-rust\.mjs/u],
+    ['examples/book-of-conditions-third/verify-import.mjs', [], 1, /Give a fresh output directory/u],
+  ]) for (const from of [root, linked]) {
+    const run = spawnSync(process.execPath, [join(from, script), ...args], { encoding: 'utf8', env: { ...process.env, LIFE_SIM_STATE_FILE: join(folder, 'state.json') } });
+    assert.equal(run.status, status, `${join(from, script)}: ${run.stderr || 'it said nothing'}`);
+    assert.match(run.stderr, said, script);
+  }
 });

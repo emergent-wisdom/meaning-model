@@ -27,6 +27,7 @@ import { declaredForecast, forecastMetadata } from './forecast-metadata.mjs';
 import { projectNumerics } from './viewer-numerics.mjs';
 import { isSeriesReadingEvent } from './series-mark.mjs';
 import { serveReadableResource } from './modeling-guidance.mjs';
+import { textStart } from './paging.mjs';
 
 export { BRANCH_MARK, branchMarkerOf, branchesAlong, isForkRevision };
 export { PREMISE_MARK };
@@ -112,7 +113,7 @@ const start = (event) => event?.interval?.start ?? null;
 const end = (event) => event?.interval?.end ?? null;
 const sortedScopes = (values) => [...new Set(values)].sort();
 const parse = (value) => { try { return JSON.parse(value); } catch { return null; } };
-const clip = (value, max = 160) => { const plain = String(value ?? '').replace(/\s+/gu, ' ').trim(); return plain.length > max ? `${plain.slice(0, max - 1)}…` : plain; };
+const clip = (value, max = 160) => { const plain = String(value ?? '').replace(/\s+/gu, ' ').trim(); return plain.length > max ? `${textStart(plain, max - 1)}…` : plain; };
 const round = (value) => (Number.isFinite(value) ? +value.toPrecision(6) : value);
 // Rows that show a probability also show when it is a guess for a window the forecast did not state.
 const guessOf = (record) => ({ ...(record.probability?.windowStated === false ? { windowStated: false } : {}),
@@ -180,7 +181,21 @@ function laterRecords(model, index, cutoff) {
   return { events: events.length, examples: events.slice(0, 5).map((event) => ({ eventId: event.id, what: clip(event.boundary ?? event.id, 100), at: start(event) })), valuePoints: points };
 }
 
-function checkStage(input, trunk, index) {
+// The forecast mass that no branch of the stage models: one minus the answers branched so far, whether they were forked
+// in one call or one after another. A branch record holds only what its own call left.
+function unnamedMass(record, stage) {
+  if (record.unnamedMass === undefined) return {};
+  const forecast = ({ of, question, unit, window }) => JSON.stringify([of, question, unit, window]);
+  const answers = new Map(stage.filter((other) => other.probability && forecast(other.probability) === forecast(record.probability)).map((other) => [other.probability.answer, other.probability.value]));
+  const left = 1 - [...answers.values()].reduce((sum, value) => sum + value, 0);
+  // Answers that add up to more than one come from different issues of the forecast; the record's own number stands.
+  return { unnamedMass: left < -1e-9 ? record.unnamedMass : left < 1e-9 ? 0 : round(left) };
+}
+
+// A stage of options has its waiting option, or the reason it needs none, as soon as one of its branches gives it.
+const hasBaselineAnswer = (records) => records.some((record) => record.baseline || record.noBaseline);
+
+function checkStage(input, trunk, index, already) {
   const keys = input.branches.map((branch) => branch.key);
   if (new Set(keys).size !== keys.length) throw new Error('Branch keys must be unique within a stage.');
   if (input.horizon <= input.cutoff && input.kind !== 'counterfactual') throw new Error('The horizon must lie after the cutoff.');
@@ -189,13 +204,13 @@ function checkStage(input, trunk, index) {
     if (field === need && !input[field]) throw new Error(`A ${input.kind} stage needs ${field}.`);
     if (field !== need && input[field]) throw new Error(`${field} belongs to a ${field} stage, not a ${input.kind} stage.`);
   }
-  // A decision compares options; a single what-if, a single forecast answer or a single change to the past may be
+  // A decision compares options, those already forked in the stage included; a single what-if, a single forecast answer or a single change to the past may be
   // followed alone, and the result says the others stay unmodeled.
-  if (input.kind === 'decision' && input.branches.length < 2) {
+  if (input.kind === 'decision' && input.branches.length + already.length < 2) {
     throw new Error('A decision stage compares at least two options, one of them waiting or doing nothing unless noBaseline says why not. To follow one course alone, fork it as an assumption stage.');
   }
   const notes = [];
-  if (input.branches.length === 1 && input.kind !== 'counterfactual') notes.push(`Only ${input.branches[0].key} is followed; the other futures stay unmodeled. Fork them too when you want to compare.`);
+  if (input.branches.length === 1 && !already.length && input.kind !== 'counterfactual') notes.push(`Only ${input.branches[0].key} is followed; the other futures stay unmodeled. Fork them too when you want to compare.`);
   for (const branch of input.branches) {
     if (input.kind !== 'decision' && (branch.baseline || branch.waitsFor)) throw new Error(`${branch.key}: baseline and waitsFor belong to decision options.`);
     if (branch.waitsFor && !branch.baseline) throw new Error(`${branch.key}: waitsFor describes a waiting option; mark it baseline.`);
@@ -236,6 +251,10 @@ function checkStage(input, trunk, index) {
     else if (forecast.binding && (input.cutoff !== forecast.binding.cutoff || window.start !== forecast.binding.window.start || window.end !== forecast.binding.window.end)) {
       withheld = `${cutId} was issued at cutoff ${forecast.binding.cutoff} for the window ${forecast.binding.window.start} to ${forecast.binding.window.end}; this stage asks about cutoff ${input.cutoff} and the window ${window.start} to ${window.end}, so its probabilities do not carry. Issue a forecast for this question to weigh these branches.`;
     } else if (window.start < input.cutoff) withheld = `The forecast window starts at ${window.start}, before this stage's cutoff ${input.cutoff}: the forecast does not know what happened since, so its probabilities do not carry.`;
+    else if (forecastCut.conditioning && conditionOutcome(index, forecastCut)?.forecast_answer.answer_key !== forecastCut.conditioning.answer_key) {
+      const { cut_id: condition, answer_key: needed } = forecastCut.conditioning, other = conditionOutcome(index, forecastCut)?.forecast_answer.answer_key;
+      withheld = `${cutId} holds only if ${needed} of ${condition} happens, and the trunk ${other ? `takes ${other} instead` : 'does not say that it does'}, so its probabilities do not carry here. Fork it inside a branch that takes ${needed} to weigh these answers.`;
+    }
     if (withheld) notes.push(withheld);
     else {
       if (!forecast.binding) notes.push(`${forecast.problem} The probabilities are carried as guesses for that window.`);
@@ -257,7 +276,7 @@ function checkStage(input, trunk, index) {
     }
     const baselines = input.branches.filter((branch) => branch.baseline);
     // Doing nothing is the comparison a decision most often lacks; its absence is asked about, not refused.
-    if (!baselines.length && !input.noBaseline) {
+    if (!baselines.length && !input.noBaseline && !hasBaselineAnswer(already)) {
       notes.push('No option waits or does nothing, and noBaseline does not say why, so these options are not compared with doing nothing. Fork that option beside them, or say why it is not meaningful here.');
     }
     if (baselines.length && input.noBaseline) throw new Error('Give a baseline option or noBaseline, not both.');
@@ -281,6 +300,9 @@ function checkStage(input, trunk, index) {
   return { probability, forecastCut, forecast, notes };
 }
 
+// The relation that settles, or assumes, the Cut on whose answer a conditional forecast rests.
+const conditionOutcome = (index, cut) => (cut.conditioning ? index.relations.find((relation) => relation.kind === 'realizes_forecast' && relation.forecast_answer?.cut_id === cut.conditioning.cut_id) ?? null : null);
+
 // The premise's interval: a forecast answer spans the window (continuing past it where a narrowing does, or at its own
 // timing when that starts outside the window); a decision defaults to the moment of choice.
 function premiseInterval(input, branch) {
@@ -292,6 +314,16 @@ function premiseInterval(input, branch) {
   if (input.kind === 'counterfactual' && given.start !== input.counterfactual.at) throw new Error(`${branch.key}: the changed past starts when the past changes, at ${input.counterfactual.at}.`);
   if (given.end > input.horizon) throw new Error(`${branch.key}: the premise ends at ${given.end}, after the horizon ${input.horizon}.`);
   return given;
+}
+
+// The accepted world a premise lies in: with several, the one whose interval holds its start, then one without dates,
+// then, for a time after them, the one that ends last.
+function worldAt(roots, index, at) {
+  if (roots.length < 2) return roots;
+  const worlds = roots.map((id) => ({ id, span: index.events.get(id)?.interval ?? null }));
+  const begun = worlds.filter(({ span }) => span && span.start <= at).sort((a, b) => b.span.end - a.span.end);
+  const holding = worlds.find((world) => begun.includes(world) && world.span.end > at) ?? begun.find(({ span }) => span.end === at);
+  return [(holding ?? worlds.find(({ span }) => !span) ?? begun[0] ?? worlds[0]).id];
 }
 
 // The fork revision of one sibling: the trunk with the premise and its narrowings in the accepted world, the accepted
@@ -320,7 +352,7 @@ function forkChange(input, trunk, index, branch, marker) {
   const relations = [];
   const roots = acceptedWorldRoots(trunk);
   const reach = Math.max(input.horizon, span.end, ...branch.narrowings.map((narrowing) => narrowing.interval.end));
-  for (const rootId of roots.slice(0, 1)) {
+  for (const rootId of worldAt(roots, index, span.start)) {
     const world = index.events.get(rootId);
     if (world?.interval && world.interval.end < reach) {
       events.push({ ...structuredClone(world), interval: { start: world.interval.start, end: reach },
@@ -392,7 +424,10 @@ export async function forkStage(service, raw) {
     ...(input.kind === 'decision' && input.decision ? [input.decision.at] : []),
     ...input.branches.flatMap((branch) => [branch.premise.interval?.end ?? -Infinity, ...branch.narrowings.map((narrowing) => narrowing.interval.end)])];
   if (Math.max(...ends) > input.horizon) { shaped.push(`The horizon is extended from ${input.horizon} to ${Math.max(...ends)}, the end of what the branches assume.`); input.horizon = Math.max(...ends); }
-  const { probability, forecastCut, forecast, notes } = checkStage(input, trunk, index);
+  // Siblings can be forked one call after another: what the reply says of the stage counts the ones it already has.
+  const already = (await readBranches(service, accessScopes, input.stageId)).branches.map((branch) => branch.record)
+    .filter((record) => record.kind === input.kind && !input.branches.some((branch) => branch.key === record.key));
+  const { probability, forecastCut, forecast, notes } = checkStage(input, trunk, index, already);
   // Branch ancestry is authoritative model history, including imported and model-only branches.
   const outer = await branchesOf(service, input.trunkModelHash);
   if (outer.truncated) throw new Error('The trunk\'s branch ancestry could not be established completely; do not fork a stage with unknown conditioning.');
@@ -400,7 +435,7 @@ export async function forkStage(service, raw) {
   // Inside a branch, a forecast issued before that branch forked does not condition on its premise: multiplying the
   // two probabilities assumes they are independent, and the result says so.
   let independence = null;
-  if (parent && forecastCut) {
+  if (parent && forecastCut && conditionOutcome(index, forecastCut)?.target_event_id !== `future.${parent.stageId}.${parent.branch}.premise`) {
     const parentTrunk = await definition(service, parent.trunk);
     if ((parentTrunk.meaning_model?.normalized_cuts ?? []).some((cut) => cut.id === forecastCut.id)) {
       independence = `${forecastCut.id} was issued before branch ${parent.branch} of ${parent.stageId} forked, so it does not condition on that premise; the joint probability assumes the two are independent.`;
@@ -428,7 +463,7 @@ export async function forkStage(service, raw) {
     catch (error) { throw new Error(`Branch ${fork.branch.key} would not be a valid model, so nothing was written: ${error.message}`); }
   }
   const unnamed = probability.size && forks.every((fork) => fork.value !== null) ? round(1 - forks.reduce((sum, fork) => sum + fork.value, 0)) : null;
-  const written = [];
+  const written = [], records = [];
   for (const fork of forks) {
     const revised = await service.reviseModel({ requestId: `${input.requestId}:${fork.branch.key}`, previousModelHash: input.trunkModelHash, model: fork.successor });
     const record = {
@@ -451,6 +486,7 @@ export async function forkStage(service, raw) {
       siblings: input.branches.map((branch) => branch.key), ...(unnamed !== null ? { unnamedMass: unnamed } : {}),
       resolution: { status: 'open' }, agentId: input.agentId,
     };
+    records.push(record);
     const provenance = [PROVENANCE, `agent:${input.agentId}`, `stage:${input.stageId}`];
     const registered = await service.registerNarrativeGraph({ requestId: `${input.requestId}:${fork.branch.key}:graph`, narrativeGraph: {
       schema: 'life-sim-rust-narrative-graph/v1', id: `${GRAPH_PREFIX}${input.stageId}.${fork.branch.key}`,
@@ -472,7 +508,7 @@ export async function forkStage(service, raw) {
   return {
     schema: 'meaning-model-future-fork/v1', stageId: input.stageId, kind: input.kind, trunkModelHash: input.trunkModelHash, cutoff: input.cutoff, horizon: input.horizon,
     ...(parent ? { within: { stageId: parent.stageId, branch: parent.branch } } : {}),
-    branches: written, ...(unnamed !== null ? { unnamedMass: unnamed, unnamedMeaning: 'the forecast\'s remainder and any answers not branched: modeled in no branch' } : {}),
+    branches: written, ...(unnamed !== null ? { ...unnamedMass(records[0], [...already, ...records]), unnamedMeaning: 'the forecast\'s remainder and any answers not branched: modeled in no branch' } : {}),
     ...(later.events || later.valuePoints ? { laterRecords: later } : {}), warnings, graphMutation: true, worldMutation: true,
     nextStep: 'Continue each branch with the ordinary tools: revise its model from the branch\'s modelHash (life_model_revise, life_values_record, life_series_record, life_cause_record), rebind its graph to the new head with life_narrative_rebind, and record your reasoning in its graph with life_understanding_record. life_future_load gives a branch\'s digest and its open consequence questions; life_future_compare sets the siblings side by side. Develop every sibling, not only the striking one.',
   };
@@ -617,7 +653,7 @@ function analogues(trunk, trunkIndex, headIndex, roots, record, limit = 5) {
 
 // The questions a premise raises in its branch, each closed by modeling it or by a "sufficient here" note in the
 // branch graph that says why it does not matter here.
-function agenda({ record, trunk, trunkIndex, head, headIndex, delta, siblings, sufficient }) {
+function agenda({ record, trunk, trunkIndex, head, headIndex, delta, siblings, baselineMissing, sufficient }) {
   const items = [];
   const premise = headIndex.events.get(record.premise.eventId);
   const roots = [record.premise.eventId, ...record.narrowings.map((narrowing) => narrowing.eventId)];
@@ -666,7 +702,7 @@ function agenda({ record, trunk, trunkIndex, head, headIndex, delta, siblings, s
     if (end(life) !== null && end(life) < record.horizon) items.push({ kind: 'life-unextended', referents: [personId],
       question: `${displayName(personId)} takes part in this branch, but the model holds their life only to ${end(life)} and the branch runs to ${record.horizon}. Extend the life here (its end and the processes that go on), or say why they leave the branch.` });
   }
-  if (record.baselineMissing) items.push({ kind: 'baseline-absent', eventId: record.premise.eventId,
+  if (baselineMissing) items.push({ kind: 'baseline-absent', eventId: record.premise.eventId,
     question: 'No sibling of this option waits or does nothing, and the stage does not say why. What would happen if the choice were put off or not made? Fork that option, or say why it is not meaningful here.' });
   if (record.baseline && !record.waitsFor) items.push({ kind: 'wait-undeclared', eventId: record.premise.eventId,
     question: 'This option waits or does nothing. What would waiting let you learn that could change the choice, and by when must the choice be made? If nothing learned would change it, waiting has no value here.' });
@@ -698,7 +734,7 @@ export async function listFutures(service, raw) {
   for (const branch of branches) {
     const { record } = branch;
     if (!stages.has(record.stageId)) stages.set(record.stageId, { stageId: record.stageId, title: record.title, kind: record.kind, trunk: record.trunk, horizon: record.horizon,
-      ...(record.within ? { within: record.within } : {}), ...(record.unnamedMass !== undefined ? { unnamedMass: record.unnamedMass } : {}), branches: [] });
+      ...(record.within ? { within: record.within } : {}), ...unnamedMass(record, branches.filter((other) => other.record.stageId === record.stageId).map((other) => other.record)), branches: [] });
     const newestTrunk = typeof service.newestModelDescendant === 'function' ? service.newestModelDescendant(record.trunk.modelHash) : record.trunk.modelHash;
     stages.get(record.stageId).branches.push({ key: record.key, premise: record.premise.boundary, probability: record.probability?.value ?? null,
       ...(record.probability?.joint !== undefined ? { jointProbability: record.probability.joint } : {}), ...guessOf(record), ...(record.baseline ? { baseline: true } : {}),
@@ -717,6 +753,15 @@ async function stageBranches(service, accessScopes, stageId) {
   return branches;
 }
 
+// Siblings can be forked one after another from a trunk that moved on in between: each is measured against its own.
+function trunksOf(service, accessScopes, known = []) {
+  const indexes = new Map(known);
+  return async ({ trunk: { modelHash } }) => {
+    if (!indexes.has(modelHash)) indexes.set(modelHash, indexModel(await scopedDefinition(service, modelHash, accessScopes)));
+    return indexes.get(modelHash);
+  };
+}
+
 export async function loadFuture(service, raw) {
   bounded(raw, 'A load');
   const input = loadSchema.parse(raw);
@@ -730,12 +775,14 @@ export async function loadFuture(service, raw) {
   const trunkIndex = indexModel(trunk), headIndex = indexModel(head);
   const delta = added(trunkIndex, head, headIndex, record);
   const siblings = [];
+  const trunkOf = trunksOf(service, accessScopes, [[record.trunk.modelHash, trunkIndex]]);
   if (input.siblings) for (const sibling of branches.filter((item) => item !== branch)) {
     const siblingModel = await scopedDefinition(service, await branchHead(service, sibling), accessScopes);
-    const siblingDelta = added(trunkIndex, siblingModel, indexModel(siblingModel), sibling.record);
+    const siblingDelta = added(await trunkOf(sibling.record), siblingModel, indexModel(siblingModel), sibling.record);
     siblings.push({ key: sibling.record.key, continued: [...new Set(siblingDelta.values.map((series) => series.processId))], series: siblingDelta.series });
   }
-  const questions = agenda({ record, trunk, trunkIndex, head, headIndex, delta, siblings, sufficient: readSufficientHere(branch.view) });
+  const baselineMissing = Boolean(record.baselineMissing) && !hasBaselineAnswer(branches.map((item) => item.record));
+  const questions = agenda({ record, trunk, trunkIndex, head, headIndex, delta, siblings, baselineMissing, sufficient: readSufficientHere(branch.view) });
   const t = input.at ?? record.horizon;
   return {
     schema: 'meaning-model-future-load/v1',
@@ -752,20 +799,26 @@ export async function loadFuture(service, raw) {
       relations: delta.relations.length, cuts: delta.cuts.slice(0, 12).map((cut) => ({ cutId: cut.id, question: clip(cut.question, 100), kind: cutKind(cut) })),
     },
     values: delta.values.slice(0, 16).map((series) => ({ ...series, points: series.points.slice(0, 12), ...(series.points.length > 12 ? { morePoints: series.points.length - 12 } : {}) })),
+    ...left('moreValues', delta.values, 16),
     series: delta.series.slice(0, 16).map((series) => ({ ...series, readings: series.readings.slice(0, 12), ...(series.readings.length > 12 ? { moreReadings: series.readings.length - 12 } : {}) })),
+    ...left('moreSeries', delta.series, 16),
     people: people(headIndex, delta, record, input.people).map((personId) => personRow(head, personId, t, accessScopes)),
     agenda: questions,
     siblings: branches.filter((item) => item !== branch).map((item) => ({ key: item.record.key, probability: item.record.probability?.value ?? null, ...guessOf(item.record), ...(item.record.baseline ? { baseline: true } : {}) })),
-    ...(record.unnamedMass !== undefined ? { unnamedMass: record.unnamedMass } : {}),
+    ...unnamedMass(record, branches.map((item) => item.record)),
     nextStep: 'Answer the open questions in this branch: model the consequence (life_model_revise from headModelHash, then life_narrative_rebind), or record in this branch\'s graph why it is sufficient here (life_understanding_record, data {schema: meaning-model-sufficient/v1, kind, reason}, about the records the question names). Switch with life_future_load; set siblings side by side with life_future_compare.',
   };
 }
+
+// A shortened list says how many of its entries are not shown.
+const left = (name, list, shown) => (list.length > shown ? { [name]: list.length - shown } : {});
 
 export async function compareFutures(service, raw) {
   bounded(raw, 'A comparison');
   const input = compareSchema.parse(raw);
   const accessScopes = sortedScopes(input.accessScopes);
   let branches = await stageBranches(service, accessScopes, input.stageId);
+  const stage = branches.map((branch) => branch.record);
   if (input.branches.length) {
     const missing = input.branches.filter((name) => !branches.some((item) => item.record.key === name));
     if (missing.length) throw new Error(`Stage ${input.stageId} has no branch ${missing.join(', ')}.`);
@@ -773,26 +826,29 @@ export async function compareFutures(service, raw) {
   }
   branches.sort((a, b) => a.record.key.localeCompare(b.record.key));
   const first = branches[0].record;
-  const trunk = await scopedDefinition(service, first.trunk.modelHash, accessScopes);
-  const trunkIndex = indexModel(trunk);
+  const trunkOf = trunksOf(service, accessScopes);
+  const oneTrunk = branches.every((branch) => branch.record.trunk.modelHash === first.trunk.modelHash);
   const t = input.at ?? first.horizon;
   const read = [];
   for (const branch of branches) {
     const headHash = await branchHead(service, branch, input.heads[branch.record.key] ?? null);
     const head = await scopedDefinition(service, headHash, accessScopes);
     const headIndex = indexModel(head);
-    read.push({ branch, headHash, head, headIndex, delta: added(trunkIndex, head, headIndex, branch.record) });
+    const trunkIndex = await trunkOf(branch.record);
+    read.push({ branch, headHash, head, headIndex, trunkIndex, delta: added(trunkIndex, head, headIndex, branch.record) });
   }
   const visibleProcesses = new Set(read.flatMap((item) => item.headIndex.processList.map((process) => process.id)));
   if (input.processes.some((processId) => !visibleProcesses.has(processId))) throw new Error('A requested process is unavailable with these access scopes.');
-  const processIds = input.processes.length ? input.processes : [...new Set(read.flatMap((item) => item.delta.values.map((series) => series.processId)))].slice(0, 16);
-  const trajectories = processIds.map((processId) => ({ processId, meaning: trunkIndex.processList.find((process) => process.id === processId)?.scale?.semantic_role ?? null,
+  const followed = input.processes.length ? input.processes : [...new Set(read.flatMap((item) => item.delta.values.map((series) => series.processId)))];
+  const processIds = input.processes.length ? followed : followed.slice(0, 16);
+  const trajectories = processIds.map((processId) => ({ processId, meaning: read.flatMap((item) => item.trunkIndex.processList).find((process) => process.id === processId)?.scale?.semantic_role ?? null,
     branches: Object.fromEntries(read.map((item) => [item.branch.record.key, item.delta.values.filter((series) => series.processId === processId)
-      .map((series) => ({ holder: series.holder, points: series.points.slice(0, 12) }))])) }));
-  const continuedBy = new Map(processIds.map((processId) => [processId, read.filter((item) => item.delta.values.some((series) => series.processId === processId)).map((item) => item.branch.record.key)]));
+      .map((series) => ({ holder: series.holder, points: series.points.slice(0, 12), ...left('morePoints', series.points, 12) }))])) }));
+  // What only one sibling follows is looked for among everything followed, not only among the rows shown.
+  const continuedBy = new Map(followed.map((processId) => [processId, read.filter((item) => item.delta.values.some((series) => series.processId === processId)).map((item) => item.branch.record.key)]));
   const asymmetric = [...continuedBy.entries()].filter(([, keys]) => keys.length && keys.length < read.length)
     .map(([processId, keys]) => ({ processId, followedIn: keys, notIn: read.map((item) => item.branch.record.key).filter((name) => !keys.includes(name)) }));
-  const seriesKeys = [...new Set(read.flatMap((item) => item.delta.series.map((series) => series.key)))].slice(0, 16);
+  const seriesKeys = [...new Set(read.flatMap((item) => item.delta.series.map((series) => series.key)))];
   const series = seriesKeys.map((key) => {
     const groups = read.flatMap((item) => item.delta.series).filter((series) => series.key === key);
     const { readings, wordingDiffers, ...identity } = groups[0];
@@ -815,19 +871,19 @@ export async function compareFutures(service, raw) {
     branches: Object.fromEntries(read.map((item) => [item.branch.record.key, item.headIndex.referents.get(personId)?.lifecycle_event_id ? personRow(item.head, personId, t, accessScopes) : null])) }));
   return {
     schema: 'meaning-model-future-compare/v1', stageId: input.stageId, title: first.title, kind: first.kind, trunk: first.trunk, horizon: first.horizon, at: t,
-    branches: read.map((item) => ({ key: item.branch.record.key, premise: item.branch.record.premise.boundary, window: item.branch.record.premise.interval,
+    branches: read.map((item) => ({ key: item.branch.record.key, ...(oneTrunk ? {} : { trunk: item.branch.record.trunk }), premise: item.branch.record.premise.boundary, window: item.branch.record.premise.interval,
       narrowings: item.branch.record.narrowings.map((narrowing) => narrowing.boundary), probability: item.branch.record.probability?.value ?? null,
       ...(item.branch.record.probability?.joint !== undefined ? { jointProbability: item.branch.record.probability.joint } : {}), ...guessOf(item.branch.record),
       ...(item.branch.record.baseline ? { baseline: true, ...(item.branch.record.waitsFor ? { waitsFor: item.branch.record.waitsFor } : {}) } : {}),
       headModelHash: item.headHash, added: { events: item.delta.events.filter((event) => !isPremiseRecord(event)).length, cuts: item.delta.cuts.length,
         valuePoints: item.delta.values.reduce((sum, series) => sum + series.points.length, 0) },
       eventsHere: item.delta.events.filter((event) => !isPremiseRecord(event)).slice(0, 12).map((event) => ({ eventId: event.id, what: clip(event.boundary ?? event.id, 100), from: start(event) })) })),
-    ...(first.unnamedMass !== undefined ? { unnamedMass: first.unnamedMass } : {}),
-    trajectories,
-    series,
-    seriesAsymmetries,
+    ...unnamedMass(first, stage),
+    trajectories, ...left('moreProcesses', followed, processIds.length),
+    series: series.slice(0, 16), ...left('moreSeries', series, 16),
+    seriesAsymmetries: seriesAsymmetries.slice(0, 32), ...left('moreSeriesAsymmetries', seriesAsymmetries, 32),
     people: rows,
-    asymmetries: asymmetric,
+    asymmetries: asymmetric.slice(0, 32), ...left('moreAsymmetries', asymmetric, 32),
     underdeveloped: read.filter((item) => largest > 0 && size(item) < largest / 4).map((item) => ({ key: item.branch.record.key, size: size(item), largest,
       question: `Branch ${item.branch.record.key} holds far less than its siblings. A sibling left thin, often the one where nothing is done, makes the comparison one-sided: develop it as far as the others before comparing.` })),
     total: null,

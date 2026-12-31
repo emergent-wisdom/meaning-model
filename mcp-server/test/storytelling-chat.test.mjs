@@ -72,11 +72,12 @@ function registerRequest() {
 const scopes = ['play'];
 const motive = { id: 'fact.ana.motive', text: 'Ana took the night shifts to pay off her brother\'s debt.', at: 2005, groundedIn: ['ana.night_shifts'] };
 
-async function setup(t, overrides = {}) {
+async function setup(t, overrides = {}, alter = () => {}) {
   const service = new LifeSimulationService();
   t.after(() => service.close());
   await service.initialize();
-  const { modelHash } = await service.registerModel(registerRequest());
+  const request = registerRequest(); alter(request.model);
+  const { modelHash } = await service.registerModel(request);
   const opened = await openStoryChat(service, { requestId: 'open', chatId: 'chat.one', title: 'Night ward', modelHash,
     player: { personId: 'referent.ana' }, agentId: 'claude', startTime: 2010, book: 'chat_only', accessScopes: scopes,
     facts: [motive], knows: [{ personId: 'referent.ana', factId: motive.id, at: 2005 }], ...overrides });
@@ -144,6 +145,99 @@ test('a drawn outcome stays drawn, and a reroll cannot enter the chat', async (t
   assert.ok(after.questions.some((item) => item.kind === 'reroll-present'));
 });
 
+test('a packet shows the recorded values first and says what it leaves out', async (t) => {
+  const { service, opened } = await setup(t, {}, (model) => {
+    const mm = model.meaning_model;
+    // 13 processes nobody has read yet, each before ben.trust in the alphabet; 13 more questions about him; 21 Events ahead beside the offer.
+    for (let i = 10; i < 23; i++) {
+      model.processes.push(process_(`ben.a${i}`, `quiet process ${i}`, 'referent.ben', 0.5));
+      mm.normalized_cuts.push({ id: `cut.ben.more.${i}`, parent_event_id: 'ben.state.2008', question: `What about matter ${i}?`, unit: 'motivational attention',
+        answers: [{ key: 'some', weight: 0.5 }, { key: 'remainder', weight: 0.5 }], provenance: prov });
+    }
+    for (let i = 10; i < 31; i++) {
+      mm.events.push(event(`ben.ahead.${i}`, `Something ahead ${i}`, { start: 2010 + i / 100, end: 2010 + i / 100 + 0.001 }, { subject: 'referent.ben' }));
+      mm.event_relations.push(contains('ben.life', `ben.ahead.${i}`));
+    }
+  });
+  const packet = await prepareStoryChat(service, { graphHash: opened.graphHash, chatId: 'chat.one', worldTime: 2010, present: ['referent.ben'], accessScopes: scopes });
+  const [ben] = packet.characters;
+  assert.deepEqual([ben.values.length, ben.values[0].processId, ben.values[0].held], [12, 'ben.trust', { at: 2008, value: 0.4 }]);
+  assert.deepEqual([ben.valuesOmitted, ben.inner.length, ben.innerOmitted], [2, 12, 2]);
+  assert.deepEqual([packet.world.course.length, packet.world.courseOmitted], [20, 2]);
+  // Where nothing is left out, nothing is said.
+  const small = await setup(t);
+  const whole = await prepareStoryChat(small.service, { graphHash: small.opened.graphHash, chatId: 'chat.one', worldTime: 2010, present: ['referent.ben'], accessScopes: scopes });
+  assert.ok(!/Omitted/u.test(JSON.stringify(whole)));
+});
+
+test('a value held throughout an Event that covers the moment stands in the packet, without the Event\'s end', async (t) => {
+  const { service, opened } = await setup(t, {}, (model) => {
+    const level = (holder, value) => ({ process_id: 'ben.fatigue', holder, level: 'throughout', value, tag: 'sketch' });
+    model.processes.push(process_('ben.fatigue', 'how tired Ben is', 'referent.ben', 0.5));
+    model.value_series.push({ id: 'values.ben.fatigue~modeler', process_id: 'ben.fatigue', holder: 'modeler', points: [{ time: 2009, value: 0.2, tag: 'sketch' }, { time: 2010.5, value: 0.6, tag: 'sketch' }] });
+    model.meaning_model.events.push(event('ben.nights', 'Ben on nights, 2009.5-2011', { start: 2009.5, end: 2011 }, { subject: 'referent.ben' }, { levels: [level('modeler', 0.7), level('referent.ana', 0.13)] }));
+    model.meaning_model.event_relations.push(contains('ben.life', 'ben.nights'));
+  });
+  const held = async (worldTime) => (await prepareStoryChat(service, { graphHash: opened.graphHash, chatId: 'chat.one', worldTime, present: ['referent.ben'], accessScopes: scopes }))
+    .characters[0].values.find((item) => item.processId === 'ben.fatigue').held;
+  assert.deepEqual(await held(2010), { at: 2009.5, value: 0.7, throughout: 'Ben on nights, 2009.5-…' });
+  assert.deepEqual(await held(2010.6), { at: 2010.5, value: 0.6 }, 'a value dated inside the Event stands from its date');
+});
+
+test('only a process that is about speech counts as how someone speaks', async (t) => {
+  const { service, opened } = await setup(t, {}, (model) => {
+    model.processes = model.processes.filter((process) => process.id !== 'ben.speech_register');
+    model.processes.push(process_('ben.addiction', 'how far the addiction rules Ben', 'referent.ben', 0.3), process_('ben.contradiction', 'how much contradiction Ben bears', 'referent.ben', 0.3),
+      process_('ben.unpaid', 'how many invoices lie unpaid, how tired he is of stalking them', 'referent.ben', 0.3));
+  });
+  const packet = async () => prepareStoryChat(service, { graphHash: opened.graphHash, chatId: 'chat.one', worldTime: 2010, present: ['referent.ben'], accessScopes: scopes });
+  const [ben] = (await packet()).characters;
+  assert.deepEqual([ben.voice, ben.values.length], [[], 4]);
+  assert.ok((await packet()).questions.some((item) => item.kind === 'voice-unmodeled' && item.subject === 'referent.ben'), 'so it is asked how he speaks');
+  const other = await setup(t, {}, (model) => { model.processes.push(process_('ben.way_of_talking', 'how much Ben says', 'referent.ben', 0.3), process_('ben.dialects', 'which of two dialects he uses', 'referent.ben', 0.3), process_('benVoice', 'how loud he is', 'referent.ben', 0.3)); });
+  const spoken = await prepareStoryChat(other.service, { graphHash: other.opened.graphHash, chatId: 'chat.one', worldTime: 2010, present: ['referent.ben'], accessScopes: scopes });
+  assert.deepEqual(spoken.characters[0].voice.map((item) => item.processId).sort(), ['ben.dialects', 'ben.speech_register', 'ben.way_of_talking', 'benVoice']);
+});
+
+test('people are called by the name the model holds, and by one made from their id where it holds none', async (t) => {
+  // As life_people_record writes them (an id made from the name, the name leading the line and the life's label), and by hand.
+  const recorded = { 'person.ma-rta-o-berg': ['Märta Öberg', 'a printer'], 'person.79770291': ['李明'], 'person.ada-king': ['Ada King, Countess of Lovelace', 'who writes on the engine'], 'person.anne-marie': ['anne-marie'] };
+  const written = { 'referent.leo': 'Leo throughout his life.', 'referent.widow': 'The widow of Bergen', 'referent.ludwig': 'Ludwig van Beethoven (composer)',
+    'referent.li-bai': '李白，唐代诗人', 'referent.old-man': '一个住在河边的老人', 'referent.salma': 'سلمى، ممرضة' };
+  const { service, opened } = await setup(t, {}, (model) => {
+    const mm = model.meaning_model;
+    const add = (id, boundary, label, description) => {
+      mm.referents.push({ id, boundary, continuity_criterion: 'Same person', lifecycle_event_id: `${id}.life`, interval: null, ...meta });
+      mm.events.push(event(`${id}.life`, label, { start: 1980, end: 2030 }, { subject: id }, { description }));
+      mm.event_relations.push(contains('world', `${id}.life`));
+    };
+    for (const [id, [name, who]] of Object.entries(recorded)) { const line = who ? `${name}, ${who}` : name; add(id, line, `${name}'s life`, `The life of ${line}, from 1980 to 2030.`); }
+    for (const [id, line] of Object.entries(written)) add(id, line, 'A life', 'As the model tells it.');
+    mm.events.push(event('gathering', 'Everyone meets', { start: 2010.5, end: 2010.6 }, { subject: 'referent.ben', place: 'referent.ward', guest: 'person.ma-rta-o-berg' }));
+    mm.event_relations.push(contains('world', 'gathering'));
+  });
+  const ids = ['referent.ben', ...Object.keys(recorded), ...Object.keys(written)];
+  const packet = await prepareStoryChat(service, { graphHash: opened.graphHash, chatId: 'chat.one', worldTime: 2010, present: ids, accessScopes: scopes });
+  assert.equal(packet.userCharacter.name, 'Ana Berg');
+  assert.deepEqual(Object.fromEntries(packet.characters.map((one) => [one.personId, one.name])), { 'referent.ben': 'Ben Holm', 'person.ma-rta-o-berg': 'Märta Öberg', 'person.79770291': '李明',
+    'person.ada-king': 'Ada King, Countess of Lovelace', 'person.anne-marie': 'anne-marie', 'referent.leo': 'Leo', 'referent.widow': 'Widow', 'referent.ludwig': 'Ludwig van Beethoven',
+    'referent.li-bai': '李白', 'referent.old-man': 'Old Man', 'referent.salma': 'سلمى' }, 'in a script without capitals a line that does not go on after its first words may only describe them');
+  assert.deepEqual(packet.world.course.find((item) => item.eventId === 'gathering').people, ['Märta Öberg', 'Ward', 'Ben Holm']);
+  assert.ok(packet.questions.some((item) => item.question.startsWith('No process follows how Märta Öberg speaks')));
+  const view = await service.queryNarrativeGraph({ graphHash: opened.graphHash, mode: 'full', includeContent: true, accessScopes: scopes });
+  assert.equal(JSON.parse(view.nodes.find((node) => node.id === 'chat.one').text).player.name, 'Ana Berg');
+});
+
+test('a choice nobody has drawn stays open until its Event has ended', async (t) => {
+  const { service, opened } = await setup(t);
+  // The offer stands from 2011 to 2011.1.
+  const open = async (worldTime) => (await prepareStoryChat(service, { graphHash: opened.graphHash, chatId: 'chat.one', worldTime,
+    present: ['referent.ben'], accessScopes: scopes })).world.openChoices.map((item) => item.cutId);
+  assert.deepEqual(await open(2010.5), ['cut.ben.offer']);
+  assert.deepEqual(await open(2011.05), ['cut.ben.offer'], 'while the exchange is in it');
+  assert.deepEqual(await open(2011.2), []);
+});
+
 test('a chat branches from a story without writing into the story\'s graph', async (t) => {
   const service = new LifeSimulationService();
   t.after(() => service.close());
@@ -184,10 +278,35 @@ test('a turn is recorded once, as said, and only about a world that holds it', a
   assert.ok(view.nodes.filter((node) => node.id.startsWith('chat.one')).every((node) => node.training === 'exclude'));
 });
 
+test('the packet gives as many recent turns as asked for, also none', async (t) => {
+  const { service, opened } = await setup(t);
+  const { graphHash } = await recordStoryChat(service, turn((await recordStoryChat(service, turn(opened.graphHash, 'turn-1'))).graphHash, 'turn-2'));
+  const recent = async (count) => (await prepareStoryChat(service, { graphHash, chatId: 'chat.one', worldTime: 2010, present: ['referent.ben'], accessScopes: scopes, recent: count })).recent.map((item) => item.turn);
+  const [first, second] = await recent(6);
+  assert.deepEqual([await recent(2), await recent(1), await recent(0)], [[first, second], [second], []]);
+});
+
 test('a label hides only the numbers that could be later times in the model', () => {
   const span = { from: 1900, to: 2040 };
   assert.equal(hideLaterTimes('2014 to 2023: Dmitri and Anna', 2016, span), '2014 to …: Dmitri and Anna');
   assert.equal(hideLaterTimes('laura-feelings 2013.7 to 2017.2', 2016, span), 'laura-feelings 2013.7 to …');
   assert.equal(hideLaterTimes('Nursing and Kieran, 2013-2020.', 2016, span), 'Nursing and Kieran, 2013-….');
   assert.equal(hideLaterTimes('A band 6 nurse; 24000 pounds saved by 2015', 2016, span), 'A band 6 nurse; 24000 pounds saved by 2015');
+});
+
+test('a label hides later times before year zero too, and a dash stays a dash', () => {
+  const rome = { from: -100, to: 14 };
+  assert.equal(hideLaterTimes('The campaign, -58 to -44', -50, rome), 'The campaign, -58 to …');
+  assert.equal(hideLaterTimes('The campaign, −58 to −44.5', -50, rome), 'The campaign, −58 to …');
+  assert.equal(hideLaterTimes('Consul (-59), then the war', -50, rome), 'Consul (-59), then the war');
+  assert.equal(hideLaterTimes('Augustus -27-14', -50, rome), 'Augustus …-…');
+  // Where the model has no such time, the sign is a dash before a year, and the year is hidden as before.
+  assert.equal(hideLaterTimes('Nursing -2020', 2016, { from: 1900, to: 2040 }), 'Nursing -…');
+  assert.equal(hideLaterTimes('Nursing 2013-2020', 2016, { from: -100, to: 2040 }), 'Nursing 2013-…');
+  // Right after a number it is a dash too, also in a model that has both years.
+  const long = { from: -3000, to: 2030 };
+  assert.equal(hideLaterTimes('World War I, 1914 -1918', 1915, long), 'World War I, 1914 -…');
+  assert.equal(hideLaterTimes('The ward (1914)-1918', 1915, long), 'The ward (1914)-…');
+  assert.equal(hideLaterTimes('The campaign, -58 to -44', 1915, long), 'The campaign, -58 to -44');
+  assert.equal(hideLaterTimes('The campaign, -58 to -44', -50, long), 'The campaign, -58 to …');
 });

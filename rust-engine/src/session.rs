@@ -44,7 +44,9 @@ use crate::model::world::{WorldHead, WorldRevision, WorldRevisionSpec};
 use crate::profiles::ProfileCompilationRequest;
 use crate::session::model_store::ModelStore;
 use crate::session::operation::MachineOperation;
-use crate::session::persistence::{persist_sqlite_changes, write_seals, PersistenceFailure};
+use crate::session::persistence::{
+    holds_a_session, persist_sqlite_changes, write_seals, PersistenceFailure,
+};
 use crate::{error, EngineResult, ErrorBody, ResponseEnvelope};
 use store_rows::{
     MaterializedCache, ModelHeader, NarrativeHeader, RowCache, SealKind, SealRef, SnapshotStore,
@@ -361,15 +363,16 @@ pub struct MachineSession {
 }
 
 impl MachineSession {
-    /// Opens a single-writer durable session. If the path does not exist, the
-    /// first successful mutation creates it. An existing file's unsealed revisions
-    /// are validated and, if writable, sealed to make later opens cheaper.
+    /// Opens a single-writer durable session. If the path does not exist, or
+    /// holds a database without a single table, the first successful mutation
+    /// writes it. An existing file's unsealed revisions are validated and, if
+    /// writable, sealed to make later opens cheaper.
     pub fn with_state_file(path: impl Into<PathBuf>) -> EngineResult<Self> {
         let path = path.into();
         if path.as_os_str().is_empty() {
             return Err(error("state file path must be nonempty"));
         }
-        if !path.exists() {
+        if !holds_a_session(&path) {
             return Ok(Self {
                 state_file: Some(path),
                 ..Self::default()
@@ -390,6 +393,15 @@ impl MachineSession {
         Ok(session)
     }
 
+    /// A session for `audit_store` alone. It has not opened the file: nothing in it is trusted, and nothing sealed,
+    /// before the audit reads it, so the audit also answers for a file that no longer opens.
+    pub fn for_store_audit(path: impl Into<PathBuf>) -> Self {
+        Self {
+            state_file: Some(path.into()),
+            ..Self::default()
+        }
+    }
+
     /// The state file of a durable session.
     pub fn state_file(&self) -> Option<&Path> {
         self.state_file.as_deref()
@@ -408,7 +420,7 @@ impl MachineSession {
     /// left as it was, unwritten changes included.
     fn discard_unwritten_changes(&mut self) -> EngineResult<()> {
         match self.state_file.clone() {
-            Some(path) if path.exists() => self.reload_from_sqlite(),
+            Some(path) if holds_a_session(&path) => self.reload_from_sqlite(),
             Some(path) => {
                 *self = Self {
                     state_file: Some(path),
@@ -588,8 +600,12 @@ impl MachineSession {
 /// as the error: input that is not JSON, or a machine command whose fields do not parse, as `invalid_json`; any
 /// other operation by the legacy registry commands.
 fn read_machine_command(input: &str) -> Result<MachineCommand, ResponseEnvelope> {
-    let probe = serde_json::from_str::<serde_json::Value>(input)
-        .map_err(|cause| answer(None, Err(machine_error("invalid_json", cause.to_string()))))?;
+    let probe = serde_json::from_str::<serde_json::Value>(input).map_err(|cause| {
+        answer(
+            request_named_in(input),
+            Err(machine_error("invalid_json", cause.to_string())),
+        )
+    })?;
     let names_machine_operation = probe
         .get("operation")
         .and_then(serde_json::Value::as_str)
@@ -613,6 +629,18 @@ fn read_machine_command(input: &str) -> Result<MachineCommand, ResponseEnvelope>
             Err(machine_error("invalid_json", cause.to_string())),
         )
     })
+}
+
+/// The request that an unreadable command names. What makes it unreadable, a value nested too deep or half of a
+/// character, is passed over here; a command that is not whole names none.
+fn request_named_in(input: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Named {
+        request_id: String,
+    }
+    serde_json::from_str::<Named>(input)
+        .ok()
+        .map(|named| named.request_id)
 }
 
 /// The response to a command: its result, or its error's code and message.

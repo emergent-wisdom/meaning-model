@@ -25,8 +25,8 @@ use crate::model::definition::{
     TriggerFiring,
 };
 use crate::model::query::{
-    transition_identity, InterventionApplication, ModelTransitionSpec, ResolutionPrecedence,
-    TimeDirection,
+    aligned, as_written, transition_identity, InterventionApplication, ModelTransitionSpec,
+    ResolutionPrecedence, TimeDirection,
 };
 use crate::model::randomness::{
     master_key, normal_draws, random_draw, ModelRandomness, RandomnessPolicy,
@@ -447,6 +447,43 @@ fn apply_exact_state_laws(
     Ok(())
 }
 
+/// Rolls a new query, with each intervention on the step it is written at. A law may set the same process in that step,
+/// which only the roll shows, so a query refused this way is rolled with only the interventions at its end moved, and
+/// then as it is written: no roll is refused for being aligned. A stored candidate is replayed as it was rolled, with
+/// `roll_model_transition`.
+pub(crate) fn roll_new_query(
+    model: &CompiledModel,
+    parent: &WorldHead,
+    query: ModelTransitionSpec,
+) -> EngineResult<ModelRollResult> {
+    let mut forms = vec![aligned(&query, false), aligned(&query, true)];
+    forms.dedup();
+    for form in forms {
+        if form != query {
+            if let Ok(result) = roll_model_transition(model, parent, form) {
+                return Ok(result);
+            }
+        }
+    }
+    roll_model_transition(model, parent, query)
+}
+
+/// Rolls a stored query again, at another roll index. Then a law may set a process in the very step an intervention was
+/// moved into, or the intervention may fail there. The query is rolled as it was written instead, as a new one is: a
+/// candidate that was rolled can be rolled again.
+pub(crate) fn roll_stored_query(
+    model: &CompiledModel,
+    parent: &WorldHead,
+    query: ModelTransitionSpec,
+) -> EngineResult<ModelRollResult> {
+    let written = as_written(&query);
+    let moved = written != query;
+    match roll_model_transition(model, parent, query) {
+        Err(refused) if moved => roll_model_transition(model, parent, written).map_err(|_| refused),
+        rolled => rolled,
+    }
+}
+
 pub fn roll_model_transition(
     model: &CompiledModel,
     parent: &WorldHead,
@@ -477,7 +514,7 @@ pub fn roll_model_transition(
     let mut draws = Vec::new();
     let mut activated_ever = BTreeSet::new();
     let mut threshold_previous = BTreeMap::new();
-    for law in &model.laws {
+    for law in model.laws.iter().filter(|law| law.enabled) {
         if let LawOperator::Occurrence {
             trigger:
                 OccurrenceTrigger::Threshold {
@@ -779,7 +816,8 @@ pub fn roll_model_transition(
             });
         }
     }
-    debug_assert_eq!(intervention_index, scheduled_interventions.len());
+    // An intervention is left over only where a query is rolled as it was written, with one just after the last boundary
+    // (`roll_new_query`).
     debug_assert_eq!(observation_index, query.observations.len());
 
     // Backward reconstruction remains causal at the reconstructed time: later

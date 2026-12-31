@@ -332,8 +332,10 @@ Take concrete cases and send each to the dimension it belongs to. The paper uses
 world-history construction froze 142 real claims before it carved.
 That example is a methodological illustration, not an independent validation: the modeler wrote the sample knowing
 the defects it was meant to expose. Use cases selected independently when testing a carve's generality.
-- **A case with no home** shows a missing dimension.
-- **A case with two homes** shows two dimensions that are not independent.
+- **A case with no home** may show a missing dimension, or lie outside the range the frame claims.
+- **A case that belongs equally to two homes** may show two dimensions that are not independent. If the two cannot
+  vary or fail separately, merge them or redraw the line between them. If they can, keep one record for the case,
+  linked to both, and count it once in any sum.
 
 Freeze the sample before carving, so the carve cannot be fitted to it.
 

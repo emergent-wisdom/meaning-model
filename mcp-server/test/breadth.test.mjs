@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { breadthCheck, breadthLine } from '../src/breadth.mjs';
-import { breadthChange } from '../src/breadth-record.mjs';
+import { breadthChange, breadthRecordSchema } from '../src/breadth-record.mjs';
 import { questionModel } from '../src/model-questions.mjs';
 import { valuesReport } from '../src/values-record.mjs';
 
@@ -70,6 +70,20 @@ test('a remainder at 15% or more asks what is in it, by its key; a smaller one a
   const check = breadthCheck(m);
   assert.deepEqual(check.ranked.map((item) => [item.candidate, item.share, item.readings]), [['remainder:deaths:other_epidemics', 0.42, 2]]);
   assert.equal(breadthLine(check), 'Breadth check: what is in "Measles and typhus", up to 42% of "What are the deaths made of?" across 2 readings? Divide it with a conditioned series (life_series_record with conditionedOn), or record why with life_breadth_record (candidate "remainder:deaths:other_epidemics"), so it is not asked again until the evidence grows.');
+});
+
+test('a remainder divided by a conditioned Cut in every reading is not asked about again; its answer can still be recorded', () => {
+  const cut = (id, answers, extra = {}) => ({ id, parent_event_id: 'e', question: 'What are the deaths made of?', unit: 'share of deaths', answers, provenance: ['x'], ...extra });
+  const opening = (id, cut_id) => cut(id, [{ key: 'measles', weight: 0.6 }, { key: 'typhus', weight: 0.4 }], { question: 'What are the other epidemics?', conditioning: { cut_id, answer_key: 'other_epidemics' } });
+  const reading = (id, weight) => cut(id, [{ key: 'smallpox', weight: 1 - weight }, { key: 'other_epidemics', weight }]);
+  const readings = [reading('cut.series.deaths.a', 0.42), reading('cut.series.deaths.b', 0.3)];
+  const check = (...openings) => breadthCheck(model({ events: [event('e', 'The epidemic', { names: ['p.war'] })], normalized_cuts: [...readings, ...openings] }));
+  const asked = (...openings) => check(...openings).ranked.map((item) => [item.candidate, item.readings]);
+  assert.deepEqual(asked(opening('cut.series.which.a', 'cut.series.deaths.a')), [['remainder:deaths:other_epidemics', 2]], 'one reading of the two still says nothing of what is in it');
+  const both = [opening('cut.series.which.a', 'cut.series.deaths.a'), opening('cut.series.which.b', 'cut.series.deaths.b')];
+  assert.deepEqual(asked(...both), []);
+  assert.equal(check(...both).all.get('remainder:deaths:other_epidemics').share, 0.42, 'the evidence an answer is recorded with');
+  assert.deepEqual(asked(both[0], { ...both[1], withdrawn: { reason: 'Read again.', superseded_by: [] } }), [['remainder:deaths:other_epidemics', 2]], 'a withdrawn Cut opens nothing');
 });
 
 test('a carve whose completeness did not pass asks what has no home among its parts', () => {
@@ -139,6 +153,21 @@ test('in a scope that hides a process, the check names no hidden process and an 
   assert.equal(JSON.stringify(valuesReport(read)).includes('p.states'), false);
   assert.ok(JSON.stringify(questionModel(named, ['secret']).meaning_model.concepts).includes('Followed with p.states'), 'the answer reads whole where the process is visible');
   assert.equal(check.ranked.some((item) => item.candidate === 'events:imp.war'), false);
+});
+
+test('a key the check gives is a key the answer takes, also where the id in it has a space', () => {
+  const m = model({ events: [event('the great fire', 'The great fire'), ...['a', 'b', 'c'].map((id) => event(id, `${id} burns`))], event_relations: [contains('the great fire', 'a')],
+    importance_scales: [scale('town life', 'Everyone in the town')], event_importance: [judge('b', 'town life', 'top')],
+    normalized_cuts: [{ id: 'cut of losses', parent_event_id: 'c', question: 'What burned?', unit: 'share', answers: [{ key: 'homes', weight: 0.6 }, { key: 'other', weight: 0.4 }], provenance: ['x'] }],
+    abstract_cuts: [{ id: 'carve of the town', parent_concept_id: 'c.town', provenance: ['completeness fail: nothing for the harbour'] }] });
+  const given = breadthCheck(m).ranked.map((item) => item.candidate);
+  assert.deepEqual([...given].sort(), ['events:town life', 'events:within:the great fire', 'events:world', 'gap:carve of the town', 'remainder:cut of losses:other']);
+  const answer = (candidate) => ({ requestId: 'r', previousModelHash: 'a'.repeat(64), holder: 'm', tag: 'inferred', candidate, answer: 'not_modeled', concept: { label: 'What burned' }, reason: 'One night.' });
+  assert.deepEqual(given.filter((candidate) => !breadthRecordSchema.safeParse(answer(candidate)).success), []);
+  const after = (candidate) => { const next = structuredClone(m); next.meaning_model.concepts.push(...breadthChange(m, answer(candidate)).change.upsert.concepts); return breadthCheck(next).ranked; };
+  for (const candidate of given) assert.equal(after(candidate).some((item) => item.candidate === candidate), false, `${candidate} is not asked again`);
+  assert.equal(breadthRecordSchema.safeParse(answer('the great fire')).success, false, 'what the check never gives is still not a key');
+  assert.equal(breadthRecordSchema.safeParse({ ...answer(given[0]), answer: 'modeled', process: 'økonomi.brød' }).success, true, 'the process that follows it is one the model has, under the id it has');
 });
 
 test('the values report carries the breadth check: its line on the same rule as the deepen line, its top ten in the data', () => {

@@ -16,6 +16,7 @@
 // two Events or quantities (or 0.05 of a share), the deepen check's rule, so one more Event in a small group is not enough.
 import { worldEvents } from './world-events.mjs';
 import { BREADTH_ANSWER_LINE, BREADTH_CANDIDATE_LINE, BREADTH_SIGNALS_LINE, FOLLOWED_LINE } from './carve-lines.mjs';
+import { textStart } from './paging.mjs';
 
 const RANK_WEIGHT = [0, 8, 4, 2];
 const weightOf = (rank) => (Number.isFinite(rank) ? (RANK_WEIGHT[rank] ?? 1) : 1);
@@ -29,7 +30,7 @@ const REMAINDER_SHARE = 0.15;
 const WHOLE = 0.8;
 const ANSWERS = Object.freeze(['linked', 'modeled', 'not_modeled']);
 export { ANSWERS as BREADTH_ANSWERS };
-const short = (text, length = 60) => { const flat = String(text ?? '').replace(/\s+/gu, ' ').trim().replace(/\.$/u, ''); return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat; };
+const short = (text, length = 60) => { const flat = String(text ?? '').replace(/\s+/gu, ' ').trim().replace(/\.$/u, ''); return flat.length > length ? `${textStart(flat, length - 1)}…` : flat; };
 
 // The answers recorded so far, by candidate: the concept that holds each, its answer, the signals it was given with and
 // the process that follows it. A later answer to the same candidate replaces an earlier one.
@@ -115,7 +116,10 @@ export function breadthCheck(model, { label = (id) => id } = {}) {
       base: Math.log2(1 + weight) + (quantities.length ? 2 : 0) + (followed.length ? 1 : 0) });
   }
   // Remainders, by series (or by Cut): the largest share, and the shares weighed by the Event each Cut sits in.
+  // One that a conditioned Cut divides in every reading has been asked what is in it, and answered in the model.
   const remainders = new Map();
+  const divided = new Set((mm.normalized_cuts ?? []).filter((cut) => !cut.withdrawn && cut.conditioning).map(({ conditioning }) => JSON.stringify([conditioning.cut_id, conditioning.answer_key])));
+  const undivided = new Set();
   for (const cut of mm.normalized_cuts ?? []) {
     if (cut.withdrawn) continue;
     for (const answer of cut.answers ?? []) {
@@ -125,6 +129,7 @@ export function breadthCheck(model, { label = (id) => id } = {}) {
       const item = remainders.get(key) ?? { candidate: key, kind: 'remainder', question: short(cut.question, 80), answer: short(answer.meaning ?? answer.key, 60), share: 0, readings: 0, weight: 0, cut: cut.id };
       item.share = Math.max(item.share, Number(answer.weight.toFixed(3))); item.readings += 1; item.weight += answer.weight * weightOf(best(cut.parent_event_id));
       remainders.set(key, item);
+      if (!divided.has(JSON.stringify([cut.id, answer.key]))) undivided.add(key);
     }
   }
   for (const item of remainders.values()) candidates.push({ ...item, weight: Number(item.weight.toFixed(2)), base: Math.log2(1 + item.weight) });
@@ -141,6 +146,7 @@ export function breadthCheck(model, { label = (id) => id } = {}) {
   for (const item of candidates) {
     const before = answers.get(item.candidate);
     if (before && !grown(item, before.signals)) continue;
+    if (item.kind === 'remainder' && !undivided.has(item.candidate)) continue;
     const { base, ...rest } = item;
     ranked.push({ ...rest, score: Number((base + (before ? 0 : 1)).toFixed(2)), ...(before ? { answeredBefore: before.answer } : {}) });
   }

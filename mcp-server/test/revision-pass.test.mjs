@@ -7,13 +7,13 @@ import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { dividedFurther, wholeWithParts } from './helpers/taken-further.mjs';
 import { answerAreas } from './areas-helper.mjs';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { availableAddons, toolAllowedOnSurface } from '../src/addon-config.mjs';
 import { firstWrite } from '../src/first-write.mjs';
-import { peopleWait, readerPacket, revisionPassDescription, revisionPassSchema } from '../src/revision-pass.mjs';
+import { checkSummary, flaggedLine, partsCompared, peopleWait, readerPacket, revisionPass, revisionPassDescription, revisionPassSchema } from '../src/revision-pass.mjs';
 import { peopleStanding } from '../src/coverage.mjs';
 import { completeLife, lifeModel } from './helpers/a-life.mjs';
 
@@ -107,6 +107,47 @@ test('the description opens with what the pass is and says the tool starts no re
   assert.match(revisionPassDescription, /^Run one simulation-first revision pass on a whole draft: fresh readers read it, the world model beneath it is deepened first and checked against the graph, then the text is revised from both\./u);
   assert.match(revisionPassDescription, /The tool starts no reader itself and judges nothing/u);
   assert.ok(revisionPassDescription.length <= 2048, `the description is ${revisionPassDescription.length} characters, within what a client keeps`);
+});
+
+test('what the check found is said in full, though the reply lists only the first of each kind', () => {
+  const list = (count, id) => Array.from({ length: count }, (_, index) => ({ nodeId: `${id}.${index}` }));
+  const summary = checkSummary({ toCheck: 77, changed: { retimed: list(40, 'event') }, passages: list(40, 'passage'), notes: list(15, 'note'), draws: [], later: [],
+    counts: { retimed: 60, passages: 62, notes: 15 }, nextStep: 'Next.' });
+  assert.deepEqual([summary.affectedPassages.length, summary.affectedNotes.length], [20, 12]);
+  assert.deepEqual(summary.affected, { passages: 62, notes: 15, draws: 0, laterEvents: 0 });
+  assert.equal(summary.changed.events, 60);
+  assert.equal(flaggedLine(summary, 'a'.repeat(64)), `Start with the first 20 of 62 passages and the first 12 of 15 notes that life_revision_check flagged from your model changes. life_revision_check with fromModelHash ${'a'.repeat(64)} and limit 200 lists more of them.`);
+  // With nothing left out the line is as short as it was.
+  const few = checkSummary({ toCheck: 3, passages: list(2, 'passage'), notes: list(1, 'note'), counts: { passages: 2, notes: 1 } });
+  assert.equal(flaggedLine(few, 'a'.repeat(64)), 'Start with the 2 passages and 1 note that life_revision_check flagged from your model changes.');
+});
+
+test('a part that only moved, or took another number, is neither changed nor gone', () => {
+  const parts = (...items) => items.map(([part, sha256]) => ({ part, words: 1, sha256 }));
+  const before = parts(['01-fire', 'f'], ['02-away', 'a'], ['03-home', 'h']);
+  // The last part comes first now, and its text is the same.
+  assert.deepEqual(partsCompared(before, parts(['01-home', 'h'], ['02-fire', 'f'], ['03-away', 'a'])), { changed: [], gone: [] });
+  // A new part before the others renumbers them: it alone is a change.
+  assert.deepEqual(partsCompared(before, parts(['01-road', 'r'], ['02-fire', 'f'], ['03-away', 'a'], ['04-home', 'h'])), { changed: ['01-road'], gone: [] });
+  // One part edited where it stands, one gone, one moved up.
+  assert.deepEqual(partsCompared(before, parts(['01-fire', 'f2'], ['02-home', 'h'])), { changed: ['01-fire'], gone: ['02-away'] });
+  // Two parts with the same text are two parts: a third is new, and one of two can go.
+  const twins = parts(['01-letter', 'l'], ['02-letter', 'l']);
+  assert.deepEqual(partsCompared(twins, parts(['01-letter', 'l'], ['02-letter', 'l'], ['03-letter', 'l'])), { changed: ['03-letter'], gone: [] });
+  assert.deepEqual(partsCompared(twins, parts(['01-letter', 'l'])), { changed: [], gone: ['02-letter'] });
+});
+
+test('the folder of a pass can be reached through a link', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'revision-pass-link-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'real'));
+  try { await symlink(join(root, 'real'), join(root, 'link'), 'dir'); }
+  catch (error) { if (process.platform === 'win32' && error.code === 'EPERM') return; throw error; }
+  const service = { queryNarrativeGraph: async () => { throw new Error('the graph is read next'); } };
+  const open = (...folder) => revisionPass(service, { step: 'open', graphHash: 'a'.repeat(64), folder: join(root, ...folder), requestId: 'pass', holder: 'writer' });
+  await assert.rejects(open('link'), /the graph is read next/u);
+  await assert.rejects(open('link', 'pass'), /the graph is read next/u);
+  assert.deepEqual(await readdir(join(root, 'real')), ['pass']);
 });
 
 test('through the real server: without the add-on the tool is not offered and the saved work says nothing of revision passes', async (t) => {

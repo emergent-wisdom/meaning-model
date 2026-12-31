@@ -154,6 +154,103 @@ test('a sufficiency note covers its whole kind only when it is about a document 
   assert.equal(await ask(graph([note('note.all')], [{ source: { kind: 'node', node_id: 'note.all' }, target: { kind: 'node', node_id: 'doc' }, relation: 'about' }])), false);
 });
 
+// The questions of a small model read with notes that each say "sufficient here" about records of it, or about the root.
+const enoughAbout = (kind, records, id = `note.${kind}`) => ({ node: { id, node_type: 'understanding.note', text: JSON.stringify({ data: { schema: SUFFICIENT_SCHEMA, kind, reason: 'Enough here.' } }) },
+  edges: records.map((record) => ({ source: { kind: 'node', node_id: id }, target: Array.isArray(record) ? { kind: 'anchor', anchor_kind: record[0], anchor_id: record[1] } : { kind: 'node', node_id: record }, relation: 'about' })) });
+const readWith = (small, notes, more = {}) => readOpenQuestions({ inspectModel: async () => ({ model: small }), queryNarrativeGraph: async () => graph(notes.map(({ node }) => node), notes.flatMap(({ edges }) => edges)) },
+  { modelHash: 'a'.repeat(64), graphHash: 'b'.repeat(64), limit: 60, ...more });
+const askedOf = (small, ...notes) => readWith(small, notes);
+const ofKind = (open, kind) => open.questions.filter((item) => item.kind === kind);
+
+test('a note about one process leaves a question that only counts the processes standing, and the questions readable', async () => {
+  const processes = Array.from({ length: 12 }, (_, i) => ({ id: `p.${i}` }));
+  const reading = (i) => ({ id: `lens.gift.${i}`, parent_event_id: 'visit', question: 'What does this visit read as?', unit: 'reading allocation', answers: [{ key: 'gift', weight: 0.9 }, { key: 'remainder', weight: 0.1 }] });
+  for (const [kind, small] of [['structure-flat', { processes, meaning_model: {} }],
+    ['dependencies-missing', { processes, decomposition: [{ id: 'd.1', parent: 'p.0', child: 'p.1', kind: 'functional_refinement' }], meaning_model: {} }],
+    ['readings-over-processes', { processes: processes.slice(0, 1), meaning_model: { events: [{ id: 'visit', boundary: 'A visit', interval: at(1840) }], normalized_cuts: Array.from({ length: 25 }, (_, i) => reading(i)) } }]]) {
+    assert.equal(ofKind(await askedOf(small), kind).length, 1, kind);
+    assert.equal(ofKind(await askedOf(small, enoughAbout(kind, [['process', 'p.0']])), kind).length, 1, kind);
+  }
+});
+
+// Ana's model with a sale that two Events led to, a carter who takes part in both, and a Cut on the sale nobody described.
+function sold() {
+  const small = structuredClone(model); const mm = small.meaning_model;
+  mm.referents.push({ id: 'carter', boundary: 'A carter' });
+  mm.events.push(...[['flood', 2010], ['loan', 2011], ['sale', 2012]].map(([id, year]) => ({ id, boundary: `The ${id}`, interval: at(year) })));
+  mm.event_relations.push(...['flood', 'loan'].map((id) => ({ kind: 'causes', source_event_id: id, target_event_id: 'sale' })));
+  mm.event_referent_bindings = ['flood', 'loan'].map((id) => ({ binding_type: 'participant', referent_id: 'carter', target: { kind: 'event', event_id: id } }));
+  mm.normalized_cuts.push({ id: 'cut.price', parent_event_id: 'sale', question: 'What does the price cover?', unit: 'share of the price', answers: [{ key: 'land', weight: 0.9 }, { key: 'remainder', weight: 0.1 }] });
+  return small;
+}
+
+test('a note about the records a question concerns answers it, whichever way the question names them', async () => {
+  const events = ['ana.a', 'ana.b', 'flood', 'loan', 'sale'].map((id) => ['event', id]);
+  for (const [kind, records] of [['causes-unweighed', [['event', 'sale']]], ['event-undescribed', [['event', 'sale']]], ['secondary-without-life', [['referent', 'carter']]], ['place-missing', events]]) {
+    assert.equal(ofKind(await askedOf(sold()), kind).length, 1, kind);
+    const answered = await askedOf(sold(), enoughAbout(kind, records));
+    assert.equal(ofKind(answered, kind).length, 0, kind);
+    assert.equal(answered.sufficientHere, 1, kind);
+    assert.equal(ofKind(await askedOf(sold(), enoughAbout(kind, [['event', 'ana.life']])), kind).length, 1, `${kind}: a note about another record leaves it open`);
+  }
+});
+
+test('questions answered by a note make room for the next one of a kind that is asked a few at a time', async () => {
+  const five = sold(); const mm = five.meaning_model; const kind = 'causes-unweighed';
+  const sales = ['sale', 'sale.2', 'sale.3', 'sale.4', 'sale.5'];
+  for (const id of sales.slice(1)) {
+    mm.events.push({ id, boundary: `The ${id}`, interval: at(2012) });
+    mm.event_relations.push(...['flood', 'loan'].map((source) => ({ kind: 'causes', source_event_id: source, target_event_id: id })));
+  }
+  assert.deepEqual(ofKind(await askedOf(five), kind).map((item) => item.event), sales.slice(0, 4));
+  const answered = await askedOf(five, enoughAbout(kind, sales.slice(0, 4).map((id) => ['event', id])));
+  assert.deepEqual([ofKind(answered, kind).map((item) => item.event), answered.sufficientHere], [['sale.5'], 4]);
+});
+
+test('the question where the understanding is kept stops for a note about the root, like every other kind', async () => {
+  const changed = { ...sold(), revision: { number: 3 } }; const kind = 'understanding-outside';
+  assert.equal((await askedOf(changed)).questions[0].kind, kind);
+  const answered = await askedOf(changed, enoughAbout(kind, ['doc']));
+  assert.equal(ofKind(answered, kind).length, 0);
+  assert.equal(answered.counts[kind], undefined);
+  assert.equal((await askedOf(changed, enoughAbout('place-missing', ['doc']))).questions[0].kind, kind, 'a note for another kind does not');
+});
+
+// A town where everything is wanting twice: two of each record that one question lists.
+function town() {
+  const event = (id, year, extra = {}) => ({ id, boundary: `The ${id}`, interval: at(year), ...extra });
+  return { processes: ['price.coal', 'price.grain', 'road', 'well', 'mill', 'market'].map((id) => ({ id, value_type: { kind: 'scalar' } })),
+    value_series: ['price.coal', 'price.grain'].map((process_id) => ({ process_id, points: [{ time: 1810, value: 1 }, { time: 1820, value: 5 }] })),
+    meaning_model: { events: [event('vote', 1812), event('strike', 1814), ...[1, 2].map((n) => event(`fair.${n}`, 1814 + n, { process_ids: ['mill', 'market'] }))],
+      normalized_cuts: ['vote', 'strike'].map((id) => ({ id: `cut.${id}`, unit: 'decision', parent_event_id: id, question: `What does the ${id} settle?`, answers: [{ key: 'yes', weight: 0.6 }, { key: 'remainder', weight: 0.4 }] })) } };
+}
+
+test('a note about one of the records a question lists leaves the question open for the others', async () => {
+  for (const [kind, type, field, [noted, other]] of [['process-unmoved', 'process', 'processes', ['price.coal', 'price.grain']], ['process-unobserved', 'process', 'processes', ['road', 'well']],
+    ['driver-undivided', 'process', 'processes', ['market', 'mill']], ['decision-undrawn', 'normalized_cut', 'cuts', ['cut.vote', 'cut.strike']], ['weights-unestimated', 'normalized_cut', 'cuts', ['cut.vote', 'cut.strike']],
+    ['place-missing', 'event', 'eventIds', ['vote', 'strike']], ['event-undescribed', 'event', 'eventIds', ['vote', 'strike']]]) {
+    assert.deepEqual(ofKind(await askedOf(town()), kind).map((item) => item[field]), [[noted, other]], kind);
+    const [left] = ofKind(await askedOf(town(), enoughAbout(kind, [[type, noted]])), kind);
+    assert.deepEqual(left?.[field], [other], kind);
+    assert.ok(!left.question.includes(noted) && left.question.includes(other.replace('cut.', '')), `${kind}: ${left.question}`);
+    // Every record noted, in one note or in several: the question is answered, and counted once as before.
+    const answered = await askedOf(town(), enoughAbout(kind, [[type, noted]], 'note.one'), enoughAbout(kind, [[type, other]], 'note.other'));
+    assert.deepEqual([ofKind(answered, kind).length, answered.sufficientHere], [0, 1], kind);
+  }
+});
+
+test('a note about one of several secondary people leaves their shared question open for the others', async () => {
+  const two = structuredClone(model); const mm = two.meaning_model;
+  mm.referents.push({ id: 'person.bo', boundary: 'Bo Lind, a clerk', lifecycle_event_id: 'bo.life' });
+  mm.events.push({ id: 'bo.life', boundary: 'Bo\'s life', interval: at(1975, 2030), participants: { subject: 'person.bo' } });
+  const people = ['person.ana', 'person.bo'].map((id) => ({ id, principal: false })); const kind = 'periods-missing';
+  assert.deepEqual(ofKind(await readWith(two, [], { people }), kind).map((item) => item.subject), [['person.ana', 'person.bo']]);
+  const [left] = ofKind(await readWith(two, [enoughAbout(kind, [['referent', 'person.ana']])], { people }), kind);
+  assert.equal(left?.subject, 'person.bo');
+  const answered = await readWith(two, [enoughAbout(kind, [['referent', 'person.ana'], ['referent', 'person.bo']])], { people });
+  assert.deepEqual([ofKind(answered, kind).length, answered.sufficientHere], [0, 1]);
+});
+
 test('a record of thoughts that uses no exploration kinds is asked to read itself, in its own scope', async () => {
   const ask = (nodes, edges = []) => readOpenQuestions(service(graph(nodes, edges)), { modelHash: 'a'.repeat(64), graphHash: 'b'.repeat(64), limit: 60 });
   const contained = (ids) => ids.map((id) => ({ source: { kind: 'node', node_id: 'doc' }, target: { kind: 'node', node_id: id }, family: 'structural', relation: 'contains' }));
@@ -179,4 +276,44 @@ test('a record of thoughts that uses no exploration kinds is asked to read itsel
     [{ source: { kind: 'node', node_id: 'note.enough' }, target: { kind: 'node', node_id: 'book.a' }, relation: 'about' }]);
   assert.deepEqual(two.questions.filter((item) => item.kind === 'understanding-forward-missing').map((item) => item.storyRootId), ['book.b'],
     'sufficient here about one book does not silence another');
+});
+
+test('a process recorded as a person\'s is left to the questions about them: no driver of the world, whatever its id', async () => {
+  const small = structuredClone(model);
+  small.processes = [{ id: 'debt', value_type: { kind: 'scalar' }, scale: { subject_referent_id: 'person.ana' } }, { id: 'mill', value_type: { kind: 'scalar' } }];
+  small.meaning_model.events.push(...[2010, 2012].map((year) => ({ id: `fair.${year}`, boundary: `The fair of ${year}`, interval: at(year), process_ids: ['debt', 'mill'] })));
+  assert.deepEqual(ofKind(await askedOf(small), 'driver-undivided').map((item) => item.processes), [['mill']]);
+});
+
+test('no Event is asked to move an age: the processes no Event moves are those that need one', async () => {
+  const small = structuredClone(model); const points = [{ time: 1980, value: 0 }, { time: 2030, value: 50 }];
+  small.processes = [{ id: 'person.ana.life', value_type: { kind: 'scalar' }, scale: { subject_referent_id: 'person.ana', person_part: 'life' } }, { id: 'price.grain', value_type: { kind: 'scalar' } }];
+  small.value_series = small.processes.map(({ id }) => ({ process_id: id, points }));
+  assert.deepEqual(ofKind(await askedOf(small), 'process-unmoved').map((item) => item.processes), [['price.grain']]);
+});
+
+test('what answers the review of areas is not a concept the Events are instances of, until something realizes it', async () => {
+  const harvests = structuredClone(model); const mm = harvests.meaning_model; const kind = 'concepts-thin';
+  mm.events.push(...[1, 2, 3, 4, 5, 6, 7, 8].map((n) => ({ id: `harvest.${n}`, boundary: `Harvest ${n} fails`, interval: at(2000 + n) })));
+  const concepts = (open) => [ofKind(open, kind).length, open.depth.concepts];
+  assert.deepEqual(concepts(await askedOf(harvests)), [1, 0]);
+  mm.concepts = ['places', 'minds', 'world'].map((key) => ({ id: `breadth.area.${key}`, label: `Looked at: ${key}`, provenance: ['sketch: life_breadth_record by probe', `breadth-candidate:area:${key}`, 'breadth-answer:not_modeled'] }));
+  assert.deepEqual(concepts(await askedOf(harvests)), [1, 0], 'three areas looked at');
+  mm.concepts.push(...['famine', 'debt'].map((id) => ({ id, label: id, provenance: ['sketch: named'] })));
+  mm.realizations = [{ id: 'r.1', concept_id: 'breadth.area.world' }];
+  assert.deepEqual(concepts(await askedOf(harvests)), [0, 3], 'two concepts, and an answer that something realizes');
+});
+
+test('a person named in focus is among the states at a moment, also with no reading of their own yet', async () => {
+  const two = structuredClone(model); const mm = two.meaning_model;
+  mm.referents.push({ id: 'person.bo', boundary: 'Bo Lind, a clerk', lifecycle_event_id: 'bo.life' });
+  two.processes = [{ id: 'person.bo.life', value_type: { kind: 'scalar' }, scale: { subject_referent_id: 'person.bo', person_part: 'life' } }];
+  mm.events.push({ id: 'bo.life', boundary: 'Bo\'s life', interval: at(1975, 2030), participants: { subject: 'person.bo' } });
+  const shown = async (...people) => (await readWith(two, [], { at: 2005, focus: { people } })).states.map((state) => state.personId);
+  assert.deepEqual([await shown(), await shown('person.bo'), await shown('Bo')], [['person.ana'], ['person.ana', 'person.bo'], ['person.ana', 'person.bo']]);
+  // By the name the model gives them too, which their id need not spell.
+  mm.referents.push({ id: 'person.a-sa-o-berg', boundary: 'Åsa Öberg, Jr., a clerk', lifecycle_event_id: 'asa.life' });
+  two.processes.push({ ...two.processes[0], id: 'person.a-sa-o-berg.life', scale: { subject_referent_id: 'person.a-sa-o-berg', person_part: 'life' } });
+  mm.events.push({ id: 'asa.life', boundary: 'Åsa Öberg, Jr.\'s life', interval: at(1975, 2030), participants: { subject: 'person.a-sa-o-berg' } });
+  assert.deepEqual([await shown('bo lind'), await shown('Åsa Öberg'), await shown('ÅSA ÖBERG, JR.'), await shown('Åsa')], [['person.ana', 'person.bo'], ['person.ana', 'person.a-sa-o-berg'], ['person.ana', 'person.a-sa-o-berg'], ['person.ana']]);
 });

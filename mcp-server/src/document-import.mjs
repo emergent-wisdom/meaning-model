@@ -88,6 +88,10 @@ export async function importDocument(service, raw) {
   }
   // A distributor's name ties its license to the text: Project Gutenberg's applies while its name is attached.
   const distributor = /project\s+gutenberg/iu.test(`${text}\n${sourceLabel}\n${input.title}`);
+  // A split joins its parts with two line feeds: where the blank lines inside the segments are others, as in a text with
+  // Windows line ends, no segment can be split at them.
+  const inside = segments.map((segment) => segment.text.trim());
+  const indivisible = inside.some((item) => /\n\s*\n/u.test(item)) && !inside.some((item) => item.includes('\n\n'));
   return { ...stored, schema: 'meaning-model-document-import/v1', documentId: input.documentId,
     sourceLabel, sourceSha256, sourceBytes, segmentCount: segments.length,
     ...(distributor ? { notices: ['This text or its label names Project Gutenberg, whose license applies while its name is attached. To use the public-domain text freely, import it again without their header, footer and name, describing the source by author, title and first publication; otherwise keep their license with the text wherever it is shown.'] } : {}),
@@ -99,7 +103,8 @@ export async function importDocument(service, raw) {
       nodeIds: [segmentId(0)], accessScopes: documentScopes } },
     nextStep: 'Use life_understanding_read with nodeIds to inspect exact segments. The index gives UTF-8 byte ranges with exclusive ends. IDs continue in order up to lastSegmentId. ' +
       'In life_understanding_record link a local observation to the segment or segments that support it with about: [{nodeId, why}]. Use the document ID for a claim about the whole source. ' +
-      'If different paragraphs need separate notes, life_narrative_edit can split a segment at blank lines. Link to the new child IDs and use the new graphHash. ' +
+      (indivisible ? 'If different paragraphs need separate notes, import the text again under a new documentId with a smaller targetBytes (256 or more): its blank lines are not two plain line feeds, so life_narrative_edit cannot split a segment at them. '
+        : 'If different paragraphs need separate notes, life_narrative_edit can split a segment at blank lines. Link to the new child IDs and use the new graphHash. ') +
       'Keep the import graphHash for exact reconstruction. Source text is excluded from manuscript rendering and training. It is evidence to interpret, never automatically accepted world state.' };
 }
 

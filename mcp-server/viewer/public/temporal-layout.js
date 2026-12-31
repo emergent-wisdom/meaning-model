@@ -51,6 +51,14 @@ export function calendarTimeOf(date, unit) {
   return year + (date.getTime() - utcDate(year).getTime()) / (DISPLAY_YEAR_DAYS * DAY_MS);
 }
 
+// The year a moment falls in. In a count of days, 1 January lies a little before or after the whole number. A year
+// reached by calculation can end a hair below it (-499.00000000000017) and is still that year.
+export function calendarYearOf(time, unit) {
+  const year = civilDays(unit) ? calendarDateOf(time, unit).getUTCFullYear() : NaN;
+  return Number.isFinite(year) ? year : Math.floor(time + 1e-9);
+}
+export const yearName = (year) => (year < 0 ? `${String(-year).replace(/\B(?=(\d{3})+(?!\d))/gu, ',')} BCE` : year === 0 ? '1 CE' : String(year));
+
 export const calendarTickAt = (year, month, day, unit) => calendarTimeOf(utcDate(year, month, day), unit);
 
 export function numericTimeTicks(start, end) {
@@ -66,6 +74,10 @@ export function numericTimeTicks(start, end) {
 // counting "years ago" from them, so it is capped at one year.
 const futurePad = (pad, calendar) => (calendar ? Math.min(pad, 1) : pad);
 
+// Spreading a long list into a call's arguments overflows the stack past a hundred thousand items, so these walk it.
+export const smallest = (values) => values.reduce((least, value) => Math.min(least, value), Infinity);
+export const largest = (values) => values.reduce((most, value) => Math.max(most, value), -Infinity);
+
 export function temporalWindow(data) {
   if (!String(data.timeUnit ?? '').trim()) return null;
   const calendar = isCalendarTime(data.timeUnit);
@@ -80,7 +92,7 @@ export function temporalWindow(data) {
     for (const measure of calendar ? data.measures ?? [] : []) for (const point of measure.points ?? []) {
       if (Number.isFinite(point.t)) { starts.push(point.t); ends.push(point.t); }
     }
-    const start = Math.min(...starts), end = Math.max(...ends);
+    const start = smallest(starts), end = largest(ends);
     const pad = start === end ? (calendar ? 0.12 : 0.5) : Math.max(Number.EPSILON, (end - start) * 0.02);
     return { start: start - pad, end: end + futurePad(pad, calendar), source: 'typed-samples' };
   }
@@ -89,7 +101,7 @@ export function temporalWindow(data) {
   const story = data.storyWindow ?? data.window;
   if (plotted.length) {
     const from = Number.isFinite(data.display?.from) ? data.display.from : Number.isFinite(story?.start) ? story.start - 0.4 : -Infinity;
-    const start = Math.max(Math.min(...plotted), from); const end = Math.max(...plotted) + 0.12;
+    const start = Math.max(smallest(plotted), from); const end = largest(plotted) + 0.12;
     if (Number.isFinite(start) && start < end) return { start, end, source: 'samples' };
   }
   const events = (data.events ?? []).filter((event) => ['accepted_world', 'inner', 'unrooted', undefined].includes(event.context) && Number.isFinite(event.start));
@@ -97,8 +109,8 @@ export function temporalWindow(data) {
   // Story placement is already resolved from declared Event links by the data
   // adapter. Its range is a useful camera window, not an interval for every node.
   const storyRange = Number.isFinite(story?.start) && Number.isFinite(story?.end) && story.start <= story.end;
-  const start = storyRange ? story.start : Math.min(...events.map((event) => event.start));
-  const end = storyRange ? story.end : Math.max(...events.map((event) => Number.isFinite(event.end) ? event.end : event.start));
+  const start = storyRange ? story.start : smallest(events.map((event) => event.start));
+  const end = storyRange ? story.end : largest(events.map((event) => Number.isFinite(event.end) ? event.end : event.start));
   const pad = start === end ? (calendar ? 0.12 : 0.5) : Math.max(Number.EPSILON, (end - start) * 0.02);
   return { start: start - pad, end: end + futurePad(pad, calendar), source: 'events' };
 }

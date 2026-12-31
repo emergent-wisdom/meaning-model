@@ -2,6 +2,7 @@ import * as z from 'zod/v4';
 
 const id = z.string().trim().min(1).max(1024);
 const text = z.string().trim().min(1).max(8000);
+const phasePassages = 1000; // how many passages one phase can be read back with
 const basisUnit = z.object({ nodeId: id, contentHash: z.string().min(1) }).strict();
 
 // An optional record convention in the existing graph, not a new world clock.
@@ -18,7 +19,7 @@ export const documentProcessSchema = z.object({
     spanId: id,
     description: text,
     evidence: z.array(z.object({ nodeId: id, excerpt: text }).strict()).min(1).max(16),
-    basisUnits: z.array(basisUnit).max(1000).optional(),
+    basisUnits: z.array(basisUnit).max(phasePassages).optional(),
   }).strict()).min(1).max(100),
 }).strict();
 
@@ -35,6 +36,7 @@ export function prepareDocumentProcess(data, projection, nodes) {
     if (span?.status !== 'resolved') throw new Error(`Document process span is unavailable or unresolved: ${state.spanId}.`);
     const units = coveredUnits(projection, span);
     if (!units.length) throw new Error('Document process evidence needs a nonempty passage span.');
+    if (units.length > phasePassages) throw new Error(`A phase of a telling process can cover at most ${phasePassages} passages, and "${state.label}" covers ${units.length}. Divide its span between several phases.`);
     targetIds.add(state.spanId);
     for (const evidence of state.evidence) {
       const node = byId.get(evidence.nodeId);

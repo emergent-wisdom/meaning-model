@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { modelQuestions, unplacedEvents, indexModel, VISIBLE_QUESTIONS } from '../src/model-questions.mjs';
+import { surfaceModes } from '../src/addon-config.mjs';
 import { modeledStateText, proposeCutShares } from '../src/cut-shares.mjs';
 import { drawnSinceQuestions, partsWithoutChoiceQuestion } from '../src/storytelling-world.mjs';
 import { storyInterest, interestInstructions } from '../src/storytelling-interest.mjs';
@@ -91,6 +92,18 @@ test('a world changed by later draws is asked about again, and so is the directo
   assert.match(questions[0].question, /^3 decisions were drawn after the author and the buttons were recorded/);
   assert.match(questions[1].question, /^2 decisions were drawn after the director last held the world/);
   assert.deepEqual(drawnSinceQuestions({ nodes: [] }, { authorReader: { node: { value_time: 5 } } }), []);
+});
+
+test('only the director who held this story\'s world is asked to hold it again', () => {
+  const direction = (subject, time) => ({ node_type: 'storytelling.direction', subject, text: JSON.stringify({ data: { stage: 'world' } }), value_time: time });
+  const draw = (time) => ({ node_type: 'direction_draw', value_time: time });
+  const kinds = (nodes, story) => drawnSinceQuestions({ nodes }, {}, story).map((item) => item.kind);
+  // Story B was directed and then a decision was drawn; nobody has directed story A.
+  assert.deepEqual(kinds([direction('story.b', 3), draw(4)], 'story.a'), []);
+  assert.deepEqual(kinds([direction('story.b', 3), draw(4)], 'story.b'), ['direction-after-draws']);
+  // A was directed before the draw and B after it: A's direction is still the one to hold again.
+  assert.deepEqual(kinds([direction('story.a', 3), draw(4), direction('story.b', 5)], 'story.a'), ['direction-after-draws']);
+  assert.deepEqual(kinds([direction('story.a', 3), draw(4), direction('story.b', 5)], 'story.b'), []);
 });
 
 test('route parts without a choice, unplaced Events and the social life of a secret are asked about', () => {
@@ -446,6 +459,37 @@ test('the route is asked where its choices, its present shocks, its largest jump
   const later = routeQuestions(model, { parts: [{ id: 'part.1', eventIds: ['ev.choice.0'] }, { id: 'part.2', eventIds: ['ev.choice.1'] }], whyNotJumps: null });
   assert.match(later.find((item) => item.kind === 'story-shock-missing')?.question ?? '', /^Leo has no shock inside the story's time \(20 to 22\); the model's shocks for them are all earlier/);
   assert.ok(!later.some((item) => item.kind === 'parts-without-choice'), 'both parts hold a decision');
+  // With the route add-on alone the readers and templates of the archive are not there, so they are not named.
+  const offered = surfaceModes({ MEANING_MODEL_ADDONS: 'route' }).has;
+  const parts = [{ id: 'part.1', eventIds: ['ev.choice.0'] }, { id: 'part.2', eventIds: ['ev.present'] }];
+  model.meaning_model.events.push(event('ev.present', 21, 22));
+  for (const item of routeQuestions(model, { parts, whyNotJumps: null }, { offered })) {
+    assert.deepEqual((item.tool.match(/\blife_[a-z_]+[a-z]/gu) ?? []).filter((tool) => !offered(tool)), [], item.kind);
+  }
+  assert.deepEqual(kinds(routeQuestions(model, { parts, whyNotJumps: null })).filter((kind) => ['parts-without-choice', 'story-shock-missing'].includes(kind)), ['parts-without-choice', 'story-shock-missing']);
+});
+
+test('a route without a shock is told where the model\'s shocks are, and that there are none where there are none', async () => {
+  const { routeQuestions } = await import('../src/storytelling-world.mjs');
+  const said = (model, eventId) => routeQuestions(model, { parts: [{ id: 'part.1', eventIds: [eventId] }], whyNotJumps: null })
+    .find((item) => item.kind === 'story-shock-missing').question.split('. Which')[0].split('); ')[1];
+  const shocksOf = (model) => model.meaning_model.event_referent_bindings.filter((binding) => binding.binding_type === 'change_arc_subject');
+  const model = lived({ decisions: 2 });
+  model.meaning_model.events.push(event('ev.birth', -40, -39.9), event('ev.between', 5, 5.1));
+  assert.ok(shocksOf(model).length, 'Leo has shocks');
+  assert.equal(said(model, 'ev.choice.1'), 'the model\'s shocks for them are all earlier');
+  assert.equal(said(model, 'ev.birth'), 'the model\'s shocks for them are all later');
+  assert.equal(said(model, 'ev.between'), 'the model\'s shocks for them are at other times or undated');
+  const none = structuredClone(model);
+  none.meaning_model.event_referent_bindings = none.meaning_model.event_referent_bindings.filter((binding) => binding.binding_type !== 'change_arc_subject');
+  assert.equal(said(none, 'ev.choice.1'), 'the model holds no shock for them');
+  // Two people whom the model treats differently.
+  const two = withLives({ id: 'two', meaning_model: {} }, ['leo', 'ada']);
+  two.meaning_model.events.push(event('ev.now', 20, 21));
+  for (const id of ['leo', 'ada']) { two.meaning_model.events.push(event(`ev.${id}`, 19, 20, { participants: { subject: id } })); two.meaning_model.normalized_cuts.push(cut(`cut.${id}`, `ev.${id}`, 'What do they want?', 'motivational attention', { rest: 0.6, remainder: 0.4 })); }
+  assert.equal(said(two, 'ev.now'), 'the model\'s shocks for each are all earlier');
+  two.meaning_model.event_referent_bindings = two.meaning_model.event_referent_bindings.filter((binding) => binding.binding_type !== 'change_arc_subject' || binding.referent_id !== 'ada');
+  assert.equal(said(two, 'ev.now').split('; ').sort().join('; '), 'the model holds no shock for Ada; the model\'s shocks for Leo are all earlier');
 });
 
 test('a reading of a process over a stretch is not asked where it happens; a happening still is', () => {

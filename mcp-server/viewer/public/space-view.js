@@ -7,6 +7,7 @@ import { CSS2DRenderer, CSS2DObject } from 'three/addons/renderers/CSS2DRenderer
 import { renderReaderBlocks } from './reader-markdown.js';
 import { createWalker } from './walk-controls.js';
 import { onPlainClick } from './pointer-click.js';
+import { timeLabel } from './chart-model.js';
 import { spaceModel, positionAt, presentAt, timeSpan, planeOf, lifeLocations, locationSequence, spaceConnections, spatialRecordText, resolveSpaceSelection, spaceToViewerTime, viewerToSpaceTime, placedEvents,
   globeOf, geodetic, degreesPer, globeXYZ, globeAngles, globeRadiusAt, arcBetween, graticuleStep, graticuleLines, graticuleTicks, viewArc, globeFraming, GLOBE_RADIUS, GRATICULE_LIFT } from './space-model.js';
 
@@ -17,12 +18,16 @@ const element = (tag, text, className) => {
 const button = (text, action, className = 'tool') => { const node = element('button', text, className); node.type = 'button'; node.addEventListener('click', action); return node; };
 const HUES = ['#9fc3ff', '#ffb057', '#93d3bd', '#dca4bd', '#c9b4f4', '#e5bd7b', '#7fe0e6'];
 const roles = { home_base: 'Home', workplace: 'Work', visit: 'Visit', presence: 'Presence' };
-const number = (value) => Number(value).toLocaleString('en-GB', { maximumFractionDigits: 2 });
+const number = (value, digits = 2) => Number(value).toLocaleString('en-GB', { maximumFractionDigits: digits });
 const short = (text, limit = 36) => String(text).length > limit ? `${String(text).slice(0, limit - 1).trim()}…` : String(text);
 function timeText(t, unit) {
   if (!Number.isFinite(t)) return 'undated';
-  if (String(unit).startsWith('civil_day_since_1970')) return new Date(t * 86400000).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
-  if (/^years?$/u.test(String(unit))) { const year = Math.floor(t), month = Math.min(11, Math.floor((t - year) * 12)); return `${new Date(Date.UTC(2000, month, 1)).toLocaleString('en-GB', { month: 'short', timeZone: 'UTC' })} ${year}`; }
+  if (String(unit).startsWith('civil_day_since_1970')) {
+    const date = new Date(Math.round(t * 86400000));
+    if (date.getUTCFullYear() < 1) return timeLabel(spaceToViewerTime(t, unit), { unit, present: -Infinity, span: 2 }); // a date alone does not say BCE
+    return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' });
+  }
+  if (/^years?$/u.test(String(unit))) return timeLabel(t, { unit, present: -Infinity, span: 2 }); // its month and year, as in the time views
   return `${number(t)} ${unit ?? ''}`.trim();
 }
 const intervalText = (interval, unit) => {
@@ -630,10 +635,10 @@ export function showSpace(data, { host, tools, detail, surface, onSelect = () =>
     for (const text of qualification(object).filter((text) => !['coarse_life_location', 'authored_fictional_tableau', 'sourced_representative_geographical_point', 'computed_representative_geographical_point'].includes(text))) lines.push(element('p', text, 'space-qualification'));
     const coordinate = element('details', null, 'space-coordinate-detail'); coordinate.append(element('summary', 'Coordinates and source'));
     coordinate.append(element('p', `${frame.frame ?? 'Unnamed frame'}${frame.unit ? ` · ${frame.unit}` : ''}`, 'a'));
-    coordinate.append(element('p', object.axes.map((axis, i) => `${axis} ${number((position ?? object.position)[i])}`).join(' · '), 'm'));
+    coordinate.append(element('p', object.axes.map((axis, i) => `${axis} ${number((position ?? object.position)[i], object.moves && !/^(latitude|longitude)$/u.test(axis) ? 2 : 6)}`).join(' · '), 'm'));
     if (!position && object.moves) coordinate.append(element('p', 'This is the initial value; its motion law is not evaluated here.', 'a'));
     if (drawing === 'globe' && geodetic(object, position ?? object.position)?.altitudeDrawn === false) coordinate.append(element('p', 'Its altitude is listed here but not drawn on the globe: its unit is not a length.', 'a'));
-    const precision = object.axes.map((axis, i) => { const item = object.precision[i]; return item?.kind === 'standard_deviation' ? `${axis} ± ${number(item.value)}` : item?.kind === 'interval' ? `${axis} within ${number(item.lower)}–${number(item.upper)}` : item?.kind === 'exact' ? `${axis} exact within its declared model` : null; }).filter(Boolean);
+    const precision = object.axes.map((axis, i) => { const item = object.precision[i]; return item?.kind === 'standard_deviation' ? `${axis} ± ${number(item.value, 6)}` : item?.kind === 'interval' ? `${axis} within ${number(item.lower, 6)}–${number(item.upper, 6)}` : item?.kind === 'exact' ? `${axis} exact within its declared model` : null; }).filter(Boolean);
     coordinate.append(element('p', precision.length ? precision.join(' · ') : 'Numerical uncertainty is not specified.', 'a'));
     for (const source of object.provenance) { const paragraph = element('p', null, 'a'); if (/^https?:\/\/\S+$/u.test(source)) { const link = element('a', source); link.href = source; link.target = '_blank'; link.rel = 'noopener noreferrer'; paragraph.append(link); } else paragraph.textContent = source; coordinate.append(paragraph); }
     coordinate.append(element('p', `Records: ${object.processIds.join(', ')}`, 'a')); lines.push(coordinate);

@@ -19,18 +19,19 @@
 //
 // Closing a pass asks the caller to open another only on request.
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { recordUnderstanding } from './construction-record.mjs';
 import { peopleStanding } from './coverage.mjs';
 import { questionModel, readOpenQuestions, storyProfile } from './model-questions.mjs';
-import { narrativeFiles, saveFolder } from './narrative-save.mjs';
+import { narrativeFiles, saveFolder, whatIsAt } from './narrative-save.mjs';
 import { LEAST_A_LIFE_NEEDS, personGapText } from './people-check.mjs';
 import { checkRevision } from './revision-check.mjs';
 import { workHolds } from './work-holds.mjs';
 import { areasReview, dueLines, planLines, roundStart, sentence } from './areas.mjs';
 import { countProseWords } from '../viewer/public/story-time.js';
+import { textStart } from './paging.mjs';
 
 export const REVISION_PASS_SCHEMA = 'meaning-model-revision-pass/v1';
 const RECORD = 'life-revision-pass.json';
@@ -104,10 +105,10 @@ async function readRecord(folder) {
 async function writeText(path, body) { await writeFile(`${path}.saving`, body, { mode: 0o644 }); await rename(`${path}.saving`, path); }
 const writeRecord = (folder, record) => writeText(join(folder, RECORD), `${JSON.stringify(record, null, 1)}\n`);
 async function ensureFolder(folder) {
-  const stat = await lstat(folder).catch(() => null);
-  if (stat && !stat.isDirectory()) throw new Error(`${folder} is a file, not a folder: name a folder for the revision pass.`);
-  if (stat) return;
-  const parent = await lstat(dirname(folder)).catch(() => null);
+  const there = await whatIsAt(folder);
+  if (there && !there.isDirectory()) throw new Error(`${folder} is a file, not a folder: name a folder for the revision pass.`);
+  if (there) return;
+  const parent = await whatIsAt(dirname(folder));
   if (!parent?.isDirectory()) throw new Error(`${folder} cannot be created, since ${dirname(folder)} is not a folder: name a folder whose parent exists.`);
   await mkdir(folder);
 }
@@ -145,7 +146,7 @@ async function standing(service, { graphHash, accessScopes }) {
   const top = (open.questions ?? []).slice(0, 6).map((item) => ({
     kind: item.kind,
     ...(item.subject ? { subject: item.subject } : {}),
-    question: String(item.question ?? '').slice(0, 260),
+    question: textStart(String(item.question ?? ''), 260),
     ...(item.tool ? { tool: item.tool } : {}),
   }));
   return { scopes, view, modelHash, rootId: wholes[0].nodeId, text, words: countProseWords(text), parts,
@@ -189,22 +190,32 @@ const areasTask = (now) => (now.areas.open.length || now.areas.plan.length
   : []);
 const NEXT_NOTES = 'Then call life_revision_pass with step notes and each reader\'s notes word for word. If you cannot start a fresh reader here, call step notes with withoutReaders saying why. The pass records the reason and goes on from the model alone. Never write a reader\'s notes yourself.';
 
-function summarizeRevisionCheck(checked) {
-  const changed = checked.changed ?? {};
+// What life_revision_check found, in short: the first records of each kind, and the number of all of them.
+export function checkSummary(checked) {
+  const all = (...kinds) => kinds.reduce((sum, kind) => sum + (checked.counts?.[kind] ?? 0), 0);
   return {
     toCheck: checked.toCheck ?? 0,
     changed: {
-      events: (changed.rewritten?.length ?? 0) + (changed.retimed?.length ?? 0) + (changed.relocated?.length ?? 0) + (changed.removedEvents?.length ?? 0) + (changed.stateChanged?.length ?? 0),
-      cuts: (changed.reweighted?.length ?? 0) + (changed.redefined?.length ?? 0) + (changed.withdrawn?.length ?? 0) + (changed.removedCuts?.length ?? 0) + (changed.moved?.length ?? 0),
-      processes: (changed.processStates?.length ?? 0) + (changed.accounts?.length ?? 0),
-      valueSeries: changed.valueSeries?.length ?? 0,
+      events: all('rewritten', 'retimed', 'relocated', 'participantsChanged', 'removedEvents', 'stateChanged'),
+      cuts: all('reweighted', 'redefined', 'withdrawn', 'removedCuts', 'moved'),
+      processes: all('processStates', 'accounts'),
+      valueSeries: all('valueSeries'),
     },
+    affected: { passages: all('passages'), notes: all('notes'), draws: all('draws'), laterEvents: all('later') },
     affectedPassages: (checked.passages ?? []).slice(0, 20),
     affectedNotes: (checked.notes ?? []).slice(0, 12),
     affectedDraws: (checked.draws ?? []).slice(0, 10),
     affectedLaterEvents: (checked.later ?? []).slice(0, 10),
     nextStep: checked.nextStep,
   };
+}
+
+// Where the text revision starts: the records just listed, and how many there are when the lists stop short.
+export function flaggedLine(checked, fromModelHash) {
+  const { passages, notes } = checked.affected; const [shown, shownNotes] = [checked.affectedPassages.length, checked.affectedNotes.length];
+  const first = (some, all, word) => (some < all ? `first ${count(some)} of ${plural(all, word)}` : plural(all, word));
+  const cut = shown < passages || shownNotes < notes;
+  return `Start with the ${first(shown, passages, 'passage')} and ${shownNotes < notes ? 'the ' : ''}${first(shownNotes, notes, 'note')} that life_revision_check flagged from your model changes.${cut ? ` life_revision_check with fromModelHash ${fromModelHash} and limit 200 lists more of them.` : ''}`;
 }
 
 async function open(service, input, folder, record) {
@@ -313,20 +324,20 @@ async function modelPhase(service, input, folder, record) {
   const openLine = line('open questions', before.open.total, now.open.total);
   let checked = null;
   if (!unchanged) {
-    checked = summarizeRevisionCheck(await checkRevision(service, {
+    checked = checkSummary(await checkRevision(service, {
       graphHash: input.graphHash, accessScopes: now.scopes, fromModelHash: before.modelHash, toModelHash: now.modelHash,
     }));
   }
   const noteText = unchanged
     ? `Model phase recorded without a model revision. Stated reason: ${input.modelUnchangedReason}. ${deltaLines.join('; ')}; ${openLine}.`
-    : `Model phase complete before prose revision. ${deltaLines.join('; ')}; ${openLine}. life_revision_check found ${plural(checked.toCheck, 'dependent record')} to review (${plural(checked.affectedPassages.length, 'passage')}, ${plural(checked.affectedNotes.length, 'note')}).`;
+    : `Model phase complete before prose revision. ${deltaLines.join('; ')}; ${openLine}. life_revision_check found ${plural(checked.toCheck, 'dependent record')} to review (${plural(checked.affected.passages, 'passage')}, ${plural(checked.affected.notes, 'note')}).`;
   const stored = await recordUnderstanding(service, { graphHash: input.graphHash, requestId: `${input.requestId}:model`, accessScopes: now.scopes, holder: input.holder,
     notes: [{ nodeId: `revision-pass.${pass.passId}.model`, kind: 'observation', title: unchanged ? 'Model phase (model unchanged)' : 'Model phase deepened before text revision',
       parentNodeId: `revision-pass.${pass.passId}`, text: noteText }] });
   pass.graphHash = stored.graphHash;
   pass.modelPhase = { graphHash: stored.graphHash, modelHash: now.modelHash, model: now.model, open: { total: now.open.total, counts: now.open.counts },
     unchanged, ...(input.modelUnchangedReason ? { modelUnchangedReason: input.modelUnchangedReason } : {}),
-    ...(checked ? { toCheck: checked.toCheck, affectedPassages: checked.affectedPassages.length } : {}) };
+    ...(checked ? { toCheck: checked.toCheck, affectedPassages: checked.affected.passages } : {}) };
   await writeRecord(folder, record);
   const hasReaders = pass.notes.readers.length > 0;
   return { schema: REVISION_PASS_SCHEMA, passId: pass.passId, phase: 'text', graphHash: stored.graphHash, modelHash: now.modelHash,
@@ -335,12 +346,25 @@ async function modelPhase(service, input, folder, record) {
     ...(checked ? { revisionCheck: checked } : { modelUnchanged: `Recorded without a model revision: ${input.modelUnchangedReason}` }),
     task: [
       `Phase 2 — Now revise the text from the ${unchanged ? 'current model' : 'deepened world model'}${hasReaders ? ' and the readers\' notes' : ''}, with life_narrative_edit and life_passage_write, and record each change and its reason with life_understanding_record.`,
-      ...(checked?.affectedPassages?.length ? [`Start with the ${plural(checked.affectedPassages.length, 'passage')} and ${plural(checked.affectedNotes.length, 'note')} that life_revision_check flagged from your model changes.`] : []),
+      ...(checked?.affectedPassages?.length ? [flaggedLine(checked, before.modelHash)] : []),
       ...(hasReaders ? ['Where a reader\'s note conflicts with the revised model, the model decides. Record that it did, and which note.'] : []),
       'Before you change or add a passage, read the passages on either side of it and any other that tells the same Event, so that nothing is told twice as new and no sum, date, age or count is left disagreeing with another.',
     ],
     nextStep: 'When the text revision is done, call life_revision_pass with step close and the graph as it then stands.',
     graphMutation: true, worldMutation: false };
+}
+
+// The parts whose text changed, and the names that are gone. A part is known by its name and text, and otherwise by its
+// text alone: one that moved, or was numbered anew because another did, holds what it held.
+export function partsCompared(before, now) {
+  const same = (a) => (b) => a.part === b.part && a.sha256 === b.sha256;
+  const left = before.filter((part) => !now.some(same(part)));
+  const changed = now.filter((part) => !before.some(same(part))).filter((part) => {
+    const at = left.findIndex((item) => item.sha256 === part.sha256);
+    if (at >= 0) left.splice(at, 1);
+    return at < 0;
+  }).map((part) => part.part);
+  return { changed, gone: left.filter((part) => !now.some((item) => item.part === part.part)).map((part) => part.part) };
 }
 
 async function close(service, input, folder, record) {
@@ -351,9 +375,7 @@ async function close(service, input, folder, record) {
   const now = await standing(service, input);
   if (!holdsPass(now.view, pass)) throw notInGraph(pass);
   const before = pass.opened;
-  const was = new Map(before.parts.map((part) => [part.part, part]));
-  const changed = now.parts.filter((part) => was.get(part.part)?.sha256 !== part.sha256).map((part) => part.part);
-  const gone = before.parts.filter((part) => !now.parts.some((item) => item.part === part.part)).map((part) => part.part);
+  const { changed, gone } = partsCompared(before.parts, now.parts);
   const modelLines = modelDeltaLines(before.model, now.model);
   const summary = { words: line('words', before.words, now.words), partsChanged: changed, partsUnchanged: now.parts.length - changed.length, ...(gone.length ? { partsGoneOrRenamed: gone } : {}),
     model: modelLines, openQuestions: line('open questions', before.open.total, now.open.total),

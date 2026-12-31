@@ -61,7 +61,7 @@ export async function runEstimatorRequest(owner, operation, requestId, payload, 
   const key = `${operation}:${requestId}`;
   const binding = estimatorPayloadHash(payload);
   let entry = store.requests.get(key);
-  if (entry && entry.binding !== binding) throw new Error(`requestId ${requestId} is already bound to a different ${operation} payload.`);
+  if (entry && entry.binding !== binding) throw new Error(`requestId ${requestId} is already bound to a different ${operation} payload. Send a correction with a new requestId.`);
   if (!entry) {
     if (store.requests.size >= MAX_ENTRIES) throw new Error('Estimator request receipt quota reached.');
     reserve(store, RESERVATION);
@@ -70,6 +70,11 @@ export async function runEstimatorRequest(owner, operation, requestId, payload, 
   }
   if (entry.result !== null) return JSON.parse(entry.result);
   if (entry.promise) return structuredClone(await entry.promise);
+  // A running request may fill its whole reservation; one at rest holds what its checkpoints or its result take. A retry
+  // is not stopped by the quota: it finishes work that is already held, and may have been paid for.
+  const hold = (bytes) => { store.bytes += bytes - entry.reservation; entry.reservation = bytes; };
+  const held = () => [entry.result, ...Object.values(entry.checkpoints)].reduce((bytes, json) => bytes + (json === null ? 0 : Buffer.byteLength(json)), 512);
+  hold(RESERVATION);
   const checkpoint = {
     get(key) { return entry.checkpoints[key] === undefined ? undefined : JSON.parse(entry.checkpoints[key]); },
     set(key, value) {
@@ -87,17 +92,14 @@ export async function runEstimatorRequest(owner, operation, requestId, payload, 
     if (!result?.partial) {
       entry.result = json;
       entry.checkpoints = {};
-      const retained = Buffer.byteLength(json) + 512;
-      store.bytes -= entry.reservation - retained;
-      entry.reservation = retained;
     }
     return JSON.parse(json);
   })();
   try { return structuredClone(await entry.promise); }
   catch (error) {
     if (error?.indeterminate) entry.result = encode({ error: error.message, indeterminate: true, receiptRetained: true, requestId });
-    else if (!Object.keys(entry.checkpoints).length) { store.requests.delete(key); store.bytes -= entry.reservation; }
+    else if (!Object.keys(entry.checkpoints).length) store.requests.delete(key);
     throw error;
   }
-  finally { entry.promise = null; }
+  finally { entry.promise = null; hold(store.requests.get(key) === entry ? held() : 0); }
 }

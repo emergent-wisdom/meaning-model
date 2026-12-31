@@ -83,7 +83,7 @@ export function packSnapshot(data, { name, sha256, defer = [...LATER] }) {
     if (!plain(holder) || !Object.hasOwn(holder, last)) continue;
     const text = JSON.stringify(holder[last]), digest = sha256(text), file = `${name}.${path.replaceAll('/', '-')}.json`;
     delete holder[last];
-    parts[path] = { file, sha256: digest, bytes: text.length };
+    parts[path] = { file, sha256: digest, bytes: new TextEncoder().encode(text).length };
     files.push({ path, file, text: `{"schema":"${PART_SCHEMA}","path":${JSON.stringify(path)},"sha256":"${digest}","value":${text}}` });
   }
   const packed = [];

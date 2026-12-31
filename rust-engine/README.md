@@ -419,13 +419,15 @@ order and global commit order are retained as provenance independently of
 semantic traversal order and simulated world time. Any immutable narrative revision
 can be listed, queried, rendered, or used as the parent of a new branch. Portable
 exports retain the world-revision boundary restriction described above.
-Startup checks SQLite integrity and relational shadow columns, content and
-record hashes, canonical deltas, source anchors, complete lineages, storage
-bounds, and deterministic candidate replay. Every stored revision is kept
+Startup checks SQLite integrity and relational shadow columns, complete lineages,
+storage bounds, and deterministic candidate replay. A model or graph revision is
+validated once (content and record hashes, canonical deltas, source anchors) and
+then sealed; later opens check the seals and rebuild the head of each graph and the
+newest revision of each model. The heads and recently used graph revisions are kept
 materialized in memory as persistent maps (the `rpds` crate) that share each
-unchanged node and edge with the parent revision, so a lookup neither replays the
-chain nor recompiles the graph: a revision is validated once, when it is stored or
-restored, and restart rebuilds each revision from its parent. A revision can be
+unchanged node and edge with the parent revision, so a lookup of one of them neither
+replays the chain nor recompiles the graph; any other is rebuilt from the nearest
+one held. A revision can be
 written as its change (`revise_narrative_graph_by_change`): the session applies
 the upserts and removals to the stored predecessor, refuses a caller whose scopes
 hide any of it, and validates the successor as a complete revision. No destructive
@@ -845,11 +847,10 @@ digest-bound Rust model resources.
 
 - The authored dynamics are scaffolding, not learned or validated life laws.
 - World, candidate, reroll, reject, and compare-and-swap commit authority is
-  in Rust. Optional crash-safe snapshots recover one writer across restart;
-  concurrent writers, distributed consensus, incremental journaling, and
-  online compaction are not implemented. The snapshot backend rewrites the
-  bounded complete session and is intended for local, small-scale use rather
-  than high-throughput hosted storage.
+  in Rust. An optional crash-safe state file recovers one writer across restart;
+  concurrent writers, distributed consensus, and online compaction are not
+  implemented. It is intended for local, small-scale use rather than
+  high-throughput hosted storage.
 - Rust validates explicit observable projections and declared scopes, but does
   not authenticate principals, hide global activity metadata, or protect the
   complete administrative model definition. Those remain interface

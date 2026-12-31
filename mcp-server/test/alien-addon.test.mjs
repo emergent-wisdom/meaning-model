@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { LifeSimulationService } from '../src/service.mjs';
 import { AlienAddon } from '../src/alien-addon.mjs';
-import { alienSeedWords, findTargetLeaks } from '../src/alien-search.mjs';
+import { alienSeedWords, findTargetLeaks, targetTerms } from '../src/alien-search.mjs';
 import { buildTask } from '../src/alien-tasks.mjs';
 import { operationSchema } from '../src/alien-ontology.mjs';
 import { grammarReadingInstructions } from '../src/construction-principles.mjs';
@@ -311,4 +311,14 @@ test('a search can be added to an existing graph, and oracle premises are record
   assert.deepEqual(diagnosis.isolation.notTargetBlind, [{ worldNodeId: 'world.flour', targetLeaks: ['bakery'], oraclePremise: true }]);
   await assert.rejects(addon.startSearch({ worldModelling: 'off', requestId: 'dup', graphHash: stored.graphHash, searchId: 'search.two', title: 'Again', problem: { statement: 'x' },
     authorId: 'tester', accessScopes: scopes }), /already exists/);
+});
+
+test('a listed target term is found where it stands word for word, also with a hyphen, an apostrophe or another sign, or in a script without spaces', () => {
+  const found = (term, text) => findTargetLeaks(text, targetTerms({ statement: 'How?', deriveTargetTerms: false, targetTerms: [term] }));
+  for (const [term, text] of [['co-parenting', 'Make co-parenting between rival guilds ordinary.'], ['COVID-19', 'After Covid-19 the gates stayed shut.'], ['R&D', 'Every guild keeps an R&D hall.'],
+    ["Alzheimer's", 'Memory drains as in Alzheimer’s.'], ['C++', 'Spells are written in C++.'], ['孤独', '人々は孤独を売る。'], ['water shortage', 'A world of water shortages.'], ['custody', 'Custody is shared.']]) {
+    assert.deepEqual(found(term, text), [term.toLowerCase()], term);
+  }
+  assert.deepEqual(found('art', 'The party starts at dusk.'), [], 'one plain word is still matched as a word, not inside others');
+  assert.deepEqual(found('co-parenting', 'Parenting is done by the guild.'), []);
 });

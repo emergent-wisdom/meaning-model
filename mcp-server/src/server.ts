@@ -1,5 +1,5 @@
 import { applyModelChange } from './model-change.mjs';
-import { SERIES_TAGS, seriesChange, seriesChangeMany, seriesDrawing, seriesRounding } from './series-record.mjs';
+import { SERIES_TAGS, seriesChange, seriesChangeMany, seriesDrawing, seriesNotStored, seriesReplaced, seriesRounding } from './series-record.mjs';
 import { eventsRecordDescription, eventsRecordSchema, recordEvents } from './events-record.mjs';
 import { peopleRecordDescription, peopleRecordSchema, recordPeople } from './people-record.mjs';
 import { LEVEL_KINDS, STATE_PRESETS, VALUE_TAGS, coverageSummary, valuesChange, valuesReport, reportTops } from './values-record.mjs';
@@ -10,6 +10,7 @@ import { workHolds } from './work-holds.mjs';
 import { areasReview, planLines, reviewRead, roundStart } from './areas.mjs';
 import { modelWorkLine, modelWorkWait } from './work-stretch.mjs';
 import { LOOKUP_COLLECTIONS, lookupModel } from './model-lookup.mjs';
+import { CHECKS, checkModel } from './model-integrity.mjs';
 import { seriesPlan } from './series-plan.mjs';
 import { scaffoldHint } from './scaffold-examples.mjs';
 import { pathToFileURL } from 'node:url';
@@ -18,9 +19,10 @@ import { StdioServerTransport } from '@modelcontextprotocol/server/stdio';
 import * as z from 'zod/v4';
 import { fitsOneMessage, toolResult } from './tool-result.mjs';
 import { firstWrite } from './first-write.mjs';
-import { writeResultFile } from './result-files.mjs';
+import { notSavedToFile, writeResultFile } from './result-files.mjs';
 import { absoluteHistoryPath, modelFileText, readModelFile, writeModelFile } from './construction-files.mjs';
 import { stringifyJson } from './exact-json.mjs';
+import { maxOf, minOf } from './arrays.mjs';
 import { pagedText, readKey } from './paging.mjs';
 import { boundLists, cutLists } from './bounded-lists.mjs';
 import { describeTool, revisitGuide } from './tool-guides.mjs';
@@ -135,7 +137,7 @@ const serverInstructions = composeInstructions(agentInstructions, {
 });
 const server = new McpServer({
   name: 'meaning-model',
-  version: '0.25.0',
+  version: '0.26.0',
 }, {
   instructions: serverInstructions,
 });
@@ -241,7 +243,7 @@ const EDIT_MODEL_REMINDER_AT = 3;
 {
   // On return to saved work, whichever write comes first carries what the work holds, once: a write to the model, to
   // its text or to its notes (holdsForReply in model-questions.mjs). It is added to the result as it was built, so
-  // nothing else in the result changes; a result that is not one JSON object in text is left as it is.
+  // nothing else in the result changes; a result that is not one JSON object in text, or is a history with its checksum, is left as it is.
   const register = server.registerTool.bind(server);
   (server as any).registerTool = (name: string, config: any, handler: any) => register(name, config,
     config?.annotations?.readOnlyHint === false ? async (...args: any[]) => {
@@ -249,7 +251,7 @@ const EDIT_MODEL_REMINDER_AT = 3;
       try {
         const value = result?.structuredContent;
         const text = result?.content?.[0]?.type === 'text' ? result.content[0].text : null;
-        if (result?.isError || !value || typeof value !== 'object' || Array.isArray(value) || value.holds || !text?.endsWith('\n}')) return result;
+        if (result?.isError || !value || typeof value !== 'object' || Array.isArray(value) || value.holds || value.schema === 'meaning-model-construction-history/v1' || !text?.endsWith('\n}')) return result;
         const holds = await holdsForReply(service, args[0], value);
         if (!holds) return result;
         return { ...result, structuredContent: { ...value, holds },
@@ -316,8 +318,9 @@ const declaredWriteResult = (name: string) => (value: any) => {
   }
   // Still too long: the write's identity, and the file that holds its whole report.
   const identity = Object.fromEntries(Object.entries(value).filter(([, item]) => item === null || typeof item !== 'object'));
-  const reportFile = writeResultFile(value);
-  return toolResult({ ...identity, reportFile, reportOmitted: `The write was stored whole, but its report is longer than this result can hold (${limit} characters), because some of its records carry very long text. The whole report is in ${reportFile.path}. life_model_questions on modelHash ${value.modelHash ?? ''} reads what the model still lacks.` });
+  let reportFile: any = null; let where: string;
+  try { reportFile = writeResultFile(value); where = `The whole report is in ${reportFile.path}.`; } catch (error) { where = notSavedToFile('The whole report', error); }
+  return toolResult({ ...identity, ...(reportFile ? { reportFile } : {}), reportOmitted: `The write was stored whole, but its report is longer than this result can hold (${limit} characters), because some of its records carry very long text. ${where} life_model_questions on modelHash ${value.modelHash ?? ''} reads what the model still lacks.` });
 };
 const DEFINITION_NOT_INLINE = 'The definition does not fit in one result with its summary. It is written whole to definitionFile, and definitionPage holds its first part as JSON text. Pass definitionPage.nextCursor as definitionCursor to life_model_inspect for the next part. life_model_export writes the whole definition to a file you choose, checked against the model hash.';
 // A definition page leaves room for the result's other fields.
@@ -460,7 +463,16 @@ server.registerPrompt('life_general_modeling_start', {
     brief: z.string().trim().min(1).max(8_000).optional(),
   }),
 }, async ({ purpose, sessionMode, brief }) => {
-  if (surfaceMode === 'core' && !enabledAddons.includes('estimation')) {
+  // The estimation tools and what they ask for, in either text.
+  const estimationLines = [
+    'Before construction, supply contextReview for broaderContext and longerTerm, with focal and broader intervals, assessments and supporting process/event/source references. life_world_model_build returns needs_context_review without a provider call or write when this is missing. Complete the review within the agreed delegation. Unknown context and deliberate scope exclusions require reasons; do not invent history or request a new user checkpoint just to fill the review.',
+    'Also complete contextReview.authoredJudgments, conceptualStructure and conceptVariation without waiting for the user to suggest them. Consider defined numerical scales for interpretive judgments, native concepts and abstract cuts for useful decomposition, and dated or perspective-specific meanings. The builder returns needs_modeling_review before estimation or writing when these considerations are absent. Link represented assessments to actual records or explain sufficient boundaries, unknowns and exclusions; do not manufacture scores or depth.',
+    'Use life_world_model_build for compact initial construction; life_process_estimate for batched bounded estimates; life_process_estimation_record for exact reviewed graph records and Understanding Nodes. Record dated values with life_values_record, guessing with an honest band and a tag where a value is not known, and keep source measurements in their actual units. Inspect and revise categories or deepen processes when needed.',
+    estimator ? `The configured estimator is ${estimator.label}. It evaluates supplied questions; the calling LLM frames and reviews them. Measure latency and usage; do not assume a speedup.` : 'No external estimator is configured. Use supplied answers or the returned estimation tasks; general modeling works without Jev.',
+  ];
+  const estimation = enabledAddons.includes('estimation');
+  // The long text leads through the archive's tools, so without them the estimation tools join the core text.
+  if (surfaceMode === 'core' && !(estimation && activeModes.has('life_modeling_context'))) {
     const resolvedPurpose = purpose ?? 'observation';
     const text = [
       `Begin a general-purpose Meaning Model + Understanding Graph session. Purpose: ${resolvedPurpose}. Session mode: ${sessionMode}.`,
@@ -471,6 +483,7 @@ server.registerPrompt('life_general_modeling_start', {
         : '',
       'Model macro context and long-term developments before local detail. Register the model with life_model_register, decompose important concepts into competing sub-processes with life_carve_record, and record dated values across the time span with life_values_record (guessing with honest bands and tags where measurements are unavailable, keeping sourced values in their actual units). Record Events, actors, Cuts, and causal links with life_events_record, life_people_record, life_series_record, and life_cause_record.',
       'Keep questions, tensions, hypotheses, predictions, and modeling rationales in the embedded Understanding Graph with life_understanding_record (anchored to exact dated values via {record: "process:<id>", at: <time>} or Events/Cuts, using consistent accessScopes such as ["author"] across writes and life_understanding_read). After model revisions, rebind with life_narrative_rebind and inspect dependents with life_revision_check.',
+      ...(estimation ? estimationLines : []),
       'Optional reference guides via life_modeling_read: life-sim://guide/general-modeling, life-sim://guide/process-breakdown, life-sim://protocol/grammar.',
     ].filter(Boolean).join('\n\n');
     return { messages: [{ role: 'user' as const, content: { type: 'text' as const, text } }] };
@@ -481,10 +494,7 @@ server.registerPrompt('life_general_modeling_start', {
       purpose ? '' : generalPurposeNote,
       brief ? `User modeling brief: ${brief}` : '',
       'Use life-sim://guide/general-modeling. Reuse the user\'s supplied scope and delegation; establish missing purpose, interval, evidence and retained decisions before substantive modeling. Choose useful processes across the system, not only an outcome such as price.',
-      'Before construction, supply contextReview for broaderContext and longerTerm, with focal and broader intervals, assessments and supporting process/event/source references. life_world_model_build returns needs_context_review without a provider call or write when this is missing. Complete the review within the agreed delegation. Unknown context and deliberate scope exclusions require reasons; do not invent history or request a new user checkpoint just to fill the review.',
-      'Also complete contextReview.authoredJudgments, conceptualStructure and conceptVariation without waiting for the user to suggest them. Consider defined numerical scales for interpretive judgments, native concepts and abstract cuts for useful decomposition, and dated or perspective-specific meanings. The builder returns needs_modeling_review before estimation or writing when these considerations are absent. Link represented assessments to actual records or explain sufficient boundaries, unknowns and exclusions; do not manufacture scores or depth.',
-      'Use life_world_model_build for compact initial construction; life_process_estimate for batched bounded estimates; life_process_estimation_record for exact reviewed graph records and Understanding Nodes. Record dated values with life_values_record, guessing with an honest band and a tag where a value is not known, and keep source measurements in their actual units. Inspect and revise categories or deepen processes when needed.',
-      estimator ? `The configured estimator is ${estimator.label}. It evaluates supplied questions; the calling LLM frames and reviews them. Measure latency and usage; do not assume a speedup.` : 'No external estimator is configured. Use supplied answers or the returned estimation tasks; general modeling works without Jev.',
+      ...estimationLines,
       'Keep the reasons for modeling choices, reviews and substantive assessments in the graph, and dated values in the model. Recorded numerical estimates are not accepted runtime observations. Automatic storytelling requires its separate opt-in add-on; this general workflow imposes no literary requirements.',
     ].filter(Boolean).join('\n\n') } }],
   };
@@ -641,7 +651,7 @@ server.registerTool(
     const revised = await service.reviseModel({ requestId, previousModelHash, model: successor });
     const { model: stored } = await service.inspectModel({ modelHash: revised.modelHash, includeDefinition: true });
     const times = input.values.flatMap((entry) => (entry.points ?? []).map((point) => point.time)).filter(Number.isFinite);
-    const focusWindow = times.length ? [Math.min(...times), Math.max(...times)] : null;
+    const focusWindow = times.length ? [minOf(times), maxOf(times)] : null;
     return declaredWriteResult('life_values_record')({ ...revised, revisedByChange: true, change: summary, values: valuesReport(questionModel(stored, []), { holder: input.holder, focus: input.values.map((entry) => entry.processId), focusWindow, ...previousTops(previous) }) });
   },
 );
@@ -787,6 +797,18 @@ const seriesReadingsSchema = z.array(z.object({
 const seriesSubjectSchema = z.string().trim().min(1).max(512).describe('The referent whose life the readings belong to.');
 const seriesParentSchema = z.string().trim().min(1).max(512).optional().describe('The Event the readings sit in; defaults to the subject\'s lifecycle Event. Use an inner root\'s Event for a holder\'s own view.');
 
+// What a recorded series changed or could not keep of what the call gave, said in the reply.
+const seriesNotes = (change: any) => {
+  const rounded = seriesRounding.get(change);
+  const notStored = seriesNotStored.get(change);
+  const replaced = seriesReplaced.get(change);
+  return {
+    ...(rounded ? { rounded: { readings: rounded, note: 'These readings missed one by a rounding step; the difference went to the largest share of each. Give shares that sum to one to keep them exactly as written.' } } : {}),
+    ...(notStored ? { notStored: { readings: notStored, note: 'What is named here was not stored. A reading that opens an answer of another series divides that series\' reading of the same interval and has no Event of its own to carry a label, steady or causes. Where one of these is true of the reading it opens, give it there; otherwise say it in why.' } } : {}),
+    ...(replaced ? { replaced: { readings: replaced, note: 'Each of these took the place of the stored reading whose dates are given in before: to six decimals the two are the same stretch. Readings that share no time are both kept.' } } : {}),
+  };
+};
+
 server.registerTool(
   'life_series_record',
   {
@@ -814,10 +836,9 @@ server.registerTool(
       const revised = await service.reviseModel({ requestId, previousModelHash, model: successor });
       const { model: stored } = await service.inspectModel({ modelHash: revised.modelHash, includeDefinition: true });
       const stillFlat = [...new Set(input.many.map((item) => item.subject))].flatMap((subject) => flatStretches(stored, subject));
-      const rounded = seriesRounding.get(change);
       return declaredWriteResult('life_series_record')(await withOpenQuestions(service, { ...revised, revisedByChange: true, change: summary,
         series: input.many.map((item) => ({ id: item.series.id, subject: item.subject, ...seriesDrawing(stored, item.series.id) })),
-        ...(rounded ? { rounded: { readings: rounded, note: 'These readings missed one by a rounding step; the difference went to the largest share of each. Give shares that sum to one to keep them exactly as written.' } } : {}),
+        ...seriesNotes(change),
         ...(stillFlat.length ? { stillFlat } : {}), coverage: coverageSummary(questionModel(stored, []), previousTops(previous)) }));
     }
     const change = seriesChange(previous, input);
@@ -827,9 +848,8 @@ server.registerTool(
     const { model: stored } = await service.inspectModel({ modelHash: revised.modelHash, includeDefinition: true });
     // What is still read once in this life, where most happens first: the next stretches to open.
     const stillFlat = flatStretches(stored, input.subject);
-    const rounded = seriesRounding.get(change);
     return declaredWriteResult('life_series_record')(await withOpenQuestions(service, { ...revised, revisedByChange: true, change: summary, series: { id: input.series.id, ...seriesDrawing(stored, input.series.id) },
-      ...(rounded ? { rounded: { readings: rounded, note: 'These readings missed one by a rounding step; the difference went to the largest share of each. Give shares that sum to one to keep them exactly as written.' } } : {}),
+      ...seriesNotes(change),
       ...(stillFlat.length ? { stillFlat } : {}), coverage: coverageSummary(questionModel(stored, []), previousTops(previous)) }));
   },
 );
@@ -934,6 +954,10 @@ server.registerTool(
     inputSchema: z.object({
       modelHash: z.string().length(64),
       includeDefinition: z.boolean().default(false),
+      integrity: z.object({
+        section: z.enum(CHECKS as unknown as [string, ...string[]]).optional(),
+        start: z.string().min(1).max(512).optional(),
+      }).strict().optional().describe('Read-only checks on this definition. Give {} for all or start for one process and its copied value. Page findings with offset and limit.'),
       ids: z.array(z.string().trim().min(1).max(512)).max(40).optional().describe('Look up exact records by id: an Event, a Cut, a Thing, a relation, a binding, a concept, a cause question, a process. Each comes back whole, as the model stores it, with what it refers to and what refers to it. An id the model does not hold is named in notFound with the ids nearest to it.'),
       text: z.string().trim().min(1).max(200).optional().describe('Search every record for these words; all must occur in its id or its own words. One line per match; read the ones you need whole with ids.'),
       from: z.number().finite().optional().describe('With text, collections or alone: only records whose interval or moment falls in the span from..to.'),
@@ -953,7 +977,17 @@ server.registerTool(
     // is written whole to a file and offered in pages, then the summary's id lists show their first ids,
     // with the complete summary in a file too.
     // A lookup reads the parts asked for, and nothing else of the model.
-    if (input.series !== undefined || input.ids?.length || input.text || input.from !== undefined || input.to !== undefined || input.collections?.length) return toolResult(await lookupModel(service, input));
+    const lookup = input.series !== undefined || input.ids?.length || input.text || input.from !== undefined || input.to !== undefined || input.collections?.length;
+    if (input.integrity) {
+      if (lookup || input.fields || input.includeDefinition || input.definitionCursor) throw new Error('Use integrity separately from lookup and definition options.');
+      const { modelHash, model } = await service.inspectModel({ modelHash: input.modelHash, includeDefinition: true });
+      const report = checkModel(model, { modelHash, ...input.integrity, offset: input.offset, limit: input.limit });
+      if (!fitsOneMessage(report) || stringifyJson(report, null, 2).length > RESULT_CHARACTERS.life_model_inspect) {
+        throw new Error('Check result too large. Request fewer findings with limit.');
+      }
+      return toolResult(report);
+    }
+    if (lookup) return toolResult(await lookupModel(service, input));
     const definitionPage = (model, cursor = null) => pagedText(stringifyJson(model), { kind: 'definition', key: readKey({ modelHash: input.modelHash }), cursor, size: input.definitionPageChars, maxSerializedChars: RESULT_CHARACTERS.life_model_inspect - 20_000 });
     if (input.definitionCursor) {
       const { schema, modelHash, model } = await service.inspectModel({ modelHash: input.modelHash, includeDefinition: true });
@@ -1643,7 +1677,7 @@ const revisionLayerEvidenceSchema = z.object({
 server.registerTool(
   'life_story_revision_diagnose',
   {
-    description: 'Localize a cited story problem to the least foundational supported layer—model, cut, trajectory, or rendering—without rewriting prose, mutating canon, or pretending to measure literary quality.',
+    description: 'Localize a cited story problem to the first insufficient layer in the order model, cut, trajectory, then rendering, without rewriting prose, mutating canon, or pretending to measure literary quality.',
     inputSchema: z.object({
       diagnosisId: z.string().min(1).max(200),
       authority: z.object({

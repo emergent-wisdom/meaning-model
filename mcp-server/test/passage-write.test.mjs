@@ -1,5 +1,7 @@
 // Writing one's own text into the narrative graph in small linked passages (life_passage_write).
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -12,6 +14,7 @@ import { applyModelChange } from '../src/model-change.mjs';
 import { eventsChange } from '../src/events-record.mjs';
 import { valuesChange } from '../src/values-record.mjs';
 import { recordCarve } from '../src/carve-record.mjs';
+import { momentRead, personStateAt } from '../src/model-questions.mjs';
 import { passageModelChange, passagePointers, passageWorld, passageWriteSchema, passageWriteSuccessor } from '../src/passage-write.mjs';
 import { assertPassageGrounding, isEventRenderEdge } from '../src/narrative-grounding.mjs';
 
@@ -88,6 +91,31 @@ test('a new part under the document root and a part within it, each passage link
   assert.deepEqual(children(fourth.successor, 'ch1'), ['ch1.p1', 'ch1.between', 'ch1.next', 'ch1.p2', 'ch1.s1', 'ch1.p4']);
   assert.deepEqual(fourth.successor.edges.filter((edge) => edge.relation === 'contains' && edge.source.node_id === 'ch1').map((edge) => edge.order).sort(), [0, 1, 2, 3, 4, 5]);
   assert.equal(fourth.inserted, true);
+});
+
+test('a part that exists stays in its document: the passages go there, no empty document is made, and the reply names the one it is', () => {
+  const model = world();
+  const essay = { id: 'essay', title: 'How it was made' };
+  const about = { text: 'The model came first.', noLinkReason: 'An account of the work, which tells no Event.' };
+  const book = passageWriteSuccessor(graph(), model, input({ part: { id: 'ch1', title: 'The Letters' }, passages: [{ text: 'The fire took the letters.', tells: ['event.letters'] }] }), { graphHash: HASH }).successor;
+  const into = (definition, part) => passageWriteSuccessor(definition, model, input({ document: essay, part, passages: [about] }), { graphHash: HASH });
+  // The second text names its first part as the book named its own.
+  const taken = into(book, { id: 'ch1', title: 'The model' });
+  assert.deepEqual(children(taken.successor, 'ch1'), ['ch1.p1', 'ch1.p2']);
+  assert.deepEqual(taken.successor.roots, ['book']);
+  assert.equal(taken.documentId, 'book');
+  assert.deepEqual(taken.leftOut, ['document essay: part ch1 lies in the document book, so the passages were written there. To write into essay, give the part an id that is not in use.']);
+  // A new part within a part of the book lies in the book as well.
+  const inside = into(book, { id: 'essay.ch1', title: 'The model', within: 'ch1' });
+  assert.deepEqual([inside.documentId, inside.successor.roots, children(inside.successor, 'ch1')], ['book', ['book'], ['ch1.p1', 'essay.ch1']]);
+  assert.match(inside.leftOut[0], /^document essay: part ch1 lies in the document book, .* leave part\.within out, or name a part of essay in it\.$/u);
+  // With an id of its own the part goes into the new document, and the same holds once that document is there.
+  const own = into(book, { id: 'essay.ch1', title: 'The model' });
+  assert.deepEqual([own.documentId, children(own.successor, 'essay'), own.leftOut], ['essay', ['essay.ch1'], []]);
+  const again = into(own.successor, { id: 'ch1' });
+  assert.deepEqual([again.documentId, again.leftOut.length, children(again.successor, 'essay.ch1')], ['book', 1, ['essay.ch1.p1']]);
+  const right = into(own.successor, { id: 'essay.ch1' });
+  assert.deepEqual([right.documentId, right.leftOut, children(right.successor, 'essay.ch1')], [undefined, [], ['essay.ch1.p1', 'essay.ch1.p2']]);
 });
 
 test('what is refused, and the links left out while the passage is written', () => {
@@ -185,6 +213,19 @@ test('what passages changed is one model change; what cannot be recorded is left
   assert.match(second.leftOut[0], /^passages\[1\] \(ch1\.p2\) changes\[0\] \(ada\.trust\): left out: event\.leaves puts ada\.trust at 4 at 1837, and event\.leaves puts it at 1 then/u);
 });
 
+test('an initial value copied from a recorded value follows it when a passage tells that date again', () => {
+  // Ada's trust was opened with 7 at 1815, the date nearest time 0; an Event that begins then is told with another value.
+  const opened = world();
+  const model = applyModelChange(opened, HASH, eventsChange(opened, { holder: 'test', events: [{ id: 'event.song', label: 'Her mother sings to her', start: 1815, end: 1816, people: [{ id: 'ada' }] }] }).change).successor;
+  const told = (holder) => {
+    const raw = input({ holder, part: { id: 'ch1' }, passages: [{ text: 'A song.', tells: ['event.song'], changes: [{ process: 'ada.trust', before: 8, after: 9 }] }] });
+    const { change, leftOut } = passageModelChange(model, raw, passageWriteSuccessor(graph(), model, raw, { graphHash: HASH }).entries);
+    assert.deepEqual(leftOut, []);
+    return applyModelChange(model, HASH, change).successor.processes.find((process) => process.id === 'ada.trust').initial_value.value;
+  };
+  assert.deepEqual([told('test'), told('writer')], [8, 7], 'only where the holder of the value it was copied from records it again');
+});
+
 // A person written at a moment that no reading of theirs covers was written from an older state, or from none. The
 // reply says so on that person's line and names the tool, so that "after the scene, go back into the model" has a place
 // to start; a reading that covers the moment leaves the line as it was.
@@ -252,6 +293,21 @@ test('the reply shows the world at the moment told: where its people stand, what
   assert.deepEqual(passageWorld(model, second.successor, second.entries, { boundModelHash: HASH, modelChanged: true }), [], 'not when this call changed the model');
   // Only a passage linked to nothing still asks.
   assert.deepEqual(passagePointers(first.entries), ['ch1.p2 tells no Event and names no one: what in the model does it show?']);
+});
+
+test('what is held throughout an Event stands in the reply at any time inside the Event, in the words of the short read of a moment', () => {
+  const recorded = (model, holder, points) => applyModelChange(model, HASH, valuesChange(model, { holder, reason: 'What holds that year.', values: [{ processId: 'ada.trust', points }] })).successor;
+  const throughout = (value) => ({ eventId: 'event.leaves', level: 'throughout', value, tag: 'sketch' });
+  const line = (model, at, options = {}) => passageWorld(model, graph(), [{ id: 'x', tells: [], people: ['ada'], worldTime: at }], options)[0];
+  // ada.trust: 6 at 1835, 2 at 1836; and 4 throughout the year in which she leaves home, 1836 to 1837.
+  const model = recorded(world(), 'test', [throughout(4)]);
+  assert.equal(line(model, 1836.5), `ada at 1836.5: trust 4 throughout She leaves home (1836 to 1837)${UNREAD}`);
+  assert.equal(line(model, 1835.5), `ada at 1835.5: trust 6 since 1835, 2 by 1836${UNREAD}`, 'not before the Event');
+  assert.equal(line(model, 1837), `ada at 1837: trust 2 since 1836${UNREAD}`, 'nor from its end');
+  assert.match(momentRead(model, { at: 1836.5, states: [personStateAt(model, 'ada', 1836.5)] }).people[0].stands, /^trust 4 throughout She leaves home \(1836 to 1837\)/u);
+  // A value dated inside the Event is the later word, and a holder's own account is theirs also when it is only a level.
+  assert.equal(line(recorded(model, 'test', [{ time: 1836.4, value: 3, tag: 'sketch' }]), 1836.5), `ada at 1836.5: trust 3 since 1836.4${UNREAD}`);
+  assert.equal(line(recorded(model, 'writer', [throughout(5)]), 1836.5, { holder: 'writer' }), `ada at 1836.5: trust 5 throughout She leaves home (1836 to 1837)${UNREAD}`);
 });
 
 // The first passages of a text wait for the review of areas in every mode (areas.mjs): answered here as a writer
@@ -572,6 +628,156 @@ test('through the real server: the files come from the graph, so the text is sen
   assert.match(again.kept.join('\n'), /02-away\.md belongs to no part now and was changed since it was saved: left as it is/u);
 });
 
+// The same small world stored by a service of this process, its review of areas answered.
+async function storedWorld(t, options) {
+  const { LifeSimulationService } = await import('../src/service.mjs');
+  const service = new LifeSimulationService(options);
+  t.after(() => service.close());
+  await service.initialize();
+  const seed = firstWrite().arguments.model;
+  seed.meaning_model.events[0].interval = { start: 1800, end: 1860 };
+  let { modelHash } = await service.registerModel({ requestId: 'seed', model: seed });
+  for (const [index, change] of [() => peopleChange, (model) => valuesChange(model, valuesInput), (model) => eventsChange(model, eventsInput).change].entries()) {
+    const { model } = await service.inspectModel({ modelHash, includeDefinition: true });
+    const { successor } = applyModelChange(model, modelHash, change(model));
+    modelHash = (await service.reviseModel({ requestId: `revision-${index}`, previousModelHash: modelHash, model: successor })).modelHash;
+  }
+  return { service, modelHash: await reviewedIn(service, modelHash) };
+}
+
+test('a refused first passage leaves no empty document behind, unless the refusal names it to record something against', async (t) => {
+  const { writePassages } = await import('../src/passage-write.mjs');
+  const { service, modelHash } = await storedWorld(t);
+  const stored = async () => (await service.listNarrativeRevisions()).revisions.map((revision) => revision.graph_hash);
+  const book = { modelHash, document: { id: 'book', title: 'The Letters' }, holder: 'writer' };
+  const first = (requestId, passage, options) => writePassages(service, { requestId, ...book, part: { id: 'ch1', title: 'The Fire' }, passages: [{ text: 'The fire took the letters.', tells: ['event.letters'], ...passage }] }, options);
+  await assert.rejects(first('first', { text: 'word '.repeat(3_001) }), /one call writes 3,000 at most/u);
+  const unknown = await first('first', { tells: ['event.returns'] }).catch((error) => error.message);
+  assert.deepEqual(await stored(), []);
+  // There is no graph to rebind: the call itself names the model.
+  assert.match(unknown, /tells names event\.returns, which is not an Event .*; if you recorded it since, give the modelHash of that revision and write again, or give noLinkReason\.$/u);
+  // The same request, put right, is written: into the graph that a document started without text has.
+  const written = await first('first');
+  const started = await writePassages(service, { requestId: 'start', ...book });
+  assert.equal(service.narrativeRevisionReceipt('first').previousGraphHash, started.graphHash);
+  assert.deepEqual(await stored(), [started.graphHash, written.graphHash]);
+  assert.equal((await first('first')).graphHash, written.graphHash);
+  // The author is recorded against the graph that the refusal names: there the document is started.
+  const essay = () => writePassages(service, { requestId: 'essay', ...book, document: { id: 'essay', title: 'How it was made' }, part: { id: 's1' }, passages: [{ text: 'The fire came first.', tells: ['event.letters'] }] }, { authorOf: () => null });
+  const refused = await essay().catch((error) => error.message);
+  const [, named] = /^No one is recorded as the author of essay.* graphHash ([a-f0-9]{64})/u.exec(refused);
+  assert.deepEqual(await stored(), [started.graphHash, written.graphHash, named]);
+  assert.equal(await essay().catch((error) => error.message), refused);
+});
+
+test('two texts saved into one folder keep their own files, and an earlier call sent again does not put the older text back', async (t) => {
+  const { mkdtemp, readFile, readdir, rm, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { writePassages } = await import('../src/passage-write.mjs');
+  const { editNarrativeGraph } = await import('../src/narrative-editing.mjs');
+  const { saveNarrative } = await import('../src/narrative-save.mjs');
+  const { service, modelHash } = await storedWorld(t);
+  const folder = await mkdtemp(join(tmpdir(), 'passage-save-two-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const names = async () => (await readdir(folder)).filter((name) => name.endsWith('.md')).sort();
+  const write = (extra) => writePassages(service, { holder: 'writer', saveTo: folder, ...extra });
+
+  const first = { requestId: 'book-1', modelHash, document: { id: 'book', title: 'The Letters' }, part: { id: 'ch1', title: 'The Fire' }, passages: [{ text: 'The fire took the letters.', tells: ['event.letters'] }] };
+  const one = await write(first);
+  const two = await write({ requestId: 'book-2', graphHash: one.graphHash, part: { id: 'ch2', title: 'Away' }, passages: [{ text: 'She left by the kitchen door.', tells: ['event.leaves'] }] });
+  assert.deepEqual(await names(), ['01-the-fire.md', '02-away.md', 'the-letters.md']);
+
+  // Another text, in a graph of its own: the parts of the book are neither gone nor renumbered, and a part of the same
+  // name takes the next free one, at every later save too.
+  const essay = await write({ requestId: 'essay', modelHash, document: { id: 'essay', title: 'How it was made' }, part: { id: 's1', title: 'The Fire' }, passages: [{ text: 'The fire came first.', noLinkReason: 'An account of the work, which tells no Event.' }] });
+  const all = ['01-the-fire-2.md', '01-the-fire.md', '02-away.md', 'how-it-was-made.md', 'the-letters.md'];
+  assert.deepEqual(await names(), all);
+  assert.deepEqual(essay.saved, { files: `2 in ${folder}` });
+  assert.match(await readFile(join(folder, '01-the-fire.md'), 'utf8'), /The fire took the letters\./u);
+  assert.deepEqual((await saveNarrative(service, { graphHash: essay.graphHash, folder })).saved, ['how-it-was-made.md (4 words, unchanged)', '01-the-fire-2.md (4 words, unchanged)']);
+
+  // The first call sent again returns its receipt; the text has gone on since, and the files hold the text as it is now.
+  const again = await write(first);
+  assert.equal(again.graphHash, one.graphHash);
+  assert.deepEqual(await names(), all);
+  assert.match(await readFile(join(folder, 'the-letters.md'), 'utf8'), /She left by the kitchen door\./u);
+
+  // A record of an earlier version names no document: a part renumbered since still takes its old file with it, and the reply says so.
+  const path = join(folder, 'life-narrative-save.json');
+  const record = JSON.parse(await readFile(path, 'utf8'));
+  for (const file of ['01-the-fire.md', '02-away.md', 'the-letters.md']) delete record.files[file].documentId;
+  await writeFile(path, JSON.stringify(record));
+  const moved = await editNarrativeGraph(service, { requestId: 'move', graphHash: two.graphHash, accessScopes: ['author'], reason: 'It comes first.', author: 'writer', operations: [{ kind: 'move', nodeId: 'ch2', parentNodeId: 'book', index: 0 }] });
+  const three = await write({ requestId: 'book-3', graphHash: moved.graphHash, part: { id: 'ch1' }, passages: [{ text: 'She did not cry.', tells: ['event.letters'] }] });
+  assert.deepEqual(three.saved, { files: `3 in ${folder}`, removed: ['01-the-fire.md', '02-away.md'] });
+  const last = ['01-away.md', '01-the-fire-2.md', '02-the-fire.md', 'how-it-was-made.md', 'the-letters.md'];
+  assert.deepEqual(await names(), last);
+
+  // With two lines of the text after that first call there is no newest one: the files are left alone, and the reply says so.
+  await editNarrativeGraph(service, { requestId: 'other-line', graphHash: two.graphHash, accessScopes: ['author'], reason: 'Another line.', author: 'writer', operations: [{ kind: 'move', nodeId: 'ch2', parentNodeId: 'book', index: 0 }] });
+  const between = await write(first);
+  assert.equal(between.graphHash, one.graphHash);
+  assert.match(between.failures[0].message, /has branched after/u);
+  assert.deepEqual(await names(), last);
+});
+
+test('a folder reached through a link is saved into like any other; a file, or a link that leads nowhere, is refused', async (t) => {
+  const { mkdir, mkdtemp, readdir, rm, symlink, writeFile } = await import('node:fs/promises');
+  const { tmpdir } = await import('node:os');
+  const { saveNarrative } = await import('../src/narrative-save.mjs');
+  const root = await mkdtemp(join(tmpdir(), 'passage-save-link-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await mkdir(join(root, 'real'));
+  try { await symlink(join(root, 'real'), join(root, 'link'), 'dir'); await symlink(join(root, 'nowhere'), join(root, 'dangling'), 'dir'); }
+  catch (error) { if (process.platform === 'win32' && error.code === 'EPERM') return; throw error; }
+  await writeFile(join(root, 'file'), '');
+  const view = { roots: ['book'], nodes: [{ id: 'book', role: 'document_root', title: 'The Letters' }, { id: 'p1', role: 'story_passage', render: 'include', text: 'The fire.' }],
+    edges: [{ id: 'e1', relation: 'contains', source: { kind: 'node', node_id: 'book' }, target: { kind: 'node', node_id: 'p1' }, order: 0 }] };
+  const service = { queryNarrativeGraph: async () => view, renderNarrativeGraph: async () => ({ text: 'The fire.' }) };
+  const save = (...folder) => saveNarrative(service, { graphHash: HASH, folder: join(root, ...folder) });
+  assert.deepEqual((await save('link')).saved, ['the-letters.md (2 words)']);
+  assert.deepEqual((await save('link', 'new')).saved, ['the-letters.md (2 words)']);
+  assert.deepEqual((await readdir(join(root, 'real'))).sort(), ['life-narrative-save.json', 'new', 'the-letters.md']);
+  await assert.rejects(save('file'), /is a file, not a folder/u);
+  await assert.rejects(save('file', 'new'), /is not a folder: name a folder whose parent exists/u);
+  await assert.rejects(save('dangling'), /is a file, not a folder/u);
+});
+
+test('a passage split in two counts once: in its stretch, among the passages written, and in what the text tells', async (t) => {
+  const { writePassages } = await import('../src/passage-write.mjs');
+  const { editNarrativeGraph } = await import('../src/narrative-editing.mjs');
+  const { service, modelHash } = await storedWorld(t);
+  const words = (count, word) => Array.from({ length: count }, (_, index) => `${word}${index}`).join(' ');
+  const [fire, thought] = [words(550, 'fire'), words(550, 'thought')];
+  const one = await writePassages(service, { requestId: 'one', modelHash, document: { id: 'book', title: 'The Letters' }, holder: 'writer', part: { id: 'ch1', title: 'The Fire' },
+    passages: [{ id: 'long', text: `${fire}\n\n${thought}`, tells: ['event.letters', 'event.leaves'] }] });
+  assert.match(one.long[0], /^long is 1100 words, which is long: if more than one thing happens in it, split it/u);
+  const split = await editNarrativeGraph(service, { requestId: 'split', graphHash: one.graphHash, accessScopes: ['author'], reason: 'Two things happen in it.', author: 'writer', operations: [{ kind: 'split', nodeId: 'long',
+    parts: [{ id: 'long.a', text: fire, renders: ['event.letters'] }, { id: 'long.b', text: thought, noLinkReason: 'A reflection by the narrator.' }] }] });
+  // The text still holds 1,100 words, so its stretch of 2,000 has room for 800 more. Neither half tells event.leaves.
+  const next = await writePassages(service, { requestId: 'next', graphHash: split.graphHash, holder: 'writer', part: { id: 'ch1' }, passages: [{ text: words(800, 'ash'), tells: ['event.letters'] }] });
+  assert.match(next.stretch, /^The newest stretch of the text holds 1,900 of 2,000 words/u);
+  assert.deepEqual(next.world, ['untold nearby: event.leaves (1836)', '3 passages written since the model last changed']);
+});
+
+test('a passage can follow one of the passages that another was split into', async (t) => {
+  const { writePassages } = await import('../src/passage-write.mjs');
+  const { editNarrativeGraph } = await import('../src/narrative-editing.mjs');
+  const { service, modelHash } = await storedWorld(t);
+  const tells = ['event.letters'];
+  const text = async (graphHash) => (await service.renderNarrativeGraph({ graphHash, accessScopes: ['author'] })).text.split('\n\n').slice(2).join(' ');
+  const write = (requestId, graphHash, passages) => writePassages(service, { requestId, graphHash, holder: 'writer', part: { id: 'ch1' }, passages });
+  const one = await writePassages(service, { requestId: 'one', modelHash, document: { id: 'book', title: 'The Letters' }, holder: 'writer', part: { id: 'ch1', title: 'The Fire' },
+    passages: [{ id: 'p1', text: 'One.\n\nFour.', tells }, { id: 'p2', text: 'Seven.', tells }] });
+  const split = await editNarrativeGraph(service, { requestId: 'split', graphHash: one.graphHash, accessScopes: ['author'], reason: 'Two things happen in it.', author: 'writer',
+    operations: [{ kind: 'split', nodeId: 'p1', parts: [{ id: 'p1.a', text: 'One.', renders: tells }, { id: 'p1.b', text: 'Four.', renders: tells }] }] });
+  const between = await write('between', split.graphHash, [{ text: 'Two.', tells, after: 'p1.a' }, { text: 'Three.', tells }]);
+  assert.equal(await text(between.graphHash), 'One. Two. Three. Four. Seven.');
+  // After the last of them, and after the one that was split: at the end of what it became.
+  const after = await write('after', between.graphHash, [{ text: 'Five.', tells, after: 'p1.b' }, { text: 'Six.', tells, after: 'p1' }, { text: 'Eight.', tells, after: 'p2' }]);
+  assert.equal(await text(after.graphHash), 'One. Two. Three. Four. Five. Six. Seven. Eight.');
+});
+
 test('with an author enabled, no text is written until the author is recorded, and the reply shows the author beside the people', async (t) => {
   const { LifeSimulationService } = await import('../src/service.mjs');
   const { writePassages } = await import('../src/passage-write.mjs');
@@ -795,4 +1001,83 @@ test('through the real server with the storytelling add-on on: the document star
     passages: [{ text: 'The fire took the letters one by one.', noLinkReason: 'An opening image that tells no single Event.' }] });
   assert.equal(early.isError, true);
   assert.match(JSON.stringify(early.content), /No one is recorded as the author of book, so no text is written yet/u);
+});
+
+test('passages sent again under their request id with the text corrected are told how to change them', async (t) => {
+  const { writePassages } = await import('../src/passage-write.mjs');
+  const { service, modelHash } = await storedWorld(t);
+  const { graphHash } = await writePassages(service, { requestId: 'start', modelHash, document: { id: 'book', title: 'The Letters' }, holder: 'writer' });
+  const write = (requestId, text, extra = {}) => writePassages(service, { requestId, graphHash, holder: 'writer', document: { id: 'book', title: 'The Letters' }, part: { id: 'ch1', title: 'The Fire' },
+    passages: [{ id: 'fire', text, tells: ['event.letters'], people: ['ada'], ...extra }] });
+  await write('plain', 'The fire took the letters.');
+  await assert.rejects(write('plain', 'The fire took them all.'), /already bound to a different .*new requestId/u);
+  // With what the passage changed and what someone concluded, the text is the last step, and its refusal is in the reply.
+  const more = { id: 'after', changes: [{ process: 'ada.trust', before: 6, after: 3 }], concluded: [{ who: 'ada', text: 'What I love is taken.' }] };
+  const stored = await write('more', 'She reads what is left.', more);
+  assert.ok(!stored.partial, JSON.stringify(stored.failures));
+  const text = (await write('more', 'She reads nothing.', more)).failures.at(-1);
+  assert.deepEqual([text.stage, /life_narrative_edit/u.test(text.fix), /new requestId/u.test(text.fix), /exactly the same input/u.test(text.fix)], ['passages', true, true, false], text.fix);
+  const thought = (await write('more', 'She reads what is left.', { ...more, concluded: [{ who: 'ada', text: 'It is over.' }] })).failures[0];
+  assert.deepEqual([thought.stage, /new requestId/u.test(thought.fix), /exactly the same input/u.test(thought.fix)], ['notes', true, false], thought.fix);
+});
+
+test('a write cut off between its conclusions and its text is finished after a restart, and says that the conclusions stand', async (t) => {
+  const { writePassages } = await import('../src/passage-write.mjs');
+  const { LifeSimulationService } = await import('../src/service.mjs');
+  const { RustEngineProcess } = await import('../src/rust-engine-process.mjs');
+  const directory = await mkdtemp(join(tmpdir(), 'passages-again-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const options = () => { const backend = new RustEngineProcess(); backend.childEnvironment = { ...process.env, LIFE_SIM_STATE_FILE: join(directory, 'state.sqlite') }; return { backend }; };
+  const { service, modelHash } = await storedWorld(t, options());
+  const { graphHash } = await writePassages(service, { requestId: 'start', modelHash, document: { id: 'book', title: 'The Letters' }, holder: 'writer' });
+  const send = (to, requestId, passage) => writePassages(to, { requestId, graphHash, holder: 'writer', document: { id: 'book', title: 'The Letters' }, part: { id: 'ch1', title: 'The Fire' }, passages: [{ tells: ['event.letters'], people: ['ada'], ...passage }] });
+  await send(service, 'before', { id: 'fire', text: 'The fire took the letters.' });
+  const after = { id: 'after', text: 'She reads what is left.', concluded: [{ who: 'ada', text: 'What I love is taken.' }] };
+  const revise = service.reviseNarrativeGraphByDelta.bind(service);
+  service.reviseNarrativeGraphByDelta = async (input) => { if (input.requestId === 'once') throw new Error('The engine stopped.'); return revise(input); };
+  const cut = await send(service, 'once', after);
+  assert.deepEqual([cut.partial, cut.failures.map((failure) => failure.stage), cut.recorded.conclusions], [true, ['passages'], 1]);
+  await service.close();
+  const later = new LifeSimulationService(options());
+  t.after(() => later.close());
+  await later.initialize();
+  const again = await send(later, 'once', after);
+  assert.deepEqual([again.failures.map((failure) => failure.stage), again.passages.map((passage) => passage.id)], [['notes'], ['after']]);
+  assert.match(again.failures[0].fix, /requestId once recorded before stand, and this call added none.*new requestId/u);
+  assert.doesNotMatch(again.failures[0].fix, /exactly the same input/u);
+  const { nodes } = await later.queryNarrativeGraph({ graphHash: again.graphHash, mode: 'full', includeContent: true, accessScopes: ['author'] });
+  assert.equal(nodes.filter((node) => node.id.includes('.concluded.')).length, 1, 'once');
+});
+
+test('conclusions that go in two writes are completed after a restart between the two', async (t) => {
+  const { writePassages } = await import('../src/passage-write.mjs'); const { recordEvents } = await import('../src/events-record.mjs');
+  const { LifeSimulationService } = await import('../src/service.mjs'); const { RustEngineProcess } = await import('../src/rust-engine-process.mjs');
+  const directory = await mkdtemp(join(tmpdir(), 'two-writes-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const five = [1, 2, 3, 4, 5]; const concluded = (what) => Array.from({ length: 8 }, (_, i) => ({ who: 'ada', text: `Thought ${i + 1} of ${what}.` }));
+  const events = (graphHash, modelHash) => ({ requestId: 'once', previousModelHash: modelHash, holder: 'writer', graph: { graphHash, accessScopes: ['author'] },
+    events: five.map((n) => ({ id: `day-${n}`, label: `Day ${n} after`, start: 1835 + n / 10, end: 1835.05 + n / 10, people: [{ id: 'ada' }], concluded: concluded(`day ${n}`) })) });
+  const calls = {
+    events: { send: (to, graphHash, modelHash) => recordEvents(to, events(graphHash, modelHash), { coverage: () => null, withQuestions: (value) => value }), graphOf: (reply) => reply.graph.graphHash, said: (reply) => reply.events.conclusions },
+    passages: { send: (to, graphHash) => writePassages(to, { requestId: 'once', graphHash, holder: 'writer', document: { id: 'book', title: 'The Letters' }, part: { id: 'ch1', title: 'The Fire' }, passages: five.map((n) => ({ id: `after-${n}`, tells: ['event.letters'], people: ['ada'], text: `She reads what is left, ${n}.`, concluded: concluded(`page ${n}`) })) }),
+      graphOf: (reply) => reply.graphHash, said: (reply) => reply.failures.find((failure) => failure.stage === 'notes').fix },
+  };
+  for (const [name, { send, graphOf, said }] of Object.entries(calls)) {
+    const options = () => { const backend = new RustEngineProcess(); backend.childEnvironment = { ...process.env, LIFE_SIM_STATE_FILE: join(directory, `${name}.sqlite`) }; return { backend }; };
+    const { service, modelHash } = await storedWorld(t, options());
+    const { graphHash: started } = await writePassages(service, { requestId: 'start', modelHash, document: { id: 'book', title: 'The Letters' }, holder: 'writer' });
+    const { graphHash } = await writePassages(service, { requestId: 'before', graphHash: started, holder: 'writer', document: { id: 'book', title: 'The Letters' }, part: { id: 'ch1', title: 'The Fire' }, passages: [{ id: 'fire', tells: ['event.letters'], people: ['ada'], text: 'The fire took the letters.' }] });
+    const count = async (to, hash) => (await to.queryNarrativeGraph({ graphHash: hash, mode: 'full', includeContent: true, accessScopes: ['author'] })).nodes.filter((node) => node.id.includes('.concluded.')).length;
+    // The engine stops before the second write of notes, and so before the text of the passages.
+    for (const [method, stops] of [['applyNarrativeBatch', 'once:notes-2'], ['reviseNarrativeGraphByDelta', 'once']]) {
+      const run = service[method].bind(service); service[method] = async (input) => { if (input.requestId === stops) throw new Error('The engine stopped.'); return run(input); };
+    }
+    const cut = await send(service, graphHash, modelHash);
+    assert.deepEqual([await count(service, graphOf(cut)), /\b8 conclusion\(s\) were not/u.test(said(cut))], [32, true], `${name}: ${said(cut)}`);
+    await service.close();
+    const later = new LifeSimulationService(options()); t.after(() => later.close()); await later.initialize();
+    const again = await send(later, graphHash, modelHash);
+    assert.equal(await count(later, graphOf(again)), 40, `${name}: the missing ones are stored`);
+    assert.match(said(again), /recorded before stand, and this call added the 8 that were missing/u);
+  }
 });

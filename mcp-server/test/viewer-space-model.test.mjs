@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import { LifeSimulationService } from '../src/service.mjs';
 import { spaceModel, positionAt, timeSpan, planeOf, lifeLocations, locationSequence, spaceConnections, spatialRecordText, resolveSpaceSelection, spaceToViewerTime, viewerToSpaceTime, placedEvents,
   degreesPer, metresPer, geodetic, globeOf, globeXYZ, globeAngles, globeFraming, circularSpan, arcBetween, graticuleStep, graticuleLines, graticuleTicks, viewArc, GLOBE_RADIUS, EARTH_RADIUS_M, WIDE_SPAN } from '../viewer/public/space-model.js';
@@ -404,4 +406,28 @@ test('a great circle joins two places along the surface, and the graticule and t
   assert.ok(closeBy.distance - GLOBE_RADIUS < 20 && closeBy.spread < 1); assert.ok(farOff.distance > 280, 'a spread over more than half the globe is seen whole');
   near(globeAngles(closeBy.direction).latitude, 51.493, 'the camera is over the centre of the pair', 0.01);
   assert.ok(globeFraming([], {}).distance > 280, 'with nothing to look at the whole globe is in view');
+});
+
+test('the details of a position give its coordinates and its uncertainty as declared, in degrees too', () => {
+  const source = readFileSync(new URL('../viewer/public/space-view.js', import.meta.url), 'utf8');
+  const cut = (start, end) => { const from = source.indexOf(start), to = source.indexOf(end, from); assert.ok(from >= 0 && to > from, start); return source.slice(from, to + end.length); };
+  const context = { element: (_tag, text) => text }; vm.createContext(context);
+  vm.runInContext(`${cut('const number =', ';\n')} this.say = (object, position) => { const said = [], coordinate = { append: (text) => said.push(text) };
+    ${cut("coordinate.append(element('p', object.axes.map(", "'m'));")} ${cut('const precision = object.axes.map(', "'a'));")} return said; };`, context);
+  const place = (id, axis, value, uncertainty, extra = {}) => ({ id: `${id}.position.${axis}`, unit: 'degrees', reference_frame: 'WGS84', scale: { semantic_role: 'position', axis, label: id }, support: [`spatial_entity:${id}`],
+    initial_value: { kind: 'scalar', value }, uncertainty, ...extra });
+  const told = (id, axes, uncertainty, extra) => { const [frame] = spaceModel({ time_unit: 'year', processes: Object.entries(axes).map(([axis, value]) => place(id, axis, value, uncertainty, extra)) }).frames; return [...context.say(frame.objects[0], null)]; };
+  assert.deepEqual(told('church', { latitude: 51.5074, longitude: -0.1278 }, { kind: 'standard_deviation', value: 0.002 }), ['latitude 51.5074 · longitude -0.1278', 'latitude ± 0.002 · longitude ± 0.002']);
+  assert.deepEqual(told('school', { latitude: 51.5092, longitude: -0.1311 }, { kind: 'interval', lower: 51.5088, upper: 51.5096 })[1], 'latitude within 51.5088–51.5096 · longitude within 51.5088–51.5096');
+  const metres = { unit: 'm', reference_frame: 'yard' };
+  assert.deepEqual(told('mill', { x: 1200, y: 40.25 }, { kind: 'standard_deviation', value: 0.5 }, metres), ['x 1,200 · y 40.25', 'x ± 0.5 · y ± 0.5']);
+  assert.equal(context.say({ axes: ['x', 'latitude'], position: [0, 0], precision: [], moves: true }, [10 / 3, 10 / 3])[0], 'x 3.33 · latitude 3.333333', 'where motion has carried a thing is a computed number');
+});
+
+test('a place whose name holds a full stop is listed by its whole name', () => {
+  const boundaries = ['St. Petersburg, the capital until 1918', 'St. Helena, the island', 'Mt. Vernon', 'The old harbour. Boats land at its north quay.', 'The mill; a stone house by the river'];
+  const { settings } = spaceModel({ time_unit: 'year', processes: [], meaning_model: { referents: boundaries.map((boundary, i) => ({ id: `r${i}`, boundary })),
+    events: boundaries.map((_, i) => ({ id: `e${i}`, boundary: 'something happens', interval: { start: 1900, end: 1901 } })),
+    event_referent_bindings: boundaries.map((_, i) => ({ target: { kind: 'event', event_id: `e${i}` }, referent_id: `r${i}`, role: 'setting', binding_type: 'located_in' })) } });
+  assert.deepEqual(settings.map((place) => place.name).sort(), ['Mt. Vernon', 'St. Helena, the island', 'St. Petersburg, the capital until 1918', 'The mill', 'The old harbour']);
 });

@@ -9,6 +9,7 @@ import { surfaceModes } from './addon-config.mjs';
 import { FORWARD_KINDS, indexModel, modeledPeople, readDraws } from './model-questions.mjs';
 import { processTree, valueReach } from './process-tree.mjs';
 import { isPositionProcess } from './thing-lines.mjs';
+import { textStart } from './paging.mjs';
 
 export const WORK_HOLDS_SCHEMA = 'meaning-model-work-holds/v1';
 // How many names a line gives before it says how many more there are.
@@ -37,7 +38,7 @@ const words = (text) => (String(text ?? '').trim().match(/\S+/gu) ?? []).length;
 function world(model, lines, counts) {
   const index = indexModel(model);
   const people = modeledPeople(index).map((person) => person.id);
-  const ofPerson = (process) => people.includes(process.subject) || people.some((id) => String(process.id).startsWith(`${id}.`));
+  const ofPerson = (process) => people.includes(process.scale?.subject_referent_id) || people.some((id) => String(process.id).startsWith(`${id}.`));
   // Where something stands is counted on its own line, not among the processes followed over time.
   const processes = (model.processes ?? []).filter((process) => !isPositionProcess(process));
   const positions = (model.processes ?? []).length - processes.length;
@@ -87,7 +88,7 @@ function world(model, lines, counts) {
     .sort((a, b) => (reach.get(a.id)?.values ?? 0) - (reach.get(b.id)?.values ?? 0) || String(a.id).localeCompare(String(b.id)));
   if (thin.length && thin.length < followed.length) lines.push(`Processes ${scope}with three values or fewer over their whole span: ${names(thin.map((process) => `${process.id} (${reach.get(process.id)?.values ?? 0})`))}.`);
   // Whether anything depends on anything, and whether anyone holds a different number.
-  const laws = (model.laws ?? []).length; const dependencies = (model.dependencies ?? []).length; const concepts = (model.meaning_model?.concepts ?? []).length;
+  const laws = (model.laws ?? []).length; const dependencies = (model.dependencies ?? []).length; const { concepts } = index.abstractions;
   const holders = [...new Set((model.value_series ?? []).map((series) => series.holder).filter(Boolean))].sort();
   Object.assign(counts, { laws, dependencies, concepts, holders: holders.length });
   lines.push(laws + dependencies + concepts === 0
@@ -130,11 +131,14 @@ function text(model, view, index, counts) {
   }
   const ordered = (nodeId) => (children.get(nodeId) ?? []).slice().sort((a, b) => a[0] - b[0]).map(([, id]) => id).filter((id) => nodes.has(id));
   const isPassage = (node) => node.role === 'story_passage' && node.node_type === 'document.passage' && String(node.text ?? '').trim();
+  // A passage that was split stays as a hidden container, with the text and the links it had: what it holds now stands
+  // in its place.
+  const standing = (node) => (isPassage(node) && node.render === 'exclude' ? ordered(node.id).flatMap((id) => standing(nodes.get(id))) : [node]);
   const rows = []; let passages = 0; let unlinked = 0; let total = 0;
   // A part is whatever directly holds passages: a part of a document, or the document itself.
   const visit = (nodeId, seen) => {
     if (seen.has(nodeId)) return; seen.add(nodeId);
-    const kids = ordered(nodeId).map((id) => nodes.get(id));
+    const kids = ordered(nodeId).flatMap((id) => standing(nodes.get(id)));
     const own = kids.filter(isPassage);
     if (own.length) {
       const told = new Set(); let size = 0;
@@ -149,7 +153,7 @@ function text(model, view, index, counts) {
       const from = spans.length ? Math.min(...spans.map((interval) => interval.start)) : null;
       const to = spans.length ? Math.max(...spans.map((interval) => interval.end ?? interval.start)) : null;
       const node = nodes.get(nodeId);
-      rows.push({ title: String(node.title ?? node.text ?? nodeId).trim().split('\n')[0].slice(0, 80) || nodeId, words: size, events: told.size, from, to });
+      rows.push({ title: textStart(String(node.title ?? node.text ?? nodeId).trim().split('\n')[0], 80) || nodeId, words: size, events: told.size, from, to });
     }
     for (const kid of kids) if (!isPassage(kid)) visit(kid.id, seen);
   };

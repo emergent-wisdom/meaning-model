@@ -811,17 +811,48 @@ pub fn compile_narrative_graph(
 /// A node or an edge, identified by its id.
 trait KeyedRecord: Clone + PartialEq {
     fn key(&self) -> &str;
+    /// Whether two records are written identically, and so hash identically.
+    /// `==` is not enough for a record with decimal numbers: it holds between
+    /// 0.0 and -0.0, which are written, and hashed, differently.
+    fn same(&self, other: &Self) -> bool;
 }
 
 impl KeyedRecord for NarrativeNode {
     fn key(&self) -> &str {
         &self.id
     }
+    fn same(&self, other: &Self) -> bool {
+        self == other && self.number_bits() == other.number_bits()
+    }
+}
+
+impl NarrativeNode {
+    /// The bits of every decimal number a node can hold.
+    fn number_bits(&self) -> [Option<u64>; 7] {
+        let (first, second) = match &self.uncertainty {
+            ClaimUncertainty::StandardDeviation { value } => (Some(*value), None),
+            ClaimUncertainty::Interval { lower, upper } => (Some(*lower), Some(*upper)),
+            ClaimUncertainty::Exact | ClaimUncertainty::Unknown => (None, None),
+        };
+        [
+            self.value_time,
+            self.evidence_cutoff,
+            self.interval.as_ref().map(|interval| interval.start),
+            self.interval.as_ref().map(|interval| interval.end),
+            self.authority.as_ref().map(|authority| authority.weight),
+            first,
+            second,
+        ]
+        .map(|number| number.map(f64::to_bits))
+    }
 }
 
 impl KeyedRecord for NarrativeEdge {
     fn key(&self) -> &str {
         &self.id
+    }
+    fn same(&self, other: &Self) -> bool {
+        self == other
     }
 }
 
@@ -898,7 +929,7 @@ fn sorted_patch_operations<T: KeyedRecord, Operation>(
             cursor += 1;
         }
         if cursor < previous.len() && previous[cursor].key() == target.key() {
-            if previous[cursor] != *target {
+            if !previous[cursor].same(target) {
                 operations.push(replace(target));
             }
             cursor += 1;
@@ -991,7 +1022,7 @@ pub(crate) fn build_narrative_graph_delta_general(
                     let moved = nodes.remove(current);
                     nodes.insert(index, moved);
                 }
-                if nodes[index] != *target {
+                if !nodes[index].same(target) {
                     node_operations.push(NarrativeNodePatchOperation::Replace {
                         node: target.clone(),
                     });
@@ -1037,7 +1068,7 @@ pub(crate) fn build_narrative_graph_delta_general(
                     let moved = edges.remove(current);
                     edges.insert(index, moved);
                 }
-                if edges[index] != *target {
+                if !edges[index].same(target) {
                     edge_operations.push(NarrativeEdgePatchOperation::Replace {
                         edge: target.clone(),
                     });
@@ -1441,12 +1472,12 @@ impl MaterializedNarrative {
                 .nodes
                 .values()
                 .zip(&definition.nodes)
-                .all(|(held, node)| held.as_ref() == node)
+                .all(|(held, node)| held.same(node))
             && self
                 .edges
                 .values()
                 .zip(&definition.edges)
-                .all(|(held, edge)| held.as_ref() == edge)
+                .all(|(held, edge)| held.same(edge))
     }
 }
 
@@ -2647,10 +2678,16 @@ mod materialization_tests {
         }
         let expected: BTreeSet<String> = all
             .into_iter()
-            .map(|kind| serde_json::to_value(kind).unwrap().as_str().unwrap().to_owned())
+            .map(|kind| {
+                serde_json::to_value(kind)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
             .collect();
-        let described: BTreeSet<String> = crate::machine_description()["narrative_understanding_graph"]
-            ["model_anchor_kinds"]
+        let described: BTreeSet<String> = crate::machine_description()
+            ["narrative_understanding_graph"]["model_anchor_kinds"]
             .as_array()
             .expect("model_anchor_kinds array")
             .iter()

@@ -90,6 +90,8 @@ function activeConcept(state, conceptId, purpose) {
   return concept;
 }
 
+const relationKey = (relation) => `${relation.kind}\u0000${relation.sourceConceptId}\u0000${relation.targetConceptId}\u0000${relation.label ?? ''}`;
+
 function assertNewId(state, recordId) {
   if (state.concepts.some((item) => item.id === recordId) || state.partitions.some((item) => item.id === recordId)
     || state.relations.some((item) => item.id === recordId)) fail(`identifier ${recordId} is already used in this ontology.`);
@@ -116,6 +118,8 @@ function assign(state, subjectNodeId, conceptId, fitLabel, step, relation = 'ins
 export function applyOperations(previous, operations, { step, subjectExists = () => true } = {}) {
   const state = structuredClone(normalizeOntology(previous));
   const created = new Set();
+  const doubled = new Set();
+  const repeats = (relation, index, relations) => relations.findIndex((other) => relationKey(other) === relationKey(relation)) < index;
   for (const [index, raw] of operations.entries()) {
     const operation = operationSchema.parse(raw);
     const at = `operation ${index} (${operation.op})`;
@@ -162,9 +166,13 @@ export function applyOperations(previous, operations, { step, subjectExists = ()
         const merged = activeConcept(state, operation.mergeConceptId, at);
         merged.status = 'merged'; merged.mergedInto = operation.keepConceptId;
         const keep = operation.keepConceptId; const gone = operation.mergeConceptId;
-        const seen = new Set();
-        state.instances = state.instances.map((item) => item.conceptId === gone ? { ...item, conceptId: keep } : item)
-          .filter((item) => { const key = `${item.subjectNodeId}\u0000${item.conceptId}`; if (seen.has(key)) return false; seen.add(key); return true; });
+        // A subject that is a member of one of the two concepts and an alias of the other is a member of the kept one.
+        const kept = new Map();
+        for (const item of state.instances.map((entry) => entry.conceptId === gone ? { ...entry, conceptId: keep } : entry)) {
+          const key = `${item.subjectNodeId}\u0000${item.conceptId}`;
+          if (!kept.has(key) || (kept.get(key).relation === 'alias' && item.relation !== 'alias')) kept.set(key, item);
+        }
+        state.instances = [...kept.values()];
         for (const partition of state.partitions) {
           if (partition.parentConceptId === gone) partition.parentConceptId = keep;
           partition.childConceptIds = [...new Set(partition.childConceptIds.map((child) => child === gone ? keep : child))];
@@ -173,6 +181,7 @@ export function applyOperations(previous, operations, { step, subjectExists = ()
           sourceConceptId: relation.sourceConceptId === gone ? keep : relation.sourceConceptId,
           targetConceptId: relation.targetConceptId === gone ? keep : relation.targetConceptId }))
           .filter((relation) => relation.sourceConceptId !== relation.targetConceptId);
+        for (const relation of state.relations.filter(repeats)) doubled.add(relation.id);
         // A merged concept's membership share joins the kept concept's share; the Cut still sums to one.
         state.memberships = state.memberships.map((membership) => {
           const folded = new Map();
@@ -230,6 +239,8 @@ export function applyOperations(previous, operations, { step, subjectExists = ()
       default: fail(`${at} is not supported.`);
     }
   }
+  // Two relations that a merge has made the same are one. Folded last, so that a later operation can still name either.
+  state.relations = state.relations.filter((relation, index, relations) => !doubled.has(relation.id) || !repeats(relation, index, relations));
   validateOntology(state);
   return { state, createdConceptIds: [...created] };
 }
@@ -262,7 +273,7 @@ export function validateOntology(state) {
     active(relation.targetConceptId, `Relation ${relation.id}`);
     if (relation.sourceConceptId === relation.targetConceptId) fail(`relation ${relation.id} connects a concept to itself.`);
     // Two relations of one kind between the same concepts may state different aspects; only an identical label repeats.
-    const key = `${relation.kind}\u0000${relation.sourceConceptId}\u0000${relation.targetConceptId}\u0000${relation.label ?? ''}`;
+    const key = relationKey(relation);
     if (relationKeys.has(key)) fail(`relation ${relation.id} repeats an existing ${relation.kind} relation with the same label.`);
     relationKeys.add(key);
     if (relation.kind === 'specialization') edges.get(relation.sourceConceptId).push(relation.targetConceptId);

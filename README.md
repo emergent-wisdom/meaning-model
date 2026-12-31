@@ -382,7 +382,23 @@ Check whose estimate it was and what has changed since. The optional
 `followThrough` question can draw attention to a part or a whole that has
 gone unexamined. The modeler decides what to investigate and what the
 evidence supports. After a write that revises both model and graph, keep
-both hashes from the reply. See the [upgrade notes](mcp-server/NPM-README.md#upgrading-to-0240).
+both hashes from the reply. See
+[keeping notes on the same graph](mcp-server/NPM-README.md#keeping-notes-on-the-same-graph).
+
+To check an existing account, run `meaning-model-mcp --check-model model.json`
+on a frozen export. Add `--section=starts --start=population` to compare a
+process named `population` with the observation from which its starting value
+was copied. The report leaves the file untouched. See
+[checking a saved model](mcp-server/README.md#checking-a-saved-model)
+for the checks, their limits, and the equivalent request on a stored model.
+
+**Numerical simulations in 0.26.0.** Check the step count when using decimal
+intervals. A duration of 2.1 with a step of 0.7 takes four steps. If a
+one-time threshold crossing falls on the last step of an accepted roll,
+the next roll can miss the event. When possible, simulate across the
+crossing in one roll. A backward roll can retain later observations.
+To inspect an earlier state, open a snapshot saved at that time.
+See the [changelog](CHANGELOG.md) for the affected example.
 
 ## Papers and worked examples
 
@@ -396,7 +412,7 @@ archived versions.
   to the same rules, not a separate theory or additional set of requirements.
 - **The Book of Conditions, fourth Book.** The accompanying novel PDF is
   `the-book-of-conditions-fourth.pdf`. Astra 6.3 at Persistent effort wrote
-  its 92,989 words in one turn on a development build of 0.23. A historical
+  its 92,989 words in one session on a development build of 0.23. A historical
   note follows. The separate `the-book-of-conditions-fourth.zip` holds the
   construction, a guide to the corrections and an offline restoration check.
   Three pairs of events were separated after the run. The prose is unchanged.
@@ -572,7 +588,7 @@ make check
 ## Release packaging
 
 `make release` checks and builds the package, then exports an allowlisted clean
-directory beneath `build/`. The export includes the three PDFs and their
+directory beneath `build/`. The export includes the four PDFs and their
 sources and the Book's selected public construction history, including attributed
 reviews and revisions. It excludes `.git`, build caches, private planning,
 coordination notes, raw session transcripts and unpublished working copies.

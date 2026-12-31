@@ -193,6 +193,7 @@ export function buildModelGraph(inspection = {}) {
       for (const [key, child] of Object.entries(value)) if (child && typeof child === 'object') pending.push([child, `${at}/${pointerToken(key)}`]);
     }
   });
+  const valueSeries = new Map(array(model.value_series).map((series) => [series.id, series]));
   const anchor = (endpoint) => {
     if (endpoint?.kind === 'node') return resolve('narrative', endpoint.node_id);
     if (endpoint?.kind !== 'anchor') return resolve('unknown_endpoint', JSON.stringify(endpoint));
@@ -210,10 +211,13 @@ export function buildModelGraph(inspection = {}) {
       }
       return targetId;
     }
+    // A dated value is no record of its own here: its process is, and the path stays on the link.
+    const series = kind === 'value_series' ? valueSeries.get(nativeId) : null;
+    if (series && pointerExists(series, endpoint.path)) return resolve('process', series.process_id);
     if (!endpoint.path) return resolve(kind, nativeId);
     return addNode('unresolved_anchor', JSON.stringify([kind, nativeId, endpoint.path]), null, null,
       { unresolved: true, anchor: endpoint, label: `Unresolved ${kind}: ${nativeId}${endpoint.path}`,
-        reason: target && !target.unresolved ? 'Anchor path is absent from the referenced record.' : 'Referenced record is absent from this snapshot.' });
+        reason: series || (target && !target.unresolved) ? 'Anchor path is absent from the referenced record.' : 'Referenced record is absent from this snapshot.' });
   };
   each(graph.edges, '/graph/edges', (record, path) => edge(anchor(record.source), anchor(record.target), 'narrative_edge', record.relation, record, path,
     { family: record.family, sourcePath: record.source?.path ?? null, targetPath: record.target?.path ?? null }));

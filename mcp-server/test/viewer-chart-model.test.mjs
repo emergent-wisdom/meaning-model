@@ -47,6 +47,12 @@ test('ticks are round, labelled in the model clock and never overlap', () => {
   assert.ok(native.length > 2 && native.every((tick) => tick.text.endsWith(' machine_cycle')));
 });
 
+test('the axis of a few years before year 1 names them as BCE', () => {
+  const texts = (start, end) => axisTicks({ kind: 'linear', start, end }, 'year', 2026, 900).map(({ text }) => text);
+  const few = texts(-44.5, -43.2); assert.ok(few.includes('44 BCE') && few.some((text) => /^[A-Z][a-z]{2} 45 BCE$/u.test(text)), few.join(', '));
+  assert.ok(![...few, ...texts(-1.4, 1.3)].some((text) => /-|(?:^| )0$/u.test(text))); assert.ok(texts(1843.1, 1845.2).includes('1844'));
+});
+
 test('time labels name the year a decimal year falls in, and keep a native clock', () => {
   assert.equal(timeLabel(2025.9, { unit: 'year', present: 2026 }), '2025');
   assert.equal(timeLabel(-500, { unit: 'year', present: 2026 }), '500 BCE');
@@ -291,6 +297,15 @@ test('only parts in the whole\'s own unit, held by the one who holds the row, ar
   const why = Object.fromEntries(total.layers.listed.map((x) => [x.id, x.why]));
   assert.deepEqual(why, { litres: 'its unit, litres, is not tonnes', text: 'not a number', theirs: 'held by someone else', twice: 'several series of its holder', cold: 'has values below zero', empty: 'no dated values' });
   assert.ok(total.layers.listed.every((x) => x.label), 'each is named');
+});
+
+test('a process with one dated value is said to have one and is not counted as having none, and nothing is drawn differently', () => {
+  const edge = (child) => ({ parent: 'total', child, kind: 'functional_refinement' });
+  const c = chartModel(sums({ parts: { a: [[0, 4], [50, 8], [100, 12]], salt: [[50, 3]] }, processes: [sumProcess('empty'), sumProcess('torn')], edges: [edge('empty'), edge('torn')],
+    more: [{ ...sumLine('torn', [[0, 1], [100, 2]]), conflicts: [{ t: 0 }] }] })), { layers } = rowOf(c, 'total');
+  assert.deepEqual(layers.listed.map((x) => [x.id, x.why]), [['salt', 'one dated value, so no line'], ['empty', 'no dated values'], ['torn', 'dated values that make no line']]);
+  assert.equal(c.unvalued, 1, 'only the process without a dated value');
+  assert.deepEqual([layers.members.map((m) => m.id), c.rows.map((row) => row.id)], [['a'], ['total', 'a']], 'the same parts are stacked and the same rows drawn');
 });
 
 test('a whole below zero stacks nothing, and a sum held by two holders is stacked from each one\'s own parts', () => {

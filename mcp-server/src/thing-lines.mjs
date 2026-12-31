@@ -15,8 +15,9 @@ const after = (record, head) => lines(record).find((line) => line.startsWith(hea
 
 export const thingKind = (referent) => after(referent, THING_KIND_LINE);
 export const isPlace = (referent) => thingKind(referent) === 'place' || String(referent?.id ?? '').startsWith('place.');
-// A person, by the rule of the people check: never a Thing to record here.
-export const isPersonReferent = (referent) => /(^|\.)person\./u.test(String(referent?.id ?? '')) || /\b(human|person)\b/iu.test(referent?.continuity_criterion ?? '');
+// A person, by the rule of the people check: never a Thing to record here. What was recorded with a kind is a Thing, also
+// when its kind is a human settlement or a legal person.
+export const isPersonReferent = (referent) => !thingKind(referent) && (/(^|\.)person\./u.test(String(referent?.id ?? '')) || /\b(human|person)\b/iu.test(referent?.continuity_criterion ?? ''));
 // The frame a place gives to what is inside it, or null.
 export function frameOf(referent) {
   const text = after(referent, FRAME_LINE);

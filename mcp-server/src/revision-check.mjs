@@ -1,9 +1,10 @@
 // What a revision leaves to recheck, through recorded dependencies rather than a semantic verdict on the whole.
 // The check follows Cuts conditioned on a revised Cut, draws made from weights that
 // have changed, readings and estimates whose Event text changed, later Events a changed one causes, and the passages
-// that render a changed record, including its declared region or substrate. A reading depends on the text it read;
-// its dependence on the modeled state is not tracked until a model needs it. Assessments about a changed Event are
-// listed for review: the Book's revision 14 rewrote Events that 27 untracked assessment Cuts read, and none was named.
+// that render a changed record, including its declared region or substrate and who takes part in it. A reading depends
+// on the text it read; its dependence on the modeled state is not tracked until a model needs it. Assessments about a
+// changed Event are listed for review: the Book's revision 14 rewrote Events that 27 untracked assessment Cuts read,
+// and none was named.
 // A Cut may also record what it read (reading-evidence.mjs), and those reads are compared on every check. Telling
 // phases record the passages they were read against, so a phase whose passages or reading order changed is listed on
 // every check until it is renewed: the Book's revision 15 changed passages under nine phases, and none was named.
@@ -19,9 +20,11 @@ import { z } from 'zod';
 import { eventTextSignature } from './cut-shares.mjs';
 import { declaredReadEvidence, readingTextEvidence, readSignatures } from './reading-evidence.mjs';
 import { indexModel, questionModel, readingCut } from './model-questions.mjs';
-import { passageGrounding } from './narrative-grounding.mjs';
+import { linkingAdvice, passageGrounding } from './narrative-grounding.mjs';
+import { surfaceModes } from './addon-config.mjs';
 import { tellingPhasesNeedingReview } from './document-projection.mjs';
 import { analyzeUnderstandingGraph, parseValueSeriesPointPath, valueAtFromProvenance } from './construction-record.mjs';
+import { LOCATED } from './thing-lines.mjs';
 
 const id = z.string().trim().min(1).max(256);
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -61,6 +64,23 @@ export const processSubjects = (model, processId) => [(model.processes ?? []).fi
   ...(model.meaning_model?.event_referent_bindings ?? []).filter((binding) => binding.target?.kind === 'process' && binding.target.process_id === processId)
     .map((binding) => binding.referent_id)].filter(Boolean);
 const carries = (event, processId) => [...(event.process_ids ?? []), ...(event.observation_process_ids ?? [])].includes(processId);
+// Who or what takes part in each Event, with the roles they are bound in: those the Event names, the one whose life it is
+// and those bound to it. Its place is compared as its region.
+const castOf = (mm) => {
+  const cast = new Map((mm.events ?? []).map((event) => [event.id, new Map(Object.values(event.participants ?? {}).flat().map((who) => [who, new Set()]))]));
+  for (const referent of mm.referents ?? []) cast.get(referent.lifecycle_event_id)?.set(referent.id, new Set());
+  for (const binding of mm.event_referent_bindings ?? []) {
+    if (binding.target?.kind !== 'event' || binding.withdrawn || LOCATED.has(binding.binding_type)) continue;
+    const here = cast.get(binding.target.event_id);
+    here?.set(binding.referent_id, (here.get(binding.referent_id) ?? new Set()).add(binding.role ?? null));
+  }
+  return cast;
+};
+// The same ones, each in the same roles where both models bind them.
+const sameCast = (one, other) => one.size === other.size && [...one].every(([who, roles]) => {
+  const now = other.get(who);
+  return now && (!roles.size || !now.size || (roles.size === now.size && [...roles].every((role) => now.has(role))));
+});
 const during = (event, t) => Number.isFinite(event.interval?.start) && event.interval.start <= t && (event.interval.end ?? event.interval.start) >= t;
 
 export async function checkRevision(service, raw) {
@@ -81,6 +101,8 @@ export async function checkRevision(service, raw) {
   const retimed = [...eventsB.values()].filter((event) => eventsA.has(event.id) && JSON.stringify(eventsA.get(event.id).interval ?? null) !== JSON.stringify(event.interval ?? null)).map((event) => event.id);
   const relocated = [...eventsB.values()].filter((event) => eventsA.has(event.id)
     && ['region', 'substrate'].some((field) => (eventsA.get(event.id)[field] ?? null) !== (event[field] ?? null))).map((event) => event.id);
+  const castA = castOf(a); const castB = castOf(b);
+  const participantsChanged = [...eventsB.keys()].filter((eventId) => eventsA.has(eventId) && !sameCast(castA.get(eventId), castB.get(eventId)));
   const removedEvents = [...eventsA.keys()].filter((eventId) => !eventsB.has(eventId));
   const reweighted = [...cutsB.values()].filter((cut) => cutsA.has(cut.id) && weightsOf(cutsA.get(cut.id)) !== weightsOf(cut)).map((cut) => cut.id);
   const redefined = [...cutsB.values()].filter((cut) => cutsA.has(cut.id) && definitionOf(cutsA.get(cut.id)) !== definitionOf(cut)).map((cut) => cut.id);
@@ -88,7 +110,7 @@ export async function checkRevision(service, raw) {
   const removedCuts = [...cutsA.keys()].filter((cutId) => !cutsB.has(cutId));
   const moved = [...cutsB.values()].filter((cut) => cutsA.has(cut.id) && cutsA.get(cut.id).parent_event_id !== cut.parent_event_id).map((cut) => cut.id);
   const changedCuts = new Set([...reweighted, ...redefined, ...withdrawn, ...removedCuts, ...moved]);
-  const changedEvents = new Set([...rewritten, ...retimed, ...relocated, ...removedEvents]);
+  const changedEvents = new Set([...rewritten, ...retimed, ...relocated, ...participantsChanged, ...removedEvents]);
   // What depended on it.
   const conditioned = [...cutsB.values()].filter((cut) => !cut.withdrawn && cut.conditioning?.cut_id && changedCuts.has(cut.conditioning.cut_id))
     .map((cut) => ({ cutId: cut.id, on: cut.conditioning.cut_id, why: withdrawn.includes(cut.conditioning.cut_id) || removedCuts.includes(cut.conditioning.cut_id) ? 'it is conditioned on a Cut that is gone: withdraw it with its parent or condition it on the new one'
@@ -394,16 +416,20 @@ export async function checkRevision(service, raw) {
     : 'the passages or reading order it was read against changed: re-read the phase, then record a superseding assessment or why it stands' }));
   const limit = (list) => list.slice(0, input.limit);
   const toCheck = conditioned.length + draws.length + readings.length + assessments.length + later.length + passages.length + notes.length + telling.length;
+  // How many there are of each kind that has any: the lists below stop at the limit.
+  const counts = Object.fromEntries(Object.entries({ rewritten, retimed, relocated, participantsChanged, removedEvents, reweighted, redefined, withdrawn, removedCuts, moved, processStates, accounts,
+    valueSeries: valueSeriesChanges, stateChanged: [...stateChanged], conditioned, draws, readings, assessments, later, passages, notes, telling })
+    .filter(([, list]) => list.length).map(([kind, list]) => [kind, list.length]));
   return {
     schema: 'meaning-model-revision-check/v1', fromModelHash: input.fromModelHash, toModelHash: toHash, graphMutation: false,
-    changed: { rewritten: limit(rewritten), retimed: limit(retimed), relocated: limit(relocated), removedEvents: limit(removedEvents), reweighted: limit(reweighted), redefined: limit(redefined), withdrawn: limit(withdrawn), removedCuts: limit(removedCuts), moved: limit(moved),
+    changed: { rewritten: limit(rewritten), retimed: limit(retimed), relocated: limit(relocated), participantsChanged: limit(participantsChanged), removedEvents: limit(removedEvents), reweighted: limit(reweighted), redefined: limit(redefined), withdrawn: limit(withdrawn), removedCuts: limit(removedCuts), moved: limit(moved),
       processStates: limit(processStates), accounts: limit(accounts), valueSeries: limit(valueSeriesChanges), stateChanged: limit([...stateChanged].map(([eventId, by]) => ({ eventId, by: [...new Set([...by].map(reasonLabel))] }))) },
-    toCheck, conditioned: limit(conditioned), draws: limit(draws), readings: limit(readings), assessments: limit(assessments), later: limit(later), passages: limit(passages), notes: limit(notes), telling: limit(telling),
+    toCheck, counts, conditioned: limit(conditioned), draws: limit(draws), readings: limit(readings), assessments: limit(assessments), later: limit(later), passages: limit(passages), notes: limit(notes), telling: limit(telling),
     ...(tellingState.notChecked.length ? { tellingNotChecked: tellingState.notChecked } : {}),
     ...(intentionallyUnlinked.length ? { intentionallyUnlinked: { count: intentionallyUnlinked.length, passages: limit(intentionallyUnlinked) } } : {}),
-    ...(unlinked.length ? { unlinkedPassages: { count: unlinked.length, nodeIds: limit(unlinked), why: 'These passages have no declared Event/renders link or current per-passage no-link reason. Use life_narrative_grounding_propose, then confirm or correct selections with life_narrative_grounding_apply. Cut links remain useful dependencies but do not replace the passage Event declaration.' } } : {}),
+    ...(unlinked.length ? { unlinkedPassages: { count: unlinked.length, nodeIds: limit(unlinked), why: `These passages have no declared Event/renders link or current per-passage no-link reason. ${linkingAdvice('Use life_narrative_grounding_propose, then confirm or correct selections with life_narrative_grounding_apply.')} Cut links remain useful dependencies but do not replace the passage Event declaration.` } } : {}),
     notChecked: 'Concept definition or withdrawal changes, abstract-Cut changes and relation changes are not compared; inspect their linked notes and other dependents manually. Whether the prose agrees with its declared dependencies, whether those links cover everything it depicts, and whether the revision gives anyone knowledge they did not then have. Check meaning and disclosures by hand. Passages are followed through the Events they render: one that renders only an enclosing or enclosed Event of a changed one is not listed, and process changes reach only Events that carry the process or that its subject takes part in; an account reaches the Events at the moment it is about, not later Events in which its holder acts on it. Later Events are followed one relation at a time; check again after revising them. Graph dependencies are limited to the supplied accessScopes.',
-    nextStep: `${toCheck ? 'First deepen the model where the revision shows a gap. Then bring each dependent into line with the revision, or say why it stands: check assessments about changed Events and record their returned signWith once rechecked, re-condition or withdraw children, keep draws as drawn, review affected notes, and regenerate or mark the passages. Re-read stale readings (life_lens_reread) and renew telling phases together once the text settles, not after every change.' : 'No affected declared dependencies were found in the checked records.'}${unlinked.length ? ` ${unlinked.length} passage${unlinked.length === 1 ? ' needs' : 's need'} an Event/renders declaration or a current per-passage no-link reason.` : ''}`,
+    nextStep: `${toCheck ? 'First deepen the model where the revision shows a gap. Then bring each dependent into line with the revision, or say why it stands: check assessments about changed Events and record their returned signWith once rechecked, re-condition or withdraw children, keep draws as drawn, review affected notes, and regenerate or mark the passages. Re-read stale readings' + (surfaceModes().has('life_lens_reread') ? ' (life_lens_reread)' : '') + ' and renew telling phases together once the text settles, not after every change.' : 'No affected declared dependencies were found in the checked records.'}${unlinked.length ? ` ${unlinked.length} passage${unlinked.length === 1 ? ' needs' : 's need'} an Event/renders declaration or a current per-passage no-link reason.` : ''}`,
   };
 }
 

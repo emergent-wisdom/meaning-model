@@ -1,5 +1,6 @@
 // Optional external estimator ("Jev on/off"). Off unless MEANING_MODEL_ESTIMATOR names a backend.
 // When on, estimator tools and explicit world-builder initial questions send their bounded evidence to the provider.
+import { textStart } from './paging.mjs';
 export const availableEstimators = Object.freeze(['typesafe']);
 const DEFAULT_ENDPOINT = 'https://api.typesafe.ai/v1/systemone';
 const DEFAULT_MODEL = 'jev-latest';
@@ -37,7 +38,7 @@ export function createEstimator(config, { fetch: fetchImpl = globalThis.fetch } 
       let json = null;
       try { json = await response.json(); } catch { json = null; }
       if (!response.ok) {
-        const detail = json && typeof json === 'object' ? JSON.stringify(json).slice(0, 300) : '';
+        const detail = json && typeof json === 'object' ? textStart(JSON.stringify(json), 300) : '';
         throw new Error(`Estimator request failed with HTTP ${response.status}. ${detail}`.trim());
       }
       if (!json || typeof json !== 'object' || !json.answers || typeof json.answers !== 'object') {

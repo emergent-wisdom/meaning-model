@@ -2,6 +2,8 @@
 // ordinary graph reads. Native history metadata alone is not permission to list a work.
 import * as z from 'zod/v4';
 import { toolAllowedOnSurface } from './addon-config.mjs';
+import { modelHeadsAfter } from './construction-record.mjs';
+import { textStart } from './paging.mjs';
 
 export const savedWorkSchema = z.object({
   graphId: z.string().trim().min(1).max(1_024).optional().describe('Optional exact graph ID; omit to discover saved graph-backed work.'),
@@ -40,13 +42,18 @@ export async function listSavedWork(service, raw = {}, { surface = 'full', addon
     // Never copy the native graph summary: it contains unprojected counts,
     // revision reasons and provenance. Titles and roots come only from the projection.
     const roots = (view.roots ?? []).map((node) => ({ nodeId: node.id, role: node.role,
-      ...(typeof node.title === 'string' && node.title.trim() ? { title: node.title.slice(0, 300) } : {}) }));
+      ...(typeof node.title === 'string' && node.title.trim() ? { title: textStart(node.title, 300) } : {}) }));
     const document = roots.find((node) => node.role === 'document_root') ?? roots.find((node) => node.title);
     const graphHash = view.graph_hash;
     const modelHash = view.graph?.source?.model_hash ?? view.graph?.source_snapshot?.model_hash ?? null;
     const sourceKind = view.graph?.source?.kind ?? view.graph?.source_snapshot?.source_kind ?? null;
+    // A model write that takes no graph (life_values_record) leaves the graph bound to the revision before it. Which
+    // revision to go on from is the caller's choice; that there is a newer one is said here, by hash and number only.
+    const newer = await modelHeadsAfter(service, modelHash).catch(() => []);
     heads.push({ graphId: revision.graph_id, graphHash, revision: revision.revision_number,
       modelHash, sourceKind,
+      ...(newer.length ? { newerModels: { revisions: newer.map((head) => ({ modelHash: head.modelHash, revision: head.number })),
+        note: `The model was written to after this graph was bound to modelHash. ${newer.length === 1 ? 'Continue from the newer revision, so that its changes are kept' : 'These newer revisions stand side by side: choose the one to continue from'}, and bind the graph to it with life_narrative_rebind.` } } : {}),
       title: document?.title ?? revision.graph_id, titleSource: document?.title ? 'visible_root_title' : 'graph_id',
       roots: roots.slice(0, 8), rootsTruncated: roots.length > 8,
       visibleNodeCount: view.visible_node_count, visibleEdgeCount: view.visible_edge_count,

@@ -190,7 +190,8 @@ function samplePoints(definition, baseline, seed, index, randomness) {
 const boundaries = { evidenceType: 'creative_hypothesis', canonical: false, authorOnly: true,
   contextCompletenessVerified: false, semanticVerification: false, graphMutation: false, worldMutation: false };
 
-export function prepareTrajectoryExplore(raw) {
+// seedSource names where the seed came from when the caller of this function made it, not the user of the tool.
+export function prepareTrajectoryExplore(raw, { seedSource } = {}) {
   bounded(raw, 'Trajectory exploration input');
   const input = trajectoryExploreSchema.parse(raw);
   const seed = input.seed ?? randomBytes(24).toString('hex');
@@ -203,7 +204,7 @@ export function prepareTrajectoryExplore(raw) {
     return trajectoryProposalSchema.parse({ definition: input.definition, candidate }).candidate;
   };
   const task = { schema: 'meaning-model-story-trajectory-exploration/v1', definition: input.definition,
-    sampling: { algorithm: ALGORITHM, seed, source: input.seed === null ? 'random' : 'caller_supplied',
+    sampling: { algorithm: ALGORITHM, seed, source: seedSource ?? (input.seed === null ? 'random' : 'caller_supplied'),
       randomness: input.randomness, candidateCount: input.candidateCount,
       rule: 'Scalar proposals are uniform in bounds; allocation proposals are uniform over the free simplex. Mix each with the baseline by randomness. Fixed values stay unchanged. No transition law or interpolation is inferred.' },
     baseline: makeCandidate(0, 0), candidates: Array.from({ length: input.candidateCount }, (_, i) => makeCandidate(i + 1, input.randomness)),

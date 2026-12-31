@@ -398,3 +398,21 @@ test('a cause that stood in the way is read as the amount it held back, a positi
   const [question] = causeReport(read, { questionIds }).questions;
   assert.deepEqual(question.ranked.map((cause) => [cause.cause, cause.difference]), [['event.road_widening', 8_000]], 'it held back 8,000 trips, a positive amount');
 });
+
+test('a question given again for one more cause keeps its evidence cutoff, its reason and what that rests on', () => {
+  const first = record(base(), { questions: [farming([holocene], { evidenceCutoff: 1950, reason: 'Charred grain dates the first fields.', tag: 'source' })] }).model;
+  const again = (extra = {}) => { const { model } = record(first, { questions: [farming([co2], extra)] }); assert.equal(model.meaning_model.cause_assessments.length, 2); return model.meaning_model.cause_questions[0]; };
+  assert.deepEqual(again(), first.meaning_model.cause_questions[0]);
+  // What the call does give still replaces it.
+  assert.equal(again({ evidenceCutoff: 2000 }).evidence_cutoff, 2000);
+  assert.deepEqual([again({ reason: 'New dates.' }).reason, again({ reason: 'New dates.' }).provenance], ['New dates.', ['sketch: New dates.']]);
+  // Another reading rests on what this call says for it.
+  const other = again({ actual: 0.9 });
+  assert.deepEqual([other.evidence_cutoff, other.reason, other.provenance], [1950, undefined, ['sketch: first reading']]);
+});
+
+test('every question of a call is reported, also when it asks the most a call may ask', () => {
+  const contrasts = Array.from({ length: 32 }, (_, index) => `rather than in place ${index + 1}`);
+  const { model, questionIds } = record(base(), { questions: contrasts.map((contrast) => farming([holocene], { contrast })) });
+  assert.deepEqual(causeReport(model, { questionIds }).questions.map((question) => question.contrast), contrasts);
+});

@@ -12,6 +12,11 @@ Usage:
   meaning-model-mcp --install-engine  Download and verify the matching release engine
   meaning-model-mcp --build-engine  Build the bundled Rust engine with Cargo
   meaning-model-mcp --viewer        Open the viewer on saved work, with no assistant connected
+  meaning-model-mcp --check-model FILE  Review a frozen model or construction JSON without opening a store
+
+Check options: --section=starts|totals|lifetimes|causes|cuts|references|history|all
+  --start=PROCESS_ID  Compare one copied starting state with its source
+  --offset=0 --limit=30  Page through findings (up to 200 at a time)
 
 To keep models and stories between sessions, set LIFE_SIM_STATE_FILE in your MCP
 configuration to a private absolute database path outside node_modules. Create its
@@ -53,6 +58,15 @@ Alternatively, --build-engine needs Cargo, a C compiler, and native build tools;
 Cargo may fetch dependencies pinned by Cargo.lock. Or set LIFE_SIM_ENGINE_BIN to
 an already built compatible life-sim-engine executable. npm installation and
 ordinary server startup never download or build an engine.`);
+} else if (args[0] === '--check-model') {
+  try {
+    const { checkFile } = await import('../src/check-file.mjs');
+    const { stringifyJson } = await import('../src/exact-json.mjs');
+    console.log(stringifyJson(await checkFile(args[1], args.slice(2)), null, 2));
+  } catch (error) {
+    console.error(`Cannot check model: ${error.message}`);
+    process.exitCode = 1;
+  }
 } else if (args.length === 1 && args[0] === '--install-engine') {
   try {
     const { installEngine } = await import('../src/install-engine.mjs');

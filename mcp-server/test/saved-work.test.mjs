@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { recordUnderstanding } from '../src/construction-record.mjs';
+import { firstWrite } from '../src/first-write.mjs';
 import { LifeSimulationService } from '../src/service.mjs';
 import { listSavedWork, registerSavedWorkTools, savedWorkSchema } from '../src/saved-work.mjs';
 
@@ -103,4 +105,28 @@ test('real native scope projection hides an entire book and preserves both visib
   const resultText = JSON.stringify(listed); assert.ok(!resultText.includes('private branch reason')); assert.ok(!resultText.includes('private branch provenance'));
   const visibleRoot = listed.heads.flatMap((head) => head.roots).find((node) => node.nodeId === 'story');
   assert.ok(visibleRoot, 'native skeleton roots are projected node objects');
+});
+
+test('a saved graph bound to an older model names the newer revisions of that model, and keeps its own', async (t) => {
+  const service = new LifeSimulationService(); t.after(() => service.close()); await service.initialize();
+  const { modelHash: first } = await service.registerModel(firstWrite().arguments);
+  const { graphHash } = await recordUnderstanding(service, { modelHash: first, requestId: 'note', accessScopes: ['author'], holder: 'writer', notes: [{ nodeId: 'q', kind: 'question', text: 'What moves the world?', about: [{ record: 'event:event.world' }] }] });
+  const listed = async () => (await listSavedWork(service, { accessScopes: ['author'] }, { surface: 'core' })).heads;
+  assert.ok(!('newerModels' in (await listed())[0]), 'nothing to say while the graph has the newest model');
+  // Model writes that take no graph, as life_values_record does.
+  const revise = async (requestId, previousModelHash) => {
+    const { model } = await service.inspectModel({ modelHash: previousModelHash, includeDefinition: true });
+    model.revision = { number: model.revision.number + 1, previous_model_hash: previousModelHash, reason: `private reason ${requestId}`, provenance: ['sketch: a test'] };
+    return (await service.reviseModel({ requestId, previousModelHash, model })).modelHash;
+  };
+  const third = await revise('third', await revise('second', first));
+  const [head] = await listed();
+  assert.equal(head.graphHash, graphHash);
+  assert.equal(head.modelHash, first, 'the graph\'s own model is still the one named');
+  assert.deepEqual(head.newerModels.revisions, [{ modelHash: third, revision: 2 }]);
+  assert.match(head.newerModels.note, /life_narrative_rebind/u);
+  assert.ok(!JSON.stringify(head).includes('private reason'));
+  // Two lines from one revision are both named: which to go on with is the caller's choice.
+  const other = await revise('other', (await service.modelLineage({ modelHash: third, stopAt: null })).revisions[1].modelHash);
+  assert.deepEqual(new Set((await listed())[0].newerModels.revisions.map((row) => row.modelHash)), new Set([third, other]));
 });

@@ -26,7 +26,7 @@ See the [changelog](https://github.com/emergent-wisdom/meaning-model/blob/main/C
 
 ## Reviewing new evidence
 
-The third *Book of Conditions* was written on Meaning Model 0.20.0 (commit `3bf5095`). Version 0.25.0 can import its saved history and render the same manuscript. The later review features played no part in writing that Book.
+The third *Book of Conditions* was written on Meaning Model 0.20.0 (commit `3bf5095`). Version 0.26.0 can import its saved history and render the same manuscript. The later review features played no part in writing that Book.
 
 With `at` and `moment: true`, `life_model_questions` shows whose readings appear under each person. A shared holder is named once. If several holders record the same process, the short view shows up to three accounts side by side and counts any others. Use `life_values_query` for the fuller history.
 
@@ -69,11 +69,17 @@ When `life_events_record`, `life_breadth_record` or `life_carve_record` revises 
 
 If a later change revises only the model, use `life_narrative_rebind` with the current graph head. A new rebind from a past revision would put subsequent notes on a different branch. The tool now stops before creating that branch. Check `life_saved_work_list` with the same scopes, then select the intended head. To branch from the earlier revision deliberately, pass `allowBranch: true`. The scope and model ancestry checks still apply.
 
-## Upgrading to 0.25.0
+## Upgrading to 0.26.0
 
-Install or rebuild the matching 0.25.0 engine with this package. The default `core` surface exposes 27 tools. Add `storytelling`, `author`, `route` or `revision` as needed, or set `MEANING_MODEL_SURFACE=full` for the legacy surface. When continuing a construction, use the model and graph hashes returned by the latest write. Set `allowBranch: true` only if you mean to branch from an earlier graph.
+Version 0.26.0 adds a read-only check and repairs errors in 0.25.0. The MCP tool list is unchanged. Earlier constructions keep their hashes. Opening a store leaves earlier starting values as recorded. See the changelog for changes to future writes and simulations.
 
-The 0.25.0 viewer works with existing snapshots and saved constructions. You can trace a passage to its graph record and follow its connections without converting the model.
+**Numerical simulations.** Check the step count when using decimal intervals. A duration of 2.1 with a step of 0.7 takes four steps. If a one-time threshold crossing falls on the last step of an accepted roll, the next roll can miss the event. When possible, simulate across the crossing in one roll. A backward roll can retain later observations. To inspect an earlier state, open a snapshot saved at that time.
+
+Run `meaning-model-mcp --check-model model.json` on a frozen model or construction export. Use `--section=starts --start=population` to compare a process called `population` with the dated observation it was copied from. Use `--help` for other sections. No engine is needed for this command. On a stored model, pass `integrity: {}` alongside `modelHash` to `life_model_inspect`. A difference needs review before anyone edits a copy. The report can contain private values and ids.
+
+Install or rebuild the matching 0.26.0 engine with this package. The default `core` surface exposes 27 tools. Add `storytelling`, `author`, `route` or `revision` as needed, or set `MEANING_MODEL_SURFACE=full` for the legacy surface. When continuing a construction, use the model and graph hashes returned by the latest write. Set `allowBranch: true` only if you mean to branch from an earlier graph.
+
+The viewer works with existing snapshots and saved constructions. Since 0.25.0 you can trace a passage to its graph record and follow its connections without converting the model.
 
 Existing 0.19.0 models and graphs keep their hashes. The 0.20.0 engine introduced `value_series` anchors for thoughts about dated process values. Older engines cannot read graphs that use those anchors. The evidence and forecast review changes followed in 0.21. The 0.22 and 0.23 changes let the modeler revisit evidence and explore possible consequences in any mode. Earlier histories need no conversion for these reads. Since 0.24.0, `life_events_record` refuses an Event id that already names an Event at other dates. Use a new id for another occurrence, or give the existing start and end in `revises` to move the same Event with its links. An update within the same or an overlapping interval works as before.
 
@@ -458,7 +464,7 @@ can use the explicit source build below.
 In a directory where you want to keep the installation, run:
 
 ```sh
-npm install @emergent-wisdom/meaning-model-mcp@0.25.0
+npm install @emergent-wisdom/meaning-model-mcp@0.26.0
 npx meaning-model-mcp --install-engine
 ```
 
@@ -542,8 +548,8 @@ Save authoring decisions and results in the graph to retain them; a pending tool
 proposal or chat conversation alone is not a saved construction record.
 
 The 32-entry Node model-summary cache does not limit saved history to 32
-revisions. Rust enforces storage limits, currently 512 model revisions and
-256 MiB of model definitions; `life_engine_status.engine.nativeLimits` (with the `construction-archive` add-on) reports the
+revisions. Rust enforces storage limits, currently 262,144 model revisions and
+2 GiB of model rows held in memory; `life_engine_status.engine.nativeLimits` (with the `construction-archive` add-on) reports the
 running engine's limits.
 
 To continue, ask **“Find my saved work and continue this story.”** The assistant
@@ -572,7 +578,7 @@ should:
    with `sourcePath` and `requestId` on the destination engine.
 
 Portable files contain the selected model-bound graph's retained model and graph
-history, up to 256 MiB. Export requires scopes covering the complete retained
+history, with no size limit. Export requires scopes covering the complete retained
 graph history. Import checks the bundle checksum before registering revisions;
 it leaves the source file unchanged. It is a sequence of registrations, so a
 later failure may leave earlier imported revisions in the destination. Worlds,
@@ -829,8 +835,10 @@ or remain incomplete. Model character experience separately from author
 processes for intended reader anticipation and surprise.
 
 With the variable unset, the server's default surface is unchanged. The shared
-model and laws remain general-purpose, and existing low-level tools remain
-available. See the [storytelling add-on guide](https://github.com/emergent-wisdom/meaning-model/blob/main/profiles/STORYTELLING_ADDON.md)
+model and laws remain general-purpose. Other low-level tools come with add-ons
+of their own: the graph's register and batch tools with `construction-archive`,
+the writer tools with `estimation`, and the world, candidate and trajectory
+tools with `legacy-world`. See the [storytelling add-on guide](https://github.com/emergent-wisdom/meaning-model/blob/main/profiles/STORYTELLING_ADDON.md)
 for the workflow and the distinction between mechanical checks and authored
 prose-review findings.
 
@@ -934,7 +942,7 @@ configuration looks like this:
   "mcpServers": {
     "meaning-model": {
       "command": "npx",
-      "args": ["--yes", "@emergent-wisdom/meaning-model-mcp@0.25.0"],
+      "args": ["--yes", "@emergent-wisdom/meaning-model-mcp@0.26.0"],
       "env": {
         "LIFE_SIM_ENGINE_BIN": "/absolute/path/to/life-sim-engine",
         "LIFE_SIM_STATE_FILE": "/absolute/private/path/meaning-model.sqlite"
@@ -1035,7 +1043,7 @@ for release.
 Record the reviewed tarball's checksum and inspect the publication preview:
 
 ```sh
-release_tarball="/absolute/path/to/emergent-wisdom-meaning-model-mcp-0.25.0.tgz"
+release_tarball="/absolute/path/to/emergent-wisdom-meaning-model-mcp-0.26.0.tgz"
 shasum -a 256 "$release_tarball"
 npm publish "$release_tarball" --dry-run --access public --ignore-scripts --registry=https://registry.npmjs.org/
 ```
@@ -1047,7 +1055,7 @@ exact tarball, authenticate with an npm account that can publish to
 ```sh
 npm whoami --registry=https://registry.npmjs.org/
 npm publish "$release_tarball" --access public --ignore-scripts --registry=https://registry.npmjs.org/
-npm view @emergent-wisdom/meaning-model-mcp@0.25.0 version dist.integrity --registry=https://registry.npmjs.org/
+npm view @emergent-wisdom/meaning-model-mcp@0.26.0 version dist.integrity --registry=https://registry.npmjs.org/
 ```
 
 A dry run does not establish registry authentication or scope access. Any change

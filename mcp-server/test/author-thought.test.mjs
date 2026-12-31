@@ -80,3 +80,13 @@ test('a stretch waits until one of the passages that begin it draws on such a th
   const spent = { nodes, edges: [...used.edges, toNode('ch1.p1', 'n.two', 'inspired_by')] };
   assert.match(nextAuthorThought({ definition: spent, model: world, author, life }), /^a thought of the author's that it draws on: a note \(life_understanding_record\) about a record of their life model \(\{record: "event:<id>", modelHash: "a{64}"\}: an Event, a process or a Cut of that life, not the person or the model as a whole\), which no passage has drawn on yet, named in inspiredBy of one of its first passages$/u);
 });
+
+test('an idea recorded with life_story_author_record is a thought of the author\'s as well, and a draft or a world record is not', () => {
+  // As storytelling-authoring.mjs stores them: a reflection by its kind, everything else as metadata.
+  const record = (id, kind, role = 'externalized_reflection') => ({ id, node_type: `storytelling.${kind}`, role });
+  const definition = { nodes: [record('s.idea', 'idea'), record('s.voice', 'voice'), record('s.draft', 'draft', 'metadata'), record('s.world', 'world', 'metadata'), reference('r.event', LIFE, 'event:ev.left-home')],
+    edges: ['s.idea', 's.voice', 's.draft', 's.world'].map((id) => toNode(id, 'r.event')) };
+  assert.deepEqual(authorThoughts({ definition, model: world, author, life }).free.sort(), ['s.idea', 's.voice']);
+  assert.equal(missingAuthorThought({ definition, entries: [{ inspiredBy: ['s.idea'] }], model: world, author, life }), null);
+  assert.equal(missingAuthorThought({ definition, entries: [{ inspiredBy: ['s.draft'] }], model: world, author, life }).label, 'a thought of the author\'s');
+});

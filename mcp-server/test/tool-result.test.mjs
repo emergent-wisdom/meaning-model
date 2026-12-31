@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,7 @@ import test from 'node:test';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { MAX_TOOL_RESULT_BYTES, toolResult } from '../src/tool-result.mjs';
-import { boundLists } from '../src/bounded-lists.mjs';
+import { boundLists, cutLists } from '../src/bounded-lists.mjs';
 
 const bytes = (value) => Buffer.byteLength(JSON.stringify(value), 'utf8');
 const digest = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -57,6 +57,29 @@ test('a value that outgrows a list bound keeps its first entries inline and is w
   // Bounding the shown value again keeps the file of the complete one.
   assert.deepEqual(boundLists(bounded, 8 * 1024, 'Again.').listsComplete, bounded.listsComplete);
   assert.deepEqual(boundLists({ small: [1, 2] }, 16 * 1024, 'unused'), { small: [1, 2] }, 'a value that fits is unchanged');
+});
+
+test('when no file can be written, a long result still comes with its first entries, and says why the rest is not in a file', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'mm-result-files-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  await writeFile(join(directory, 'in-the-way'), 'a file where the folder should be');
+  const environment = process.env.MEANING_MODEL_RESULTS_DIR;
+  process.env.MEANING_MODEL_RESULTS_DIR = join(directory, 'in-the-way', 'results');
+  t.after(() => { if (environment === undefined) delete process.env.MEANING_MODEL_RESULTS_DIR; else process.env.MEANING_MODEL_RESULTS_DIR = environment; });
+  const value = { stored: true, modelHash: 'b'.repeat(64), ids: Array.from({ length: 20_000 }, (_, n) => `process.${n}`) };
+  const said = (cut) => { assert.match(cut.listsNotSaved, /could not be saved to a file \(.*in-the-way.*\)/u); assert.equal(cut.listsComplete, undefined); assert.doesNotMatch(cut.listsCutNote, /listsComplete/u); };
+  const bounded = boundLists(value, 16 * 1024, 'The write was stored whole.');
+  assert.deepEqual([bounded.stored, bounded.modelHash, bounded.listsCut.ids], [true, value.modelHash, { shown: bounded.ids.length, of: 20_000 }]);
+  assert.ok(bounded.ids.length > 0 && bytes(bounded) <= 16 * 1024);
+  said(bounded);
+  const cut = cutLists(value, 2, 'The write was stored whole.');
+  assert.deepEqual([cut.stored, cut.ids, cut.listsCut.ids], [true, ['process.0', 'process.1'], { shown: 2, of: 20_000 }]);
+  said(cut);
+  // Once a file can be written again, the shown part is not saved in the place of the whole.
+  process.env.MEANING_MODEL_RESULTS_DIR = directory;
+  said(boundLists(bounded, 8 * 1024, 'Again.'));
+  said(cutLists(bounded, 2, 'Again.'));
+  assert.deepEqual(await readdir(directory), ['in-the-way']);
 });
 
 test('default MCP stdio client receives complete large graph results, and a result larger than one message whole in a file', async (t) => {

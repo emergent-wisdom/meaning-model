@@ -26,10 +26,12 @@ import { treeReview, treeReviewLine } from './process-tree.mjs';
 import { FILED_FOR_NOW, LOOSE_CANDIDATE, edgeId, filedByDefault, isLife, lifeProcessOf, rootProcess } from './process-root.mjs';
 import { areasLine, areasReview, stretchLine } from './areas.mjs';
 import { modelStretch } from './work-stretch.mjs';
+import { textStart } from './paging.mjs';
+import { reseed, seededFrom } from './copied-start.mjs';
+import { comparedTotals, valuesByHolder } from './value-totals.mjs';
 
 export const VALUE_TAGS = Object.freeze(['source', 'inferred', 'invented', 'exploring', 'sketch']);
 export const PROCESS_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/u;
-const AGGREGATES = Object.freeze(['sum', 'mean']);
 // How a level reads the interval of the Event that holds it: averaged over it, accrued over it, or holding throughout.
 export const LEVEL_KINDS = Object.freeze(['mean', 'total', 'throughout']);
 // The processes an accepted-world Event holds a level of, for any holder. Other contexts do not fill world gaps.
@@ -58,10 +60,6 @@ export const STATE_PRESETS = Object.freeze({
   presence: [['absent', 'Not present.'], ['present', 'Present.']],
 });
 const statesOf = (spec) => (spec.states ?? STATE_PRESETS[spec.preset] ?? null);
-
-// A world started from the model begins from each process's initial value. A process opened here takes the value
-// recorded nearest time zero, and its support says which one, so the copy is never silent.
-const seededFrom = (near) => `initial value copied from the value recorded at ${near.time} (${near.tag}), the date nearest time 0`;
 
 // The process a new node becomes: a scalar with wide bounds, its first value near time zero as its initial value.
 export function newProcess(entry, holder) {
@@ -175,8 +173,18 @@ export function valuesChange(previous, input) {
     prior.points.push(...(entry.points ?? []));
     if (entry.reason) prior.reason = prior.reason ? `${prior.reason} ${entry.reason}` : entry.reason;
   }
-  for (const entry of byProcess.values()) {
-    if (!PROCESS_ID.test(entry.processId)) throw new Error(`${entry.processId} is not a usable process id.`);
+  // A whole opened in this call comes before the parts filed under it, in whatever order the call names them.
+  const ordered = new Set(); const placed = new Set();
+  const place = (entry) => {
+    if (!entry || placed.has(entry.processId)) return;
+    placed.add(entry.processId);
+    if (entry.process?.parent && !processes.has(entry.process.parent)) place(byProcess.get(entry.process.parent));
+    ordered.add(entry);
+  };
+  for (const entry of byProcess.values()) place(entry);
+  for (const entry of ordered) {
+    // The rule is for ids made here: a process the model has, entered another way, is written to by the id it has.
+    if (!processes.has(entry.processId) && !PROCESS_ID.test(entry.processId)) throw new Error(`${entry.processId} is not a usable process id: a new process takes the letters a to z, digits, ".", "_", ":" and "-", beginning with a letter or digit.`);
     if (entry.reason && Buffer.byteLength(entry.reason, 'utf8') > 4_000) throw new Error(`${entry.processId}: the reason is ${Buffer.byteLength(entry.reason, 'utf8')} bytes; keep it under 4,000 bytes.`);
     // A point is a value at a time, or a level over the interval of an Event (eventId): a mean, a total, or a value or
     // state that holds throughout. Levels are written to the Event; the series keeps the dated values.
@@ -196,6 +204,7 @@ export function valuesChange(previous, input) {
       if ((p.lower === undefined) !== (p.upper === undefined)) throw new Error(`${entry.processId} ${where(p)}: give a band as both lower and upper, or leave both out.`);
       if ((p.lower !== undefined && p.lower > p.value) || (p.upper !== undefined && p.upper < p.value)) throw new Error(`${entry.processId} ${where(p)}: lower and upper must surround the value.`);
     }
+    let widened = false;
     if (!processes.has(entry.processId)) {
       if (!entry.process?.label) throw new Error(`${entry.processId} is not a process of the model; give process {label, unit, parent?} to open it.`);
       if (!points.length) throw new Error(`${entry.processId}: a new process needs at least one value at a time${levels.length ? ' besides its levels' : ''}; guess one with an honest band.`);
@@ -234,9 +243,27 @@ export function valuesChange(previous, input) {
           processes.set(updated.id, updated);
         }
       }
+      // Bounds, or the ends of a scale, widen the ones it has and never narrow them, so every value recorded stays
+      // within them. A defined scale takes the anchors of the part it gains, and its unit names its new ends.
+      const asked = [entry.process?.bounds, entry.process?.scale].filter(Boolean);
+      const existing = processes.get(entry.processId), bounds = existing.value_type?.bounds;
+      if (asked.length && bounds) {
+        const minimum = minOf([bounds.minimum, ...asked.map((item) => item.minimum)]), maximum = maxOf([bounds.maximum, ...asked.map((item) => item.maximum)]);
+        widened = minimum < bounds.minimum || maximum > bounds.maximum;
+        if (widened) {
+          const updated = { ...structuredClone(existing), value_type: { ...existing.value_type, bounds: { minimum, maximum } } };
+          if (updated.unit === `on a scale of ${bounds.minimum} to ${bounds.maximum}`) updated.unit = `on a scale of ${minimum} to ${maximum}`;
+          if (updated.scale?.kind === 'defined-scale') for (const [at, meaning] of entry.process.scale?.anchors ?? []) {
+            if ((at < bounds.minimum && at >= minimum) || (at > bounds.maximum && at <= maximum)) updated.scale[`anchor:${at}`] = meaning;
+          }
+          upsert.processes = [...(upsert.processes ?? []).filter((item) => item.id !== updated.id), updated];
+          processes.set(updated.id, updated);
+        }
+      }
     }
     if (!all.length) {
-      if (!entry.process?.parent && !entry.process?.subject && !entry.process?.meaning) throw new Error(`${entry.processId}: give points to record, process {parent} or {subject} to file it, or process {meaning} to say what its numbers mean.`);
+      const has = processes.get(entry.processId).value_type?.bounds;
+      if (!entry.process?.parent && !entry.process?.subject && !entry.process?.meaning && !widened) throw new Error(`${entry.processId}: give points to record, process {parent} or {subject} to file it, ${has ? '' : 'or '}process {meaning} to say what its numbers mean${has ? `, or process {bounds} or {scale} wider than ${has.minimum} to ${has.maximum}` : ''}.`);
       continue;
     }
     const target = processes.get(entry.processId);
@@ -260,8 +287,15 @@ export function valuesChange(previous, input) {
     if (!existing && clash) throw new Error(`Series id ${id} already belongs to ${clash.process_id} held by ${clash.holder}.`);
     const merged = new Map((existing?.points ?? []).map((p) => [p.time, p]));
     for (const p of points) merged.set(p.time, Object.fromEntries(Object.entries(p).filter(([, v]) => v !== undefined)));
+    const reseeded = reseed(target, existing?.points ?? [], merged, holder);
+    if (reseeded) {
+      upsert.processes = [...(upsert.processes ?? []).filter((item) => item.id !== reseeded.id), reseeded];
+      processes.set(reseeded.id, reseeded);
+    }
     const record = { id, process_id: entry.processId, holder, points: [...merged.values()].sort((a, b) => a.time - b.time),
-      ...(entry.reason ?? existing?.reason ? { reason: entry.reason ?? existing.reason } : {}), provenance: ['life_values_record'] };
+      ...(entry.reason ?? existing?.reason ? { reason: entry.reason ?? existing.reason } : {}),
+      // What the series says it rests on stays: a source entered with it is the source of the values this call leaves.
+      provenance: [...new Set([...(existing?.provenance ?? []), 'life_values_record'])] };
     upsert.value_series.push(record);
     series.set(id, record);
   }
@@ -328,17 +362,9 @@ export function deepenOf(model) {
 }
 
 // The report, with the lines that keep this pass from being done and the coverage report they were judged with.
-const clipText = (text, max) => { const value = String(text).replace(/\s+/gu, ' ').trim(); return value.length > max ? `${value.slice(0, max - 1)}…` : value; };
+const clipText = (text, max) => { const value = String(text).replace(/\s+/gu, ' ').trim(); return value.length > max ? `${textStart(value, max - 1)}…` : value; };
 function valuesAccount(model, { holder = null, focus = [], focusWindow = null, previousTop, previousBreadth, previousLoose } = {}) {
-  // Each holder's own values, process by process and time by time.
-  const byHolder = new Map();
-  for (const s of model.value_series ?? []) {
-    const own = byHolder.get(s.holder) ?? new Map();
-    const m = own.get(s.process_id) ?? new Map();
-    for (const p of s.points) m.set(p.time, p);
-    own.set(s.process_id, m);
-    byHolder.set(s.holder, own);
-  }
+  const byHolder = valuesByHolder(model);
   // What the caller is shown about recording (what new values show, single dates, coarse stretches): one holder's
   // values when a holder is given, else every holder's.
   const valued = new Map();
@@ -350,7 +376,6 @@ function valuesAccount(model, { holder = null, focus = [], focusWindow = null, p
   // holder has valued is not empty, and its dates are every holder's dates.
   const accountTimes = new Map();
   for (const own of byHolder.values()) for (const [id, m] of own) { const times = accountTimes.get(id) ?? new Set(); for (const t of m.keys()) times.add(t); accountTimes.set(id, times); }
-  const scalars = (model.processes ?? []).filter((p) => p.value_type?.kind === 'scalar');
   const stated = (model.processes ?? []).filter((p) => ['scalar', 'category', 'regime'].includes(p.value_type?.kind));
   // A process a law computes from others has its state through the law, and one with dated claims through its
   // accounts, not through recorded points.
@@ -364,38 +389,12 @@ function valuesAccount(model, { holder = null, focus = [], focusWindow = null, p
   const defaults = filedByDefault(model.processes ?? [], model.decomposition ?? []);
   const children = new Map();
   for (const edge of model.decomposition ?? []) if (!defaults.underWhole(edge)) children.set(edge.parent, [...(children.get(edge.parent) ?? []), edge.child]);
-  // A membership view says where a process sits, not that it is one of the parts its parent adds up.
-  const summed = new Map();
-  for (const edge of model.decomposition ?? []) if (edge.kind !== FILED_FOR_NOW) summed.set(edge.parent, [...(summed.get(edge.parent) ?? []), edge.child]);
   const contradictions = [], residuals = [], notCompared = [];
   const byId = new Map((model.processes ?? []).map((p) => [p.id, p]));
-  const sums = [];
-  for (const parent of scalars) {
-    const how = parent.scale?.aggregate;
-    if (!AGGREGATES.includes(how)) continue;
-    // Only parts in the parent's own unit are added up; the others are named, not compared.
-    const all = summed.get(parent.id) ?? [];
-    const kids = all.filter((id) => byId.get(id)?.value_type?.kind === 'scalar' && String(byId.get(id)?.unit ?? '') === String(parent.unit ?? ''));
-    for (const id of all.filter((x) => !kids.includes(x))) notCompared.push({ process: parent.id, child: id, why: byId.get(id)?.value_type?.kind !== 'scalar' ? 'not a number' : `unit ${byId.get(id)?.unit ?? 'none'} is not ${parent.unit ?? 'none'}` });
-    if (kids.length) sums.push({ parent, how, kids });
-  }
-  // A holder's whole is compared only with that holder's parts: two holders' accounts that differ are a disagreement
-  // between accounts, not a contradiction within one.
-  for (const [who, own] of byHolder) {
-    for (const { parent, how, kids } of sums) {
-      for (const [time, p] of own.get(parent.id) ?? []) {
-        // Compared only at times every part has a value.
-        const parts = kids.map((id) => own.get(id)?.get(time)).filter(Boolean);
-        if (parts.length !== kids.length) continue;
-        // A sum's parts may fall short of it (the residual not yet opened) but not exceed it; a mean must agree.
-        const total = parts.reduce((s, x) => s + x.value, 0);
-        const expected = how === 'sum' ? total : total / parts.length;
-        const tolerance = Math.max((p.upper ?? p.value) - (p.lower ?? p.value), Math.abs(p.value) * 0.01, 1e-9);
-        const over = how === 'sum' ? expected - p.value > tolerance : Math.abs(expected - p.value) > tolerance;
-        if (over) contradictions.push({ process: parent.id, holder: who, time, value: p.value, [how]: Number(expected.toPrecision(6)), children: kids });
-        else if (how === 'sum' && p.value - expected > tolerance) residuals.push({ process: parent.id, holder: who, time, unopened: Number((p.value - expected).toPrecision(6)) });
-      }
-    }
+  for (const { parent, how, kids, who, time, p, expected, tolerance } of comparedTotals(model, byId, byHolder, notCompared)) {
+    const over = how === 'sum' ? expected - p.value > tolerance : Math.abs(expected - p.value) > tolerance;
+    if (over) contradictions.push({ process: parent.id, holder: who, time, value: p.value, [how]: Number(expected.toPrecision(6)), children: kids });
+    else if (how === 'sum' && p.value - expected > tolerance) residuals.push({ process: parent.id, holder: who, time, unopened: Number((p.value - expected).toPrecision(6)) });
   }
   const points = [...valued.values()].reduce((n, m) => n + m.size, 0);
 
@@ -431,7 +430,7 @@ function valuesAccount(model, { holder = null, focus = [], focusWindow = null, p
   const rankOf = importanceRanks(model.meaning_model);
   const happenings = worldEvents(model.meaning_model).filter((event) => Number.isFinite(event.interval?.start) && !/\.is\.[a-z_-]+$/u.test(event.id))
     .map((event) => ({ id: event.id, t: event.interval.start, rank: rankOf.get(event.id) ?? Infinity, span: (event.interval.end ?? event.interval.start) - event.interval.start,
-      name: String(event.boundary ?? event.id).replace(/\s+/gu, ' ').slice(0, 48), names: new Set([...(event.process_ids ?? []), ...(event.observation_process_ids ?? [])]) }))
+      name: textStart(String(event.boundary ?? event.id).replace(/\s+/gu, ' '), 48), names: new Set([...(event.process_ids ?? []), ...(event.observation_process_ids ?? [])]) }))
     .sort((a, b) => a.rank - b.rank || a.span - b.span);
   const index = indexModel(model);
   const ownOf = new Map();
@@ -501,7 +500,8 @@ function valuesAccount(model, { holder = null, focus = [], focusWindow = null, p
   }
   const noted = (point) => typeof point?.note === 'string' && point.note.trim().length > 0;
   const unexplained = [];
-  for (const [id, m] of valued) {
+  // Each holder's account by itself: where two accounts differ, nothing has moved in either.
+  for (const [id, m] of [...byHolder].flatMap(([who, own]) => (holder && who !== holder ? [] : [...own]))) {
     const kind = byId.get(id)?.value_type?.kind;
     const points = [...m.values()].sort((a, b) => a.time - b.time);
     const eventBetween = (a, b) => (movedAt.get(id) ?? []).some((t) => t > a && t <= b);
@@ -556,7 +556,7 @@ function valuesAccount(model, { holder = null, focus = [], focusWindow = null, p
     areasText = !areas ? null : led ? stretchLine(areas, stretch) : (previousTop === undefined || (model.revision?.number ?? 0) % 3 === 1) ? areasLine(areas) : null;
   } catch { areasText = null; }
   // What keeps this pass from being done besides the time schedule: contradictions, empty processes, passed-over Events.
-  const resolveLine = contradictions.length ? `Resolve ${contradictions.length} contradiction(s) first: parts that exceed the sum they belong to, beginning with ${label(contradictions[0].process)} at ${contradictions[0].time}${byHolder.size > 1 ? ` in the values held by ${contradictions[0].holder}` : ''}.` : null;
+  const resolveLine = contradictions.length ? `Resolve ${contradictions.length} contradiction(s) first: ${[contradictions.some((item) => item.sum !== undefined) ? 'parts that exceed the sum they belong to' : null, contradictions.some((item) => item.mean !== undefined) ? 'parts whose mean is not the whole they belong to' : null].filter(Boolean).join(', or ')}, beginning with ${label(contradictions[0].process)} at ${contradictions[0].time}${byHolder.size > 1 ? ` in the values held by ${contradictions[0].holder}` : ''}.` : null;
   const emptyLine = stillEmpty.length ? `Guess the state of ${stillEmpty.length} process(es) that have none, beginning with ${stillEmpty.slice(0, 3).map(label).join(', ')}.` : null;
   const passedLine = passedOver.length ? `${passedOver.length} process(es) pass over your own Events without a value, so they say nothing about what those Events changed: ${passedOver.slice(0, 3).map((g) => `${g.label} has none between ${g.from} and ${g.to}, where ${g.events} Events happen (${g.examples.join('; ')})`).join('. ')}. Give each process a value at the Events that change it, and between them where the record allows.` : null;
   const collisions = focus.length ? processCollisions(model, { processIds: focus, holder, from: focusWindow?.[0] ?? null, to: focusWindow?.[1] ?? null, limit: 2 }) : [];

@@ -6,7 +6,7 @@
 // built with, preceded by the author, made into five recorded stages that scene preparation requires: the
 // author and reader; candidate worlds tested for dramatic pressure and one chosen by argument; the chosen world
 // opened in successive expansions; the implications of each commitment traced into the model; a route of parts.
-import { resolveAppendHead } from './graph-head.mjs';
+import { inTurn, resolveAppendHead } from './graph-head.mjs';
 import * as z from 'zod/v4';
 import { prepareAuthorRecord } from './storytelling-authoring.mjs';
 import { anchoredModelRecord, recordKinds } from './construction-record.mjs';
@@ -15,6 +15,7 @@ import { cutKind, eventDescendants, indexModel, modeledPeople, modelJumps, model
 import { surfaceModes } from './addon-config.mjs';
 import { interestInstructions, storyInterest, storyInterestIds } from './storytelling-interest.mjs';
 import { minOf, maxOf } from './arrays.mjs';
+import { textStart } from './paging.mjs';
 
 export const WORLD_SCHEMA = 'meaning-model-story-world/v1';
 const id = z.string().trim().min(1).max(256);
@@ -139,7 +140,7 @@ export const partsWithoutChoiceQuestion = (parts, total) => `${parts.length} of 
 
 // The route as the model sees it: parts without a recognized decision Cut, principals with no shock inside the story's time, the
 // largest jumps it leaves out without saying why, and aspects still open. Questions, not gates.
-export function routeQuestions(model, route, { openAspects = [] } = {}) {
+export function routeQuestions(model, route, { openAspects = [], offered = () => true } = {}) {
   if (!model || !route?.parts?.length) return [];
   const index = indexModel(model);
   const questions = [];
@@ -148,12 +149,12 @@ export function routeQuestions(model, route, { openAspects = [] } = {}) {
     const events = inside(part);
     return !index.cuts.some((cut) => cutKind(cut) === 'decision' && events.has(cut.parent_event_id));
   }).map((part) => part.id);
-  if (withoutChoice.length) questions.push({ kind: 'parts-without-choice', parts: withoutChoice, tool: 'life_meaning_query or life_model_revise; optional life_direction_draw (record)', question: partsWithoutChoiceQuestion(withoutChoice, route.parts.length) });
+  if (withoutChoice.length) questions.push({ kind: 'parts-without-choice', parts: withoutChoice, tool: `${offered('life_meaning_query') ? 'life_meaning_query' : 'life_model_inspect'} or life_model_revise; optional life_direction_draw (record)`, question: partsWithoutChoiceQuestion(withoutChoice, route.parts.length) });
   // Decisions withdrawn after the route was recorded leave it rendering a chain the model no longer holds.
   const rendered = new Set(route.parts.flatMap((part) => [...inside(part)]));
   const withdrawn = (model.meaning_model?.normalized_cuts ?? []).filter((cut) => cut.withdrawn && rendered.has(cut.parent_event_id));
   if (withdrawn.length) questions.push({ kind: 'route-withdrawn', cuts: withdrawn.map((cut) => cut.id), tool: 'life_story_world_record (stage route)',
-    question: `The route renders ${withdrawn.length} decision${withdrawn.length === 1 ? '' : 's'} the model has since withdrawn (${withdrawn.slice(0, 4).map((cut) => cut.id).join(', ')}${withdrawn[0].withdrawn?.reason ? `: ${String(withdrawn[0].withdrawn.reason).slice(0, 200)}` : ''}). Record a route through what the model now holds.` });
+    question: `The route renders ${withdrawn.length} decision${withdrawn.length === 1 ? '' : 's'} the model has since withdrawn (${withdrawn.slice(0, 4).map((cut) => cut.id).join(', ')}${withdrawn[0].withdrawn?.reason ? `: ${textStart(String(withdrawn[0].withdrawn.reason), 200)}` : ''}). Record a route through what the model now holds.` });
   // The story's present runs from the first part's moment to the last one's: each part's shortest Event, leaving out
   // the backstory shocks and the whole lives and periods it also renders.
   const backstory = new Set([...index.arcsOf.values()].flat().flatMap((eventId) => [eventId, ...eventDescendants(index, eventId)]));
@@ -166,8 +167,20 @@ export function routeQuestions(model, route, { openAspects = [] } = {}) {
       const at = (item.focal ?? item.arc)?.interval?.start;
       return typeof at === 'number' && at >= first && at <= last;
     }));
-    if (unshocked.length) questions.push({ kind: 'story-shock-missing', subjects: unshocked.map((person) => person.id), tool: 'life_profile_compile (change_arc_scaffold) or life_model_revise',
-      question: `${unshocked.map((person) => person.name).join(', ')} ${unshocked.length === 1 ? 'has' : 'have'} no shock inside the story's time (${+first.toFixed(4)} to ${+last.toFixed(4)}); the model's shocks for ${unshocked.length === 1 ? 'them' : 'each'} are all earlier. Which Event in the story changes what each wants, how do they anticipate it, and how do they adapt? Open a change arc for it, with Cuts of what they want and feel after it.` });
+    // Where each one's shocks are instead: all earlier, all later, at other times, or nowhere in the model.
+    const elsewhere = new Map();
+    for (const person of unshocked) {
+      const starts = readPerson(index, person.id).arcs.map((item) => (item.focal ?? item.arc)?.interval?.start);
+      const all = (test) => starts.every((at) => typeof at === 'number' && test(at));
+      const when = !starts.length ? 'none' : all((at) => at < first) ? 'are all earlier' : all((at) => at > last) ? 'are all later' : 'are at other times or undated';
+      elsewhere.set(when, [...(elsewhere.get(when) ?? []), person.name]);
+    }
+    const shocks = [...elsewhere].map(([when, names]) => {
+      const whom = elsewhere.size > 1 ? names.join(', ') : names.length === 1 ? 'them' : when === 'none' ? 'any of them' : 'each';
+      return when === 'none' ? `the model holds no shock for ${whom}` : `the model's shocks for ${whom} ${when}`;
+    }).join('; ');
+    if (unshocked.length) questions.push({ kind: 'story-shock-missing', subjects: unshocked.map((person) => person.id), tool: `${offered('life_profile_compile') ? 'life_profile_compile (change_arc_scaffold) or ' : ''}life_model_revise`,
+      question: `${unshocked.map((person) => person.name).join(', ')} ${unshocked.length === 1 ? 'has' : 'have'} no shock inside the story's time (${+first.toFixed(4)} to ${+last.toFixed(4)}); ${shocks}. Which Event in the story changes what each wants, how do they anticipate it, and how do they adapt? Open a change arc for it, with Cuts of what they want and feel after it.` });
   }
   const { jumps } = modelJumps(model, { limit: 5 });
   const missed = jumps.filter((jump) => !jump.eventIds.some((eventId) => rendered.has(eventId)));
@@ -181,25 +194,30 @@ export function routeQuestions(model, route, { openAspects = [] } = {}) {
 // The model's largest jumps as a route is held to them: the five largest, how many of them the route renders, and
 // whether it is left unanswered, rendering none. The collisions of plain numbers are among the jumps and count when
 // rendered, but a route is unanswered only where it also renders none of the largest jumps read from Cuts, which is
-// all a route was held to before plain numbers were read: no route passes less easily for their being read.
+// all a route was held to before plain numbers were read: no route passes less easily for their being read. The same
+// holds for a person's readings, compared within one account and level now and in one line by date before: a route is
+// unanswered only where it was by that count as well.
 export function routeJumps(model, parts, { draws = null } = {}) {
   const { jumps } = modelJumps(model, { limit: 5, draws });
   const index = indexModel(model);
   const rendered = new Set(parts.flatMap((part) => part.eventIds.flatMap((eventId) => [eventId, ...eventDescendants(index, eventId)])));
   const renders = (jump) => jump.eventIds.some((eventId) => rendered.has(eventId));
-  const fromCuts = modelJumps(model, { limit: 5, numbers: false }).jumps;
-  return { jumps, rendered: jumps.filter(renders).length, unanswered: fromCuts.length > 0 && !fromCuts.some(renders) && !jumps.some(renders) };
+  const held = [false, true].every((oneLine) => {
+    const fromCuts = modelJumps(model, { limit: 5, numbers: false, oneLine }).jumps;
+    return fromCuts.length > 0 && !fromCuts.some(renders) && !modelJumps(model, { limit: 5, draws, oneLine }).jumps.some(renders);
+  });
+  return { jumps, rendered: jumps.filter(renders).length, unanswered: held };
 }
 
 // Decisions drawn after the world was recorded may have changed what it teaches, and the director held an earlier
-// world: both are asked again rather than assumed to still hold.
-export function drawnSinceQuestions(view, world) {
+// world: both are asked again rather than assumed to still hold. One graph can hold several stories, each with its own director.
+export function drawnSinceQuestions(view, world, storyRootId = null) {
   const draws = (view?.nodes ?? []).filter((node) => node.node_type === 'direction_draw');
   const since = (node) => (node ? draws.filter((draw) => (draw.value_time ?? 0) > (node.value_time ?? Infinity)).length : 0);
   const questions = [];
   const meaning = since(world.authorReader?.node);
   if (meaning) questions.push({ kind: 'world-after-draws', tool: 'life_story_world_record', question: `${meaning} decision${meaning === 1 ? ' was' : 's were'} drawn after the author and the buttons were recorded. Does what the story teaches and presses in its reader still hold? Re-read the author, the buttons and the aspects against what the model now holds, and record revised stages where they changed.` });
-  const directed = (view?.nodes ?? []).filter((node) => node.node_type === 'storytelling.direction' && (() => { try { return JSON.parse(node.text)?.data?.stage === 'world'; } catch { return false; } })())
+  const directed = (view?.nodes ?? []).filter((node) => node.node_type === 'storytelling.direction' && (!storyRootId || node.subject === storyRootId) && (() => { try { return JSON.parse(node.text)?.data?.stage === 'world'; } catch { return false; } })())
     .sort((a, b) => (b.value_time ?? 0) - (a.value_time ?? 0))[0];
   const after = since(directed);
   if (after) questions.push({ kind: 'direction-after-draws', tool: 'life_story_direct', question: `${after} decision${after === 1 ? ' was' : 's were'} drawn after the director last held the world. The world it judged has changed: hold it again before the scenes those draws shape.` });
@@ -335,7 +353,7 @@ async function readLife(service, who, person, records = []) {
   const model = inspected?.model;
   if (!model) throw new Error(`The ${who}'s life model ${person.lifeModelHash} is not a stored model; model the life first (life_model_register, then life_model_revise as it deepens).`);
   if (!anchoredModelRecord(model, 'referent', person.personId, person.lifeModelHash)) throw new Error(`${person.personId} is not a referent of the ${who}'s life model.`);
-  const questions = modelQuestions(model, { people: [{ id: person.personId, name: person.name, principal: true }], limit: 500 });
+  const questions = modelQuestions(model, { people: [{ id: person.personId, name: person.name, principal: true }], limit: 500, offered: surfaceModes().has });
   for (const ref of records) {
     const { anchorKind, recordId } = modelReference(ref);
     if (!anchorKind || !anchoredModelRecord(model, anchorKind, recordId, person.lifeModelHash)) throw new Error(`The ${who} cites ${ref}, which is not a record (kind:id) of their life model.`);
@@ -499,12 +517,16 @@ async function validateStage(service, world, view, input, model, modelHash) {
       throw new Error(`The route renders none of the model's largest jumps (${jumps.slice(0, 3).map((jump) => jump.what).join(' ')}). The story is a consequence of the model: route through them, or say in whyNotJumps why the story is elsewhere.`);
     }
     extra.jumps = { largest: jumps, rendered };
-    extra.routeQuestions = routeQuestions(model, world, { openAspects: readWorldState(view, input.storyRootId).openAspects });
+    extra.routeQuestions = routeQuestions(model, world, { openAspects: readWorldState(view, input.storyRootId).openAspects, offered: surfaceModes().has });
   }
   return { links, extra };
 }
 
-export async function storeWorldRecord(service, raw) {
+export function storeWorldRecord(service, raw) {
+  return inTurn(service, raw?.graphHash, () => writeWorldRecord(service, raw));
+}
+
+async function writeWorldRecord(service, raw) {
   const input = worldRecordSchema.parse(raw);
   const head = await resolveAppendHead(service, input.graphHash, input.requestId, input.exactRevision);
   input.graphHash = head.graphHash;
@@ -531,12 +553,13 @@ export async function storeWorldRecord(service, raw) {
     candidates: 'Open the chosen world in successive expansions, from its macro-processes down (stage opening).', opening: 'List every aspect of the story you could understand better, then investigate each by modeling (stage aspects).',
     aspects: 'Investigate the open aspects by modeling, recording a revised aspects list as they deepen, and trace the implications of each commitment into the model (stage implications).',
     implications: `${state.openImplications.length ? 'Resolve the open implications. ' : ''}Ask yourself which assumptions under these commitments you have not modeled yet, and which could stretch back far in time to create a deeper story, and open the consequential ones in the model. Then choose the route of parts through the world (stage route).`,
-    route: 'Prepare scenes for the route parts; name each scene\'s routePartId.' }[input.world.stage];
+    route: modes.has('life_story_scene_prepare') ? 'Prepare scenes for the route parts; name each scene\'s routePartId.'
+      : 'Write the route parts in their rendered order with life_passage_write, each passage with the Events it tells.' }[input.world.stage];
   const authorRecord = state.authorReader?.data.author ?? null;
   const author = authorRecord ? { id: authorRecord.personId, name: authorRecord.name, lifeModelHash: authorRecord.lifeModelHash } : null;
   const openQuestions = modelHash ? await readOpenQuestions(service, { modelHash, graphHash: stored.graphHash, accessScopes: input.accessScopes, limit: VISIBLE_QUESTIONS, author }).catch(() => null) : null;
   return { ...stored, ...record.receipt, ...(head.advancedFrom ? { advancedFrom: head.advancedFrom } : {}), schema: 'meaning-model-story-world-record/v1', stage: input.world.stage, worldNodeId: input.nodeId,
-    openImplications: state.openImplications, ...extra, worldQuestions: drawnSinceQuestions(after, state), openQuestions: openQuestions && { total: openQuestions.total, questions: openQuestions.questions, jumps: openQuestions.jumps.slice(0, 5), alwaysAsk: openQuestions.alwaysAsk },
+    openImplications: state.openImplications, ...extra, worldQuestions: drawnSinceQuestions(after, state, input.storyRootId), openQuestions: openQuestions && { total: openQuestions.total, questions: openQuestions.questions, jumps: openQuestions.jumps.slice(0, 5), alwaysAsk: openQuestions.alwaysAsk },
     nextStep: input.world.stage === 'author_reader' ? `${next}${thought}` : next, semanticVerification: false };
 }
 

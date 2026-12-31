@@ -3,11 +3,15 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { Client } from '@modelcontextprotocol/client';
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { LifeSimulationService } from '../src/service.mjs';
 import { RustEngineProcess } from '../src/rust-engine-process.mjs';
 import { rebindNarrativeGraph } from '../src/narrative-rebind.mjs';
 import { editNarrativeGraph } from '../src/narrative-editing.mjs';
-import { replayConstruction } from '../src/construction-record.mjs';
+import { stripEdgeForRevision } from '../src/narrative-fields.mjs';
+import { recordUnderstanding, replayConstruction } from '../src/construction-record.mjs';
 import { listSavedWork } from '../src/saved-work.mjs';
 import { questionContext } from '../src/question-context.mjs';
 import { questionModel, readOpenQuestions, readQuestionsWithView } from '../src/model-questions.mjs';
@@ -90,6 +94,53 @@ test('real restart discovers memory and reconciles stable IDs without duplicatin
   assert.equal(reopened.graphHash, recorded.graphHash);
 });
 
+test('accounts by two people whose names are not in Latin letters are both remembered', async (t) => {
+  const { start } = await sessions(t); const service = await start(false);
+  let head = await startMemory(service, declaration);
+  for (const holder of ['李清照', 'Анна']) head = { ...head, ...await recordMemory(service, { ...preference(head, `preference.${holder}`), requestId: holder, holder }) };
+  assert.deepEqual((await queryMemory(service, query())).entries.map((entry) => entry.holder).sort(), ['Анна', '李清照']);
+});
+
+test('accounts by one person whose name is spelled in two ways are both remembered under one root', async (t) => {
+  const { start } = await sessions(t); const service = await start(false);
+  let head = await startMemory(service, declaration);
+  for (const holder of ['user:alex', 'user alex']) head = { ...head, ...await recordMemory(service, { ...preference(head, `preference.${holder.at(4) === ':' ? 'one' : 'two'}`), requestId: holder, holder }) };
+  assert.deepEqual((await queryMemory(service, query())).entries.map((entry) => entry.holder).sort(), ['user alex', 'user:alex']);
+  const view = await service.queryNarrativeGraph({ graphHash: head.graphHash, mode: 'full', accessScopes });
+  assert.deepEqual(view.nodes.filter((node) => node.node_type === 'understanding_process_root').map((node) => node.id), ['understanding.user-alex']);
+});
+
+test('what an entry is about keeps the relation and the reason given', async (t) => {
+  const { start } = await sessions(t); const service = await start();
+  const started = await startMemory(service, declaration); const first = await recordMemory(service, preference(started));
+  const why = 'The long update was the one that got an answer.';
+  const input = { ...preference(first, 'preference.long'), requestId: 'remember-long' };
+  input.entries[0].about = [{ ...started.nativeTargets[0], relation: 'learned_from', why }, { nodeId: 'preference.short', relation: 'contradicts', why }, started.nativeTargets[1]];
+  const recorded = await recordMemory(service, input);
+  const [entry] = (await queryMemory(service, query({ search: 'short', includeSuperseded: true }))).entries.filter((item) => item.nodeId === 'preference.long');
+  const about = entry.links.filter((link) => link.target.node_id !== started.contextRootId);
+  assert.deepEqual(about.map(({ relation, why: reason }) => [relation, reason]), [['learned_from', why], ['contradicts', why], ['about', undefined]]);
+  assert.equal((await recordMemory(await start(), input)).graphHash, recorded.graphHash, 'an identical retry after a restart is recognised');
+});
+
+test('an entry is stored whatever the scopes of its context hide, and its identical retry is recognised', async (t) => {
+  const { start } = await sessions(t); const service = await start();
+  let head = await startMemory(service, declaration);
+  const { model } = await service.inspectModel({ modelHash: head.modelHash, includeDefinition: true });
+  model.id = 'outside'; for (const process of model.processes) delete process.access_scopes;
+  const { modelHash } = await service.registerModel({ requestId: 'outside', model });
+  const about = [{ record: `process:${model.processes[0].id}`, modelHash }];
+  // Another audience keeps notes in this graph: by the same holder, about the same outside record.
+  for (const scopes of [['editor'], [...accessScopes, 'editor'], ['editor']]) head = { ...head, ...await recordUnderstanding(service, { requestId: `apart.${head.graphHash}`, graphHash: head.graphHash, holder: 'user:alex',
+    accessScopes: scopes, notes: [{ nodeId: `apart.${head.graphHash.slice(0, 8)}`, kind: 'idea', text: 'For another audience.', about }] }) };
+  const inputs = ['one', 'two'].map((name) => { const input = { ...preference(head, `preference.${name}`), requestId: name }; input.entries[0].about = about; return input; });
+  for (const input of inputs) head = { ...head, ...await recordMemory(service, { ...input, graphHash: head.graphHash }) };
+  const again = await start();
+  for (const input of inputs) assert.equal((await recordMemory(again, { ...input, graphHash: head.graphHash })).reusedExisting, true);
+  const { entries } = await queryMemory(again, query());
+  assert.equal(entries.length, 2); assert.equal(new Set(entries.map((entry) => entry.links.find((link) => link.target.node_id !== head.contextRootId).target.node_id)).size, 1, 'both entries are about one reference');
+});
+
 test('explicit supersession preserves old accounts while disagreement and real changes remain separate', async (t) => {
   const { start } = await sessions(t); const service = await start(); const started = await startMemory(service, declaration);
   const first = await recordMemory(service, preference(started));
@@ -157,6 +208,58 @@ test('generic context edits cannot silently replace the delegated declaration', 
   await assert.rejects(recordMemory(service, input), /context declaration or visibility changed/);
   assert.deepEqual((await queryMemory(service, query({ graphHash: started.graphHash }))).entries, [], 'the unchanged original declaration remains an exact readable revision');
   assert.deepEqual((await service.listNarrativeRevisions({})).heads, [edited.graphHash], 'failed memory operations do not write');
+});
+
+test('an identical retry of an entry about a dated value is recognised after its graph followed the model', async (t) => {
+  const { start } = await sessions(t); const service = await start(false);
+  let head = await startMemory(service, declaration); let { modelHash } = head; const provenance = ['test'];
+  const { model } = await service.inspectModel({ modelHash, includeDefinition: true });
+  const follow = async (requestId, change) => {
+    change(model); model.revision = { number: model.revision.number + 1, previous_model_hash: modelHash, reason: requestId, provenance };
+    ({ modelHash } = await service.reviseModel({ requestId, previousModelHash: modelHash, model }));
+    head = await rebindNarrativeGraph(service, { requestId: `bind.${requestId}`, graphHash: head.graphHash, modelHash, accessScopes, reason: requestId });
+  };
+  await follow('hours', () => {
+    model.processes.push({ id: 'work.hours', value_type: { kind: 'scalar', bounds: { minimum: 0, maximum: 24 } }, initial_value: { kind: 'scalar', value: 3 }, unit: 'hours', update_mode: 'observed', scale: { semantic_role: 'Hours of work.' }, support: ['A count.'], access_scopes: accessScopes, provenance });
+    model.value_series = [{ id: 'hours', process_id: 'work.hours', holder: 'agent:researcher', points: [{ time: 2, value: 3, tag: 'sketch' }], provenance }];
+  });
+  const entry = { ...preference(head, 'hours.two').entries[0], about: [{ record: 'process:work.hours', at: 2 }] };
+  const input = { ...preference(head), requestId: 'hours.two', entries: [entry] };
+  head = await recordMemory(service, input);
+  const link = async () => (await queryMemory(service, query())).entries[0].links.find((item) => item.target.kind === 'anchor').target.path;
+  const retry = () => recordMemory(service, { ...input, graphHash: head.graphHash });
+  await follow('elsewhere', () => { model.meaning_model.events[0].description += ' It goes on.'; });
+  assert.deepEqual([await link(), (await retry()).reusedExisting], ['/points/0', true]);
+  await follow('earlier', () => { model.value_series[0].points.unshift({ time: 1, value: 5, tag: 'sketch' }); });
+  assert.deepEqual([await link(), (await retry()).reusedExisting], ['/points/1', true]);
+
+  // A link that someone moved to another date is another link.
+  const view = await service.queryNarrativeGraph({ graphHash: head.graphHash, mode: 'full', includeContent: true, accessScopes });
+  const edge = stripEdgeForRevision(view.edges.find((item) => item.id === 'hours.two.about.0'));
+  const moved = await service.reviseNarrativeGraphByDelta({ requestId: 'by-hand', previousGraphHash: head.graphHash, accessScopes, delta: { upsertEdges: [{ ...edge, target: { ...edge.target, path: '/points/0' } }],
+    revision: { number: view.graph.revision.number + 1, previous_graph_hash: head.graphHash, reason: 'Another date.', provenance } } });
+  await assert.rejects(recordMemory(service, { ...input, graphHash: moved.graphHash }), /changed after capture/);
+});
+
+test('an identical retry of an entry about the model itself is recognised after its graph followed the model', async (t) => {
+  const { start } = await sessions(t); const service = await start(false);
+  const started = await startMemory(service, declaration); const { modelHash } = started; const provenance = ['test'];
+  const input = preference(started, 'about.model'); input.entries[0].about = [{ record: `model:${modelHash}` }, started.nativeTargets[0]];
+  const recorded = await recordMemory(service, input);
+  const retry = (graphHash) => recordMemory(service, { ...input, graphHash });
+  const { model } = await service.inspectModel({ modelHash, includeDefinition: true });
+  model.meaning_model.events[0].description += ' It goes on.'; model.revision = { number: 1, previous_model_hash: modelHash, reason: 'It goes on.', provenance };
+  const next = await service.reviseModel({ requestId: 'on', previousModelHash: modelHash, model });
+  const bound = await rebindNarrativeGraph(service, { requestId: 'bind.on', graphHash: recorded.graphHash, modelHash: next.modelHash, accessScopes, reason: 'Follow the model.' });
+  assert.deepEqual(bound.droppedModelAnchorEdgeIds, ['about.model.about.0'], 'a link to one revision of the model ends with it');
+  assert.equal((await retry(bound.graphHash)).reusedExisting, true);
+  // Taken out by hand, the same link or the other one leaves another record.
+  for (const [graphHash, edgeId] of [[recorded.graphHash, 'about.model.about.0'], [bound.graphHash, 'about.model.about.1']]) {
+    const { graph } = await service.queryNarrativeGraph({ graphHash, mode: 'full', accessScopes });
+    const cut = await service.reviseNarrativeGraphByDelta({ requestId: `cut.${edgeId}`, previousGraphHash: graphHash, accessScopes, delta: { removeEdgeIds: [edgeId],
+      revision: { number: graph.revision.number + 1, previous_graph_hash: graphHash, reason: 'Without the link.', provenance } } });
+    await assert.rejects(retry(cut.graphHash), /changed after capture/);
+  }
 });
 
 test('native process development and rebind preserve Event/process anchors for hypotheses, tests and learning', async (t) => {
@@ -335,6 +438,26 @@ test('ambiguous descendants require explicit branch choice for recall, recording
   assert.deepEqual((await queryMemory(service, query({ graphHash: a.graphHash }))).entries.map((entry) => entry.nodeId), ['left.account']);
   assert.deepEqual((await queryMemory(service, query({ graphHash: b.graphHash }))).entries.map((entry) => entry.nodeId), ['right.account']);
   assert.equal((await startMemory(service, { ...declaration, graphHash: a.graphHash })).graphHash, a.graphHash);
+});
+
+test('the routes a memory start returns can be called on the server that returned them', async (t) => {
+  const route = { 'memory': { modelingContext: 'life_modeling_read', replay: 'life_understanding_read' },
+    'memory,construction-archive': { modelingContext: 'life_modeling_context', replay: 'life_construction_replay' } };
+  for (const [addons, expected] of Object.entries(route)) {
+    const client = new Client({ name: 'memory-routes-test', version: '1' }); t.after(() => client.close());
+    const env = { ...process.env, MEANING_MODEL_ADDONS: addons };
+    for (const key of ['LIFE_SIM_STATE_FILE', 'MEANING_MODEL_SURFACE', 'MEANING_MODEL_SIMPLE']) delete env[key];
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [fileURLToPath(new URL('../src/server.ts', import.meta.url))], env, stderr: 'ignore' }));
+    const started = (await client.callTool({ name: 'life_memory_start', arguments: declaration })).structuredContent;
+    assert.deepEqual({ modelingContext: started.modelingContext.tool, replay: started.replay.tool }, expected);
+    for (const { tool, arguments: args } of [started.modelingContext, started.outline, started.replay]) {
+      const reply = await client.callTool({ name: tool, arguments: args });
+      assert.ok(!reply.isError, `${addons}: ${tool}: ${reply.content?.[0]?.text?.slice(0, 300)}`);
+    }
+    if (addons === 'memory') continue;
+    assert.deepEqual([started.modelingContext.arguments, started.replay.arguments],
+      [{ purpose: declaration.purpose }, { graphHash: started.graphHash, accessScopes, level: 'outline' }], 'with the archive the routes are what they were');
+  }
 });
 
 test('public memory tools are small, strict and read-only only for query', () => {

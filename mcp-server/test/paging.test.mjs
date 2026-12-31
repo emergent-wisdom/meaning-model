@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { decodeCursor, encodeCursor, pagedText, readKey, textPart } from '../src/paging.mjs';
+import { decodeCursor, encodeCursor, pagedText, readKey, textPart, textStart } from '../src/paging.mjs';
 
 test('text pages retain complete Unicode characters and always make progress', () => {
   const text = '😀aÅ😀\n"\\end';
@@ -21,6 +21,16 @@ test('text pages retain complete Unicode characters and always make progress', (
   assert.deepEqual(textPart('\ud800x', 0, 1), { part: '\ud800', end: 1 }, 'a lone surrogate is preserved as authored');
   assert.deepEqual(textPart('', 0, 1), { part: '', end: 0 });
   for (const size of [0, -1, 0.5, NaN, Infinity]) assert.throws(() => textPart('abc', 0, size), /positive integer/);
+});
+
+test('a shortened text never ends in half a character, and is otherwise the plain start of the text', () => {
+  const text = 'a😀b😀😀c';
+  for (let size = 0; size <= text.length + 1; size += 1) {
+    const start = textStart(text, size), plain = text.slice(0, size);
+    assert.equal(start.isWellFormed(), true);
+    assert.equal(start, plain.isWellFormed() ? plain : plain.slice(0, -1));
+  }
+  assert.equal(textStart('\ud83dx', 1), '\ud83d', 'a lone surrogate is preserved as authored');
 });
 
 test('a cursor belongs to its read and kind, and cannot point outside the text', () => {

@@ -8,6 +8,7 @@ import { LifeSimulationService } from '../src/service.mjs';
 import { exportConstructionHistory, importConstructionHistory, outlineModel, readNotes, recordReview, recordUnderstanding, replayConstruction, understandingRecordSchema } from '../src/construction-record.mjs';
 import { rebindNarrativeGraph } from '../src/narrative-rebind.mjs';
 import { applyNarrativeDefinitionDelta } from '../src/narrative-delta.mjs';
+import { passageWriteSuccessor } from '../src/passage-write.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const scopes = ['author'];
@@ -370,4 +371,172 @@ test('notes take the Understanding Graph paper\'s kinds and relations; a passage
   // inspired_by runs from a passage to the thought behind it, so a note does not declare it.
   assert.throws(() => understandingRecordSchema.parse({ graphHash, requestId: 'r', accessScopes: scopes, holder: 'modeler',
     notes: [{ nodeId: 'n', kind: 'idea', text: 'Drawn from the passage.', about: [{ record: 'event:event.offer' }], links: [{ relation: 'inspired_by', targetNodeId: 'note.hypothesis' }] }] }));
+});
+
+test('holders and reviewers whose names shorten to the same id each have a root of their own', async (t) => {
+  const { service, graphHash } = await setup(t);
+  const about = [{ record: 'event:event.offer' }];
+  const note = (head, nodeId, holder) => recordUnderstanding(service, { graphHash: head.graphHash, requestId: nodeId, accessScopes: scopes, holder, notes: [{ nodeId, kind: 'interpretation', text: 'She will take the offer.', about }] });
+  const review = (head, nodeId, reviewer) => recordReview(service, { graphHash: head.graphHash, requestId: nodeId, accessScopes: scopes, nodeId, reviewer: { id: reviewer, kind: 'human' }, recordedBy: 'modeler',
+    independence: 'informed', reviewed: { materials: 'records' }, review: { text: 'The offer comes too early.' }, about });
+  let head = await note({ graphHash }, 'li.1', '李清照');
+  assert.equal(head.understandingRootId, 'understanding.-', 'the first keeps the id it always had');
+  for (const [nodeId, holder] of [['anna.1', 'Анна'], ['anna.2', 'Анна'], ['li.2', '李清照']]) head = await note(head, nodeId, holder);
+  for (const [nodeId, reviewer] of [['li.review', '李清照'], ['anna.review', 'Анна']]) head = await review(head, nodeId, reviewer);
+  const view = await service.queryNarrativeGraph({ graphHash: head.graphHash, mode: 'full', includeContent: true, accessScopes: scopes });
+  const rootOf = (nodeId) => view.nodes.find((node) => node.id === view.edges.find((edge) => edge.id === `${nodeId}.placement`).source.node_id);
+  assert.deepEqual(['li.1', 'li.2', 'li.review'].map((nodeId) => rootOf(nodeId).holder), ['李清照', '李清照', '李清照']);
+  assert.deepEqual(['anna.1', 'anna.2', 'anna.review'].map((nodeId) => rootOf(nodeId).holder), ['Анна', 'Анна', 'Анна']);
+  assert.equal(rootOf('anna.2').id, rootOf('anna.1').id, 'a second note goes under the root the first one made');
+});
+
+test('what a caller\'s access scopes hide does not stand in the way of its notes and reviews', async (t) => {
+  const { service, model, graphHash } = await setup(t);
+  const other = await service.registerModel({ requestId: 'other', model: { ...model, id: 'another-model' } });
+  const own = { record: 'event:event.offer' }; const outside = { ...own, modelHash: other.modelHash };
+  const write = (head, nodeId, holder, accessScopes, about = [own]) => recordUnderstanding(service, { graphHash: head.graphHash, requestId: nodeId, accessScopes, holder, notes: [{ nodeId, kind: 'idea', text: 'She will take it.', about }] });
+  const review = (head, nodeId, accessScopes) => recordReview(service, { graphHash: head.graphHash, requestId: nodeId, accessScopes, nodeId, reviewer: { id: 'reader', kind: 'human' }, recordedBy: 'modeler',
+    independence: 'informed', reviewed: { materials: 'records' }, review: { text: 'It comes too early.' }, about: [own] });
+
+  // A note the next caller cannot see holds the next place under a root that both can see.
+  let head = await write({ graphHash }, 'open.1', 'reader', ['author', 'private']);
+  head = await write(head, 'private.1', 'reader', ['private']);
+  head = await write(head, 'open.2', 'reader', ['author']);
+  assert.equal(head.understandingRootId, 'understanding.reader');
+
+  // The holder's root, the reviewer's root and a reference were all made for another audience.
+  head = await review(await write(head, 'author.1', 'writer', ['author'], [own, outside]), 'review.1', ['author']);
+  const first = await write(head, 'editor.1', 'reader', ['editor'], [own, outside]);
+  const second = await write(first, 'editor.2', 'reader', ['editor'], [own, outside]);
+  assert.notEqual(first.understandingRootId, 'understanding.reader');
+  assert.equal(second.understandingRootId, first.understandingRootId, 'later notes for that audience go under the same root');
+  assert.deepEqual(await write(head, 'editor.1', 'reader', ['editor'], [own, outside]), first, 'an identical retry receives the same reply');
+  const reviewed = await review(second, 'review.2', ['editor']);
+  const view = await service.queryNarrativeGraph({ graphHash: reviewed.graphHash, mode: 'full', includeContent: true, accessScopes: ['editor'] });
+  const edge = (id) => view.edges.find((item) => item.id === id);
+  assert.equal(edge('editor.2.placement').source.node_id, first.understandingRootId);
+  assert.equal(edge('review.2.placement').source.node_id, reviewed.reviewerRootId);
+  assert.equal(edge('editor.1.about.1').target.node_id, edge('editor.2.about.1').target.node_id, 'both name the outside record by one reference');
+  assert.equal(JSON.parse(view.nodes.find((node) => node.id === edge('editor.1.about.1').target.node_id).text).modelHash, other.modelHash);
+});
+
+test('a replay read page by page shows every revision once, and says so when it had to cut one', async (t) => {
+  const { service, model, modelHash, graphHash } = await setup(t);
+  const noted = await recordUnderstanding(service, { graphHash, requestId: 'long', accessScopes: scopes, holder: 'modeler', notes: [
+    { nodeId: 'note.long', kind: 'idea', text: 'She counts the loaves. '.repeat(120), about: [{ record: 'event:event.offer' }] },
+    { nodeId: 'note.after', kind: 'idea', text: 'She counts them twice.', about: [{ record: 'event:event.offer' }] }] });
+  const step = (maxChars, format = 'text') => replayConstruction(service, { graphHash: noted.graphHash, accessScopes: scopes, level: 'full', offset: 1, maxChars, format });
+  assert.deepEqual([(await step(2_000)).truncated, (await step(20_000)).truncated], [true, false]);
+  const whole = await step(2_000, 'json');
+  assert.equal(whole.steps[0].notes.length, 2); assert.equal(whole.truncated, false, 'a step returned as data is not cut');
+
+  let head = modelHash;
+  for (const number of [1, 2, 3, 4, 5]) {
+    const next = structuredClone(model);
+    next.revision = { number, previous_model_hash: head, reason: `Change ${number}. ${'The reason is told at some length. '.repeat(number === 5 ? 70 : 18)}`, provenance: ['test'] };
+    head = (await service.reviseModel({ requestId: `long.${number}`, previousModelHash: head, model: next })).modelHash;
+  }
+  const seen = []; let page;
+  for (let offset = 0; offset !== null; offset = page.window.nextOffset) {
+    page = await replayConstruction(service, { modelHash: head, level: 'reasoning', maxChars: 2_000, offset });
+    seen.push(...[...page.text.matchAll(/^- model r(\d+) /gmu)].map((match) => Number(match[1])));
+  }
+  assert.deepEqual(seen, [0, 1, 2, 3, 4, 5]);
+  assert.equal(page.truncated, true, 'the last reason is longer than the page');
+});
+
+test('the replay shows what a revision changed in dated values, dependencies and parts, and a focus finds each step that touched a record', async (t) => {
+  const { service, model, modelHash, graphHash } = await setup(t);
+  const provenance = ['test']; const steps = [
+    ['Give her a trust.', (next) => { next.processes.push({ ...structuredClone(next.processes[0]), id: 'ada.trust' }); next.value_series = [{ id: 'values.ada.trust', process_id: 'ada.trust', holder: 'writer', points: [{ time: 1, value: 0.2, tag: 'sketch' }], provenance }]; }],
+    ['Her trust at two.', (next) => { next.value_series[0].points.push({ time: 2, value: 0.6, tag: 'sketch' }); }],
+    ['A part of it.', (next) => { next.processes.push({ ...structuredClone(next.processes[0]), id: 'ada.trust.bank' }); next.decomposition = [{ id: 'part.bank', parent: 'ada.trust', child: 'ada.trust.bank', kind: 'contains' }]; }],
+    ['Take the Cut out.', (next) => { next.meaning_model.normalized_cuts = next.meaning_model.normalized_cuts.filter((cut) => cut.id !== 'cut.ada.h06.attention'); }],
+  ];
+  let head = modelHash; let next = structuredClone(model); const hashes = [];
+  for (const [index, [reason, change]] of steps.entries()) {
+    next = structuredClone(next); next.revision = { number: index + 1, previous_model_hash: head, reason, provenance }; change(next);
+    head = (await service.reviseModel({ requestId: `focus.${index}`, previousModelHash: head, model: next })).modelHash; hashes.push(head);
+  }
+  const revisions = async (focus) => (await replayConstruction(service, { modelHash: head, format: 'json', focus: focus ? [focus] : [] })).steps;
+  const changed = (await revisions()).map((step) => step.changes.map((change) => change.collection));
+  assert.deepEqual(changed.slice(1), [['processes', 'value series'], ['value series'], ['processes', 'decomposition'], ['cuts']]);
+  const numbers = async (focus) => (await revisions(focus)).map((step) => step.modelRevision);
+  assert.deepEqual(await numbers({ record: 'process:ada.trust' }), [1, 2]);
+  assert.deepEqual(await numbers({ record: 'process:ada.trust', at: 2 }), [1, 2], 'the step that made the process, and the one that gave it this value');
+  assert.deepEqual(await numbers({ record: 'value_series:values.ada.trust' }), [1, 2]);
+  assert.deepEqual(await numbers({ record: 'decomposition:part.bank' }), [3]);
+  assert.deepEqual((await numbers({ record: 'cut:cut.ada.h06.attention' })).at(-1), 4, 'the step that removed the Cut touched it');
+
+  // In a graph, a note about the value at one time is found by the same target, and by no other time.
+  const bound = await rebindNarrativeGraph(service, { requestId: 'bind', graphHash, modelHash: hashes[1], accessScopes: scopes });
+  const note = (graph, nodeId, at) => recordUnderstanding(service, { graphHash: graph.graphHash, requestId: nodeId, accessScopes: scopes, holder: 'modeler', notes: [{ nodeId, kind: 'idea', text: 'She trusts the bank more.', about: [{ record: 'process:ada.trust', at }] }] });
+  const noted = await note(await note(bound, 'note.one', 1), 'note.two', 2);
+  const found = async (focus) => (await replayConstruction(service, { graphHash: noted.graphHash, accessScopes: scopes, format: 'json', focus: [focus] })).steps.flatMap((step) => step.notes.map((item) => item.id));
+  assert.deepEqual(await found({ record: 'process:ada.trust', at: 2 }), ['note.two']);
+  assert.deepEqual(await found({ record: 'process:ada.trust', at: 2, holder: 'someone else' }), []);
+  assert.deepEqual(await found({ record: 'process:ada.trust' }), ['note.one', 'note.two']);
+});
+
+test('a step that adopts many model revisions lists each reason, or says which it leaves out and where they are', async (t) => {
+  const { service, model, modelHash, graphHash } = await setup(t);
+  let head = modelHash;
+  for (let number = 1; number <= 70; number += 1) {
+    const next = structuredClone(model); next.revision = { number, previous_model_hash: head, reason: `Reason ${number}. ${'It is told at some length. '.repeat(number > 5 ? 1 : 4)}`, provenance: ['test'] };
+    head = (await service.reviseModel({ requestId: `many.${number}`, previousModelHash: head, model: next })).modelHash;
+  }
+  const bound = await rebindNarrativeGraph(service, { requestId: 'many', graphHash, modelHash: head, accessScopes: scopes });
+  const replay = (format, maxChars) => replayConstruction(service, { graphHash: bound.graphHash, accessScopes: scopes, level: 'reasoning', offset: 1, format, maxChars });
+  const whole = (await replay('json', 60_000)).steps[0].model;
+  assert.deepEqual(whole.reasons.map((entry) => entry.revision), Array.from({ length: 70 }, (_, index) => index + 1)); assert.equal(whole.earlierRevisions, undefined);
+  const short = (await replay('json', 4_000)).steps[0].model;
+  assert.deepEqual([short.reasons.length, short.earlierRevisions], [64, { count: 6, first: 1, last: 6 }]);
+  assert.match((await replay('text', 4_000)).text, new RegExp(`6 earlier: r1 to r6, with their reasons in a replay of modelHash ${head}`, 'u'));
+});
+
+test('the outline gives each document its own passages and words, and counts no heading as a passage', async (t) => {
+  const { service, model, modelHash } = await setup(t);
+  let graph = { schema: 'life-sim-rust-narrative-graph/v1', id: 'books', revision: { number: 0, reason: 'Start.', provenance: ['test'] }, source: { kind: 'model', model_hash: modelHash }, roots: [], nodes: [], edges: [] };
+  let { graphHash } = await service.registerNarrativeGraph({ requestId: 'books', narrativeGraph: graph });
+  for (const [id, title, texts] of [['one', 'The first book', ['One two three.', 'Four five.']], ['two', 'The second book', ['Seven words stand in this one passage.']]]) {
+    graph = passageWriteSuccessor(graph, model, { holder: 'writer', document: { id, title }, part: { id: `${id}.ch`, title: 'A chapter', kind: 'chapter' },
+      passages: texts.map((text, index) => ({ id: `${id}.${index}`, text, tells: ['event.offer'] })) }, { graphHash, modelHash }).successor;
+    ({ graphHash } = await service.reviseNarrativeGraph({ requestId: id, previousGraphHash: graphHash, narrativeGraph: graph }));
+  }
+  const { text } = await outlineModel(service, { graphHash, accessScopes: scopes, sections: ['documents'] });
+  assert.match(text, /^- one: # The first book \(2 rendered passages, 5 words\)$/mu);
+  assert.match(text, /^- two: # The second book \(1 rendered passage, 7 words\)$/mu);
+});
+
+test('a note is read back with its data as given, whatever the data calls its fields', async (t) => {
+  const { service, graphHash } = await setup(t);
+  const data = { unit: 'loaves', data: [40, 42] };
+  const noted = await recordUnderstanding(service, { graphHash, requestId: 'data', accessScopes: scopes, holder: 'modeler', notes: [{ nodeId: 'note.data', kind: 'observation', text: 'Two mornings.', data, about: [{ record: 'event:event.offer' }] }] });
+  const { notes } = await readNotes(service, { graphHash: noted.graphHash, accessScopes: scopes, nodeIds: ['note.data'] });
+  assert.deepEqual(notes[0].data, data);
+});
+
+test('holder, kinds and focus filter the thoughts in every mode of the read, and textLimit holds when it is given', async (t) => {
+  const { service, graphHash } = await setup(t);
+  const offer = [{ record: 'event:event.offer' }]; const state = [{ record: 'event:event.ada.state.h06' }]; const long = 'She counts the loaves. '.repeat(20).trim();
+  const note = (head, holder, notes) => recordUnderstanding(service, { graphHash: head.graphHash, requestId: notes[0].nodeId, accessScopes: scopes, holder, notes });
+  let head = await note({ graphHash }, 'anna', [{ nodeId: 'anna.question', kind: 'question', text: 'Will she sign?', about: offer }, { nodeId: 'anna.idea', kind: 'idea', text: long, about: state }]);
+  head = await note(head, 'boris', [{ nodeId: 'boris.idea', kind: 'idea', text: 'Out of fear.', about: offer, links: [{ relation: 'answers', targetNodeId: 'anna.question' }] },
+    { nodeId: 'boris.decision', kind: 'decision', parentNodeId: 'boris.idea', text: 'She signs.', about: state }]);
+  const read = (args) => readNotes(service, { graphHash: head.graphHash, accessScopes: scopes, ...args });
+  const listed = (nodes) => (nodes ?? []).flatMap((node) => [node, ...listed(node.children)]);
+  const skeleton = async (args) => { const result = await read({ mode: 'skeleton', ...args }); assert.deepEqual(result.documentRoots.map((root) => root.id), ['story']); return listed(result.understandingRoots); };
+  const ids = (nodes) => nodes.map((node) => node.id).sort();
+  assert.deepEqual(ids(await skeleton({})), ['anna.idea', 'anna.question', 'boris.decision', 'boris.idea', 'understanding.anna', 'understanding.boris']);
+  assert.deepEqual(ids(await skeleton({ holder: 'boris' })), ['boris.decision', 'boris.idea', 'understanding.boris']);
+  assert.deepEqual(ids(await skeleton({ kinds: ['decision'] })), ['boris.decision', 'boris.idea', 'understanding.boris'], 'with the thought it stands under');
+  assert.deepEqual(ids(await skeleton({ focus: { record: 'event:event.offer' } })), ['anna.question', 'boris.idea', 'understanding.anna', 'understanding.boris']);
+  const gist = async (args) => (await skeleton(args)).find((node) => node.id === 'anna.idea').gist.length;
+  assert.deepEqual([await gist({}) <= 160, await gist({ textLimit: 600 })], [true, long.length]);
+
+  const near = async (args) => ids((await read({ mode: 'neighborhood', focus: { nodeId: 'anna.question' }, ...args })).nodes);
+  assert.deepEqual(await near({}), ['anna.idea', 'anna.question', 'boris.decision', 'boris.idea', 'understanding.anna', 'understanding.boris']);
+  assert.deepEqual(await near({ holder: 'anna' }), ['anna.idea', 'anna.question', 'understanding.anna']);
+  assert.deepEqual(await near({ kinds: ['decision'] }), ['anna.question', 'boris.decision', 'boris.idea', 'understanding.anna'], 'with the centre and the way to the match');
+  assert.deepEqual(await near({ kinds: ['decision'], limit: 3 }), ['anna.question', 'understanding.anna'], 'within the limit');
 });

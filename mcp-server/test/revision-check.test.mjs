@@ -36,6 +36,18 @@ test('a revision names what it changed and everything that depended on it', asyn
   assert.equal(result.toCheck, 5); assert.equal(result.graphMutation, false);
 });
 
+test('a list cut at its limit leaves the number found of its kind', async () => {
+  const [ana, note] = [['scene.1', 'scene.2', 'scene.3'], ['note.1', 'note.2']];
+  const about = (id, family, relation) => ({ source: { kind: 'node', node_id: id }, target: { kind: 'anchor', anchor_kind: 'event', anchor_id: 'ana.choice' }, family, relation });
+  const many = { ...service, queryNarrativeGraph: async () => ({ ...view,
+    nodes: [...ana.map((id) => ({ id, node_type: 'scene', render: 'include', text: 'She signs up.' })), ...note.map((id) => ({ id, node_type: 'understanding.idea', render: 'exclude', text: 'Why she does.' }))],
+    edges: [...ana.map((id) => about(id, 'grounding', 'renders')), ...note.map((id) => about(id, 'semantic', 'about'))] }) };
+  const result = await checkRevision(many, { graphHash: 'c'.repeat(64), fromModelHash: 'a'.repeat(64), limit: 1 });
+  assert.deepEqual([result.passages.length, result.notes.length, result.changed.rewritten.length], [1, 1, 1]);
+  assert.equal(result.toCheck, 8);
+  assert.deepEqual(result.counts, { rewritten: 1, reweighted: 1, stateChanged: 1, conditioned: 1, readings: 1, later: 1, passages: 3, notes: 2 });
+});
+
 test('a revision that changed nothing leaves nothing to check', async () => {
   const same = { ...service, inspectModel: async () => ({ model: before }) };
   const result = await checkRevision(same, { graphHash: 'c'.repeat(64), fromModelHash: 'a'.repeat(64), toModelHash: 'a'.repeat(64) });
@@ -114,8 +126,19 @@ test('an older stale reading remains visible even when the most recent revision 
 
 test('a passage without declared depiction links is reported as unchecked', async () => {
   const unlinked = { ...view, nodes: [...view.nodes, { id: 'scene.2', node_type: 'scene', render: 'include', text: 'She walks home.' }] };
-  const result = await checkRevision({ ...service, queryNarrativeGraph: async () => unlinked }, { graphHash: 'c'.repeat(64), fromModelHash: 'a'.repeat(64) });
+  const check = () => checkRevision({ ...service, queryNarrativeGraph: async () => unlinked }, { graphHash: 'c'.repeat(64), fromModelHash: 'a'.repeat(64) });
+  const result = await check();
   assert.deepEqual(result.unlinkedPassages.nodeIds, ['scene.2']); assert.match(result.nextStep, /1 passage needs an Event\/renders declaration or a current per-passage no-link reason/u);
+  // It names the tools the server has: the edit in the core, the archive's own pair and the lens's reading where they are.
+  assert.match(result.unlinkedPassages.why, /no-link reason\. Use life_narrative_edit .* Cut links remain/u);
+  assert.doesNotMatch(JSON.stringify(result), /life_narrative_grounding|life_lens_/u);
+  const addons = process.env.MEANING_MODEL_ADDONS;
+  try {
+    process.env.MEANING_MODEL_ADDONS = 'construction-archive,lenses';
+    const archive = await check();
+    assert.match(archive.unlinkedPassages.why, /no-link reason\. Use life_narrative_grounding_propose, then confirm or correct selections with life_narrative_grounding_apply\. Cut links remain/u);
+    assert.match(archive.nextStep, /Re-read stale readings \(life_lens_reread\) and renew/u);
+  } finally { if (addons === undefined) delete process.env.MEANING_MODEL_ADDONS; else process.env.MEANING_MODEL_ADDONS = addons; }
 });
 
 const passage = (id) => ({ id, node_type: 'storytelling.passage', render: 'include', text: 'Ana weighs the choice.' });
@@ -181,6 +204,32 @@ test('Event region and substrate edits flag declared prose and notes without inv
     assert.deepEqual(result.conditioned, []);
     assert.equal(result.toCheck, 4);
     assert.equal(result.graphMutation, false);
+  }
+});
+
+test('another person in an Event reaches the passages and notes about it; the place and the order of the records do not count as people', async () => {
+  const bound = (referent_id, role = 'participant', binding_type = 'participant') => ({ id: `binding.ana.choice.${referent_id}.${role}`, target: { kind: 'event', event_id: 'ana.choice' }, referent_id, role, binding_type });
+  const withBindings = (...bindings) => { const model = structuredClone(before); model.meaning_model.event_referent_bindings = bindings; return model; };
+  const life = (...bindings) => { const model = withBindings(...bindings); model.meaning_model.events[0].participants = {}; return model; };
+  const check = (from, to) => checkGraph([passage('scene'), passage('unrelated'), { id: 'note', node_type: 'understanding.explanation', render: 'exclude', text: 'Who was there bears on this choice.' }],
+    [anchor('scene', 'ana.choice'), anchor('unrelated', 'ana.life'), anchor('note', 'ana.choice', { family: 'semantic', relation: 'about' })], to, from);
+  for (const [what, from, to] of [
+    ['one more', withBindings(), withBindings(bound('person.bo'))],
+    ['one less', withBindings(bound('person.bo')), withBindings()],
+    ['another role', withBindings(bound('person.bo')), withBindings(bound('person.bo', 'witness'))],
+  ]) {
+    const result = await check(from, to);
+    assert.deepEqual(result.changed.participantsChanged, ['ana.choice'], what);
+    assert.deepEqual([result.passages.map((item) => item.nodeId), result.notes.map((item) => item.nodeId), result.later.map((item) => item.eventId)], [['scene'], ['note'], ['ana.after']], what);
+  }
+  for (const [what, from, to] of [
+    ['the same two', withBindings(bound('person.bo'), bound('person.cy')), withBindings(bound('person.cy'), bound('person.bo'))],
+    ['a binding of someone the Event already names', withBindings(), withBindings(bound('person.ana'))],
+    ['its place', withBindings(), withBindings(bound('place.ward', 'setting', 'located_in'))],
+    ['the one whose life it is', life(), life({ ...bound('person.ana', 'subject', 'lifecycle_subject'), target: { kind: 'event', event_id: 'ana.life' } })],
+  ]) {
+    const result = await check(from, to);
+    assert.deepEqual([result.changed.participantsChanged, result.toCheck], [[], 0], what);
   }
 });
 

@@ -112,10 +112,12 @@ export function buildSearchIndex(data, graph = null) {
   return entries;
 }
 
-// A short piece of the text around the first match, for a result whose label does not show why it matched.
+// A short piece of the text around the first match, for a result whose label does not show why it matched. Folding can
+// change a text's length ("…" becomes three dots), so the match's place is counted out again in the text as written.
 function snippet(entry, terms) {
-  const at = terms.map((term) => entry.foldedText.indexOf(term)).filter((index) => index >= 0).sort((a, b) => a - b)[0];
-  if (at === undefined) return null;
+  let folded = terms.map((term) => entry.foldedText.indexOf(term)).filter((index) => index >= 0).sort((a, b) => a - b)[0], at = 0;
+  if (folded === undefined) return null;
+  for (const character of entry.text) { if (folded <= 0) break; folded -= character < '\u0080' ? 1 : fold(character).length; at += character.length; }
   const from = Math.max(0, at - 50), to = Math.min(entry.text.length, at + 90);
   return `${from ? '…' : ''}${entry.text.slice(from, to).replace(/\s+/gu, ' ').trim()}${to < entry.text.length ? '…' : ''}`;
 }

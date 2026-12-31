@@ -14,12 +14,32 @@ export function calendar(unit) {
   return null;
 }
 const round = (value) => Number(value.toFixed(6));
+// Dates closer than a millionth are one date, written with more or fewer decimals.
+const CLOSE = 1e-6 - 1e-9;
 const label = (year, step) => {
   const whole = Math.floor(year + 1e-9);
   if (step === STEPS.quarter) return `${whole} ${QUARTERS[Math.min(3, Math.floor((year - whole) * 4 + 1e-6))]}`;
-  if (step === STEPS.month) return `${whole}-${String(Math.min(12, Math.floor((year - whole) * 12 + 1e-6) + 1)).padStart(2, '0')}`;
+  // A slot's start is kept to six decimals of a year, so a month can begin up to 6e-6 months short of its own number.
+  if (step === STEPS.month) return `${whole}-${String(Math.min(12, Math.floor((year - whole) * 12 + 1e-4) + 1)).padStart(2, '0')}`;
   return String(whole);
 };
+
+// What the open slots of a long reading must average to for it to hold: what is left of its shares when the finer
+// readings between those slots have taken theirs. A finer reading inside a slot is part of what that slot averages.
+// Null where no finer reading stands between them, or where two overlap and no average can be taken.
+function openShares(long, readings, slots) {
+  const length = (item) => item.end - item.start;
+  const within = (inner, outer) => inner.start >= outer.start - 1e-9 && inner.end <= outer.end + 1e-9 && length(inner) < length(outer) - 1e-9;
+  const taken = readings.filter((item) => within(item, long) && length(item) > 1e-9 && !slots.some((slot) => slot.start < item.end - 1e-9 && slot.end > item.start + 1e-9));
+  const outer = taken.filter((item) => !taken.some((other) => within(item, other))).sort((a, b) => a.start - b.start);
+  if (!outer.length || outer.some((item, i) => i && item.start < outer[i - 1].end - 1e-9)) return null;
+  const weight = (item, key) => (item.cut.answers ?? []).find((answer) => answer.key === key)?.weight ?? 0;
+  const part = (item) => length(item) / length(long);
+  const open = 1 - outer.reduce((sum, item) => sum + part(item), 0);
+  const left = (long.cut.answers ?? []).map(({ key }) => [key, weight(long, key) - outer.reduce((sum, item) => sum + part(item) * weight(item, key), 0)]);
+  const over = left.filter(([, share]) => share < -0.005).map(([key]) => key);
+  return over.length || !(open > 1e-9) ? { over } : { shares: Object.fromEntries(left.map(([key, share]) => [key, Math.max(0, round(share / open))])) };
+}
 
 export function seriesPlan(model, { subject, question = null, from, to, step = 'quarter' }) {
   const index = indexModel(model);
@@ -47,25 +67,42 @@ export function seriesPlan(model, { subject, question = null, from, to, step = '
       const readings = list.map((item) => ({ cut: item.cut, start: item.event.interval.start, end: item.event.interval.end }))
         .filter((item) => Number.isFinite(item.start) && Number.isFinite(item.end));
       // Each slot boundary is a step boundary or an existing reading's edge, so every slot nests in the finest reading
-      // around it; slots that existing finer readings already fill are left to them.
-      const edges = new Set([round(native(planFrom)), round(native(planTo))]);
-      for (let k = Math.ceil(planFrom / size - 1e-9); k * size <= planTo + 1e-9; k += 1) if (k * size >= planFrom - 1e-9) edges.add(round(native(k * size)));
+      // around it; slots that existing finer readings already fill are left to them. An edge of a reading, or of the life
+      // or the view they sit in, is taken as it is stored: a step boundary that is one but for its decimals is that edge.
+      const life = index.events.get(first.life ?? first.root)?.interval;
+      const stored = [life, ...readings].flatMap((item) => [item?.start, item?.end]).filter(Number.isFinite);
+      const edgeAt = (value) => stored.filter((edge) => Math.abs(edge - value) < CLOSE).sort((a, b) => Math.abs(a - value) - Math.abs(b - value))[0] ?? round(value);
+      const edges = new Set([edgeAt(native(planFrom)), edgeAt(native(planTo))]);
+      for (let k = Math.ceil(planFrom / size - 1e-9); k * size <= planTo + 1e-9; k += 1) if (k * size >= planFrom - 1e-9) edges.add(edgeAt(native(k * size)));
       // Coarse readings cut the slots so each nests in one of them; a reading no longer than a step stays inside a slot.
-      for (const item of readings) if (item.end - item.start > native(planFrom + size) - native(planFrom) + 1e-9) for (const edge of [item.start, item.end]) if (edge > native(planFrom) && edge < native(planTo)) edges.add(round(edge));
-      const sorted = [...edges].sort((a, b) => a - b);
+      const coarse = (item) => item.end - item.start > native(planFrom + size) - native(planFrom) + 1e-9;
+      for (const item of readings) if (coarse(item)) for (const edge of [item.start, item.end]) if (edge > native(planFrom) && edge < native(planTo)) edges.add(edge);
+      let sorted = [...edges].sort((a, b) => a - b);
+      // Where an edge falls inside a short reading and a slot would partly overlap it, the reading's own edges take that
+      // place, so the slots beside it end and begin where it does. A plan that lies inside the reading still divides it.
+      for (const item of readings) {
+        const inside = (edge) => edge > item.start + CLOSE && edge < item.end - CLOSE;
+        if (coarse(item) || !sorted.some((end, i) => (inside(end) ? sorted[i - 1] < item.start - CLOSE : inside(sorted[i - 1]) && end > item.end + CLOSE))) continue;
+        sorted = [...sorted.filter((edge) => !inside(edge)), item.start, item.end].sort((a, b) => a - b);
+      }
       const slots = [], keep = new Map();
       for (let i = 1; i < sorted.length; i += 1) {
         const [start, end] = [sorted[i - 1], sorted[i]];
-        if (!(end - start > 1e-9)) continue;
+        if (!(end - start > CLOSE)) continue;
         const around = readings.filter((item) => item.start <= start + 1e-9 && item.end >= end - 1e-9).sort((a, b) => (a.end - a.start) - (b.end - b.start));
         const finest = around[0] ?? null;
         if (finest && finest.end - finest.start <= end - start + 1e-9) continue; // already read at this resolution or finer
-        slots.push({ start, end, label: label(years(start), size), within: finest?.cut.id ?? null });
+        slots.push({ start, end, label: label(years(round(start)), size), within: finest?.cut.id ?? null });
         if (finest && !keep.has(finest.cut.id)) {
           keep.set(finest.cut.id, { cut: finest.cut.id, start: finest.start, end: finest.end,
             shares: Object.fromEntries((finest.cut.answers ?? []).map((answer) => [answer.key, answer.weight])), slots: 0 });
         }
         if (finest) keep.get(finest.cut.id).slots += 1;
+      }
+      for (const item of keep.values()) {
+        const rest = openShares(readings.find((reading) => reading.cut.id === item.cut), readings, slots.filter((slot) => slot.within === item.cut));
+        if (rest?.shares) Object.assign(item, { readingShares: item.shares, shares: rest.shares });
+        else if (rest?.over.length) item.cannotHold = `The finer readings inside it already take more ${rest.over.join(' and ')} than it allows for the whole stretch: revise it or them.`;
       }
       return { question: first.cut.question, unit: first.cut.unit ?? null,
         answers: (first.cut.answers ?? []).map((answer) => ({ key: answer.key, ...(answer.meaning ? { meaning: answer.meaning } : {}) })),

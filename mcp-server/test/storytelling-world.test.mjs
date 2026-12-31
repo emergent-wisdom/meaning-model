@@ -6,6 +6,8 @@ import { readWorldState } from '../src/storytelling-world.mjs';
 import { storyInterest } from '../src/storytelling-interest.mjs';
 import { worldStagesFor } from './world-process-fixture.mjs';
 import { fictionalAuthorModel } from './storytelling-author-model-fixture.mjs';
+import { direct, directorPrinciples } from '../src/storytelling-director.mjs';
+import { drawDirection } from '../src/direction-draw.mjs';
 
 const provenance = ['world stage order test'];
 
@@ -126,4 +128,69 @@ test('the opening records how far the world departs from ours, with as many laws
   const after = await service.queryNarrativeGraph({ graphHash: hash, mode: 'full', includeContent: true, accessScopes: ['author'] });
   assert.ok(after.edges.some((edge) => edge.source.node_id === 'w.opening.13' && edge.target.node_id === 'w.opening.1' && edge.relation === 'learned_from'),
     'where the level came from stays visible');
+});
+
+test('with two stories in one graph, a story is not told that its director held a world which only the other story\'s director read', async (t) => {
+  const service = new LifeSimulationService();
+  t.after(() => service.close());
+  await service.initialize();
+  const model = await service.registerModel({ requestId: 'model', model: {
+    schema: 'life-sim-rust-model/v1', id: 'two-stories', time_unit: 'hour', revision: { number: 0, reason: 'Two stories.', provenance },
+    processes: [{ id: 'door.open', value_type: { kind: 'scalar', bounds: { minimum: 0, maximum: 1 } }, initial_value: { kind: 'scalar', value: 0 },
+      uncertainty: { kind: 'exact' }, unit: 'fraction', provenance, support: ['world'], access_scopes: [] }],
+    decomposition: [], dependencies: [], laws: [], initial_claims: [],
+    meaning_model: { schema: 'life-sim-rust-meaning-model/v1', concepts: [], referents: [],
+      events: [{ id: 'ev.arrival', boundary: 'Leo comes home.', description: 'Leo comes home in the rain.', interval: { start: 3, end: 4 },
+        process_ids: [], observation_process_ids: [], participants: {}, substrate: null, region: null, provenance }], event_referent_bindings: [],
+      normalized_cuts: [{ id: 'cut.arrival', parent_event_id: 'ev.arrival', question: 'Does he knock?', unit: 'decision allocation', provenance,
+        answers: [{ key: 'knock', weight: 0.6 }, { key: 'wait', weight: 0.3 }, { key: 'remainder', weight: 0.1 }] }] } } });
+  const root = (id) => ({ id, node_type: 'story', role: 'document_root', epistemic_status: 'fictional_artifact', evidence_type: 'fictional_canon', access_scopes: [], provenance });
+  let { graphHash } = await service.registerNarrativeGraph({ requestId: 'graph', narrativeGraph: { schema: 'life-sim-rust-narrative-graph/v1', id: 'two-graph',
+    revision: { number: 0, reason: 'Two stories.', provenance }, source: { kind: 'model', model_hash: model.modelHash }, roots: ['book.a', 'book.b'], nodes: [root('book.a'), root('book.b')], edges: [] } });
+  const accessScopes = ['author'];
+  ({ graphHash } = await direct(service, { graphHash, requestId: 'direct.b', nodeId: 'direct.b', storyRootId: 'book.b', accessScopes, stage: 'world', directorId: 'reader', independent: false, summary: 'The world of book B holds.',
+    findings: directorPrinciples.filter((item) => item.stage === 'world').map((item) => ({ principleId: item.id, verdict: 'holds', evidence: 'It holds in this small world.' })), ownFindings: [{ name: 'Size', verdict: 'holds', evidence: 'It is small.' }] }));
+  ({ graphHash } = await drawDirection(service, { modelHash: model.modelHash, cutId: 'cut.arrival', seed: '1', record: { graphHash, requestId: 'draw.b', nodeId: 'draw.b', rootId: 'book.b', accessScopes, reason: 'Book B needs it.' } }));
+  const route = async (storyRootId) => (await new StorytellingAddon(service).recordWorld({ graphHash, requestId: `route.${storyRootId}`, nodeId: `route.${storyRootId}`, storyRootId, authorId: 'editor', accessScopes, summary: 'The route.', world: {
+    stage: 'route', parts: [{ id: 'part.1', title: 'The arrival', eventIds: ['ev.arrival'], focal: 'Leo', change: 'Leo asks aloud.', ends: 'Unanswered.' }], renderedOrder: 'One part, in order.',
+    whyNotJumps: 'The test world has no modeled jumps.', risks: [{ risk: 'The silence reads as a trick.', repair: 'Keep the house ordinary.' }] } })).worldQuestions.map((item) => item.kind);
+  assert.deepEqual(await route('book.b'), ['direction-after-draws']);
+  assert.deepEqual(await route('book.a'), []);
+});
+
+test('the next step after a route names only tools this server offers', async (t) => {
+  const { surfaceModes } = await import('../src/addon-config.mjs');
+  const service = new LifeSimulationService();
+  const before = { addons: process.env.MEANING_MODEL_ADDONS, surface: process.env.MEANING_MODEL_SURFACE };
+  t.after(() => {
+    service.close();
+    for (const [key, value] of [['MEANING_MODEL_ADDONS', before.addons], ['MEANING_MODEL_SURFACE', before.surface]]) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  });
+  await service.initialize();
+  const model = await service.registerModel({ requestId: 'model', model: {
+    schema: 'life-sim-rust-model/v1', id: 'route-story', time_unit: 'hour', revision: { number: 0, reason: 'Route test.', provenance },
+    processes: [{ id: 'door.open', value_type: { kind: 'scalar', bounds: { minimum: 0, maximum: 1 } }, initial_value: { kind: 'scalar', value: 0 },
+      uncertainty: { kind: 'exact' }, unit: 'fraction', provenance, support: ['world'], access_scopes: [] }],
+    decomposition: [], dependencies: [], laws: [], initial_claims: [],
+    meaning_model: { schema: 'life-sim-rust-meaning-model/v1', concepts: [], referents: [],
+      events: [{ id: 'ev.arrival', boundary: 'Leo comes home.', description: 'Leo comes home in the rain.', interval: { start: 3, end: 4 },
+        process_ids: [], observation_process_ids: [], participants: {}, substrate: null, region: null, provenance }], event_referent_bindings: [] } } });
+  const { graphHash } = await service.registerNarrativeGraph({ requestId: 'graph', narrativeGraph: { schema: 'life-sim-rust-narrative-graph/v1', id: 'route-graph',
+    revision: { number: 0, reason: 'Route test.', provenance }, source: { kind: 'model', model_hash: model.modelHash }, roots: ['book'],
+    nodes: [{ id: 'book', node_type: 'story', role: 'document_root', epistemic_status: 'fictional_artifact', evidence_type: 'fictional_canon', access_scopes: [], provenance }], edges: [] } });
+  const nextStep = async (addons, surface) => {
+    process.env.MEANING_MODEL_ADDONS = addons; process.env.MEANING_MODEL_SURFACE = surface;
+    const nodeId = `route.${addons}.${surface}`;
+    const step = (await new StorytellingAddon(service).recordWorld({ graphHash, exactRevision: true, requestId: nodeId, nodeId, storyRootId: 'book', authorId: 'editor', accessScopes: ['author'], summary: 'The route.', world: {
+      stage: 'route', parts: [{ id: 'part.1', title: 'The arrival', eventIds: ['ev.arrival'], focal: 'Leo', change: 'Leo asks aloud.', ends: 'Unanswered.' }], renderedOrder: 'One part, in order.',
+      whyNotJumps: 'The test world has no modeled jumps.', risks: [{ risk: 'The silence reads as a trick.', repair: 'Keep the house ordinary.' }] } })).nextStep;
+    assert.deepEqual((step.match(/\blife_[a-z_]+[a-z]/gu) ?? []).filter((tool) => !surfaceModes().has(tool)), [], step);
+    return step;
+  };
+  // With the route add-on alone there are no scene tools, and nothing takes a routePartId.
+  const plain = await nextStep('storytelling,route', '');
+  assert.match(plain, /life_passage_write/u);
+  assert.doesNotMatch(plain, /scenes|routePartId/u);
+  assert.equal(await nextStep('storytelling-pipeline', ''), 'Prepare scenes for the route parts; name each scene\'s routePartId.');
+  assert.equal(await nextStep('storytelling', 'full'), 'Prepare scenes for the route parts; name each scene\'s routePartId.');
 });

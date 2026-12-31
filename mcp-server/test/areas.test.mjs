@@ -11,7 +11,8 @@ import test from 'node:test';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { areasLine, areasReview, forgetRounds, nextStretchPiece, stretchWait, planLines, reviewRead, roundStart, roundWait, sentence } from '../src/areas.mjs';
-import { breadthChange } from '../src/breadth-record.mjs';
+import { breadthAnswers } from '../src/breadth.mjs';
+import { breadthChange, recordBreadth } from '../src/breadth-record.mjs';
 import { eventsChange } from '../src/events-record.mjs';
 import { firstWrite } from '../src/first-write.mjs';
 import { applyModelChange } from '../src/model-change.mjs';
@@ -175,12 +176,42 @@ test('the review says of each area what the model holds, counted, and asks what 
   const withText = areasReview(housed(), { view: { nodes: [thought, { ...thought, node_type: 'understanding.question' }, passage] } });
   assert.deepEqual(withText.areas.map((area) => area.key).slice(-2), ['thinking', 'text']);
   assert.equal(withText.areas.at(-2).holds[0], '2 thoughts recorded; 1 look ahead.');
+  // The old text that a split or a merge keeps is no passage of the text.
+  const split = areasReview(housed(), { view: { nodes: [{ ...passage, render: 'exclude' }, { ...passage, render: 'include' }, { ...passage, render: 'include' }] } });
+  assert.equal(split.areas.at(-1).holds[0], '2 passages.');
   // A person who weighs the causes of an Event holds a view of their own, as one who holds a number does.
   const blamed = housed(); blamed.meaning_model.cause_questions = [{ id: 'cause.fire', holder: 'ada' }, { id: 'cause.unweighed', holder: 'mother' }];
   blamed.meaning_model.cause_assessments = [{ id: 'cause.fire.a', question_id: 'cause.fire' }];
   const blamedMinds = areasReview(blamed).areas.find((area) => area.key === 'minds');
   assert.deepEqual([blamedMinds.empty, blamedMinds.signals.holders, blamedMinds.holds[0]], [false, 1, '1 person holds a number or a weighing of causes of their own.']);
   assert.deepEqual(withText.areas.at(-1).holds, ['1 passage.', 'Nothing follows the text itself across its length: how tension runs, what the reader knows and when, its pace, whose eyes it sees through.']);
+});
+
+test('a pair is followed both ways whatever the ids of the two look like, and a person who holds a number is known by id or by name', () => {
+  forgetRounds();
+  const between = (people, values, holder = 'test') => {
+    const seed = firstWrite().arguments.model; seed.meaning_model.events[0].interval = { start: 1800, end: 1860 };
+    let model = applyModelChange(seed, HASH, { reason: 'The people.', upsert: { events: people.map(([id]) => lifeOf(id, 1800, 1860)), event_relations: people.map(([id]) => within(id)),
+      referents: people.map(([id, name]) => ({ ...personOf(id, 1800, 1860), boundary: `${name}, one person` })) } }).successor;
+    model = applyModelChange(model, HASH, valuesChange(model, { holder, reason: 'What each is to the other.', values: values.map(([processId, subject]) => (
+      { processId, process: { label: processId, scale, subject, parent: 'world' }, points: [{ time: 1815, value: 7, tag: 'sketch' }] })) })).successor;
+    return areasReview(model).areas.find((area) => area.key === 'minds');
+  };
+  for (const [ada, ben, ...ids] of [['ada', 'ben', 'ada.with.ben', 'ben.with.ada'], ['Ada', 'Ben', 'Ada.with.ben', 'Ben.with.ada'], ['town.ada', 'town.ben', 'town.ada.with.ben', 'town.ben.with.ada']]) {
+    const people = [[ada, 'Ada'], [ben, 'Ben']];
+    assert.equal(between(people, [[ids[0], ada], [ids[1], ben]]).holds[1], '2 processes of one person toward another; 1 pair is followed both ways.', ada);
+    assert.equal(between(people, [[ids[0], ada]]).holds[1], '1 process of one person toward another; 0 pairs are followed both ways.', `${ada}, one way`);
+  }
+  // Ben's own number, with him as holder by id, by the end of it or by name.
+  const people = [['person.ada', 'Ada'], ['person.ben-carter', 'Ben Carter']]; const trust = [['person.ada.trust', 'person.ada']];
+  for (const holder of ['person.ben-carter', 'ben-carter', 'Ben Carter', 'Person.Ben-Carter']) {
+    const minds = between(people, trust, holder);
+    assert.deepEqual([minds.empty, minds.holds[0]], [false, '1 person holds a number or a weighing of causes of their own.'], holder);
+  }
+  assert.equal(between(people, trust).empty, true, 'the modeler is no person of the model');
+  // Which area is next, and so which one a wait names, does not change with it.
+  const model = housed(); const held = applyModelChange(model, HASH, valuesChange(model, { ...valuesInput, holder: 'Ada' })).successor;
+  assert.deepEqual([areasReview(model).next, areasReview(held).next].map(({ key, empty }) => [key, empty]), [['minds', true], ['minds', false]]);
 });
 
 test('the place question asks about an Event someone takes part in, and stops when it has a place', () => {
@@ -228,6 +259,31 @@ test('an area is answered with what was found: later needs a plan, modeled needs
   const again = applyModelChange(answered, HASH, breadthChange(answered, answer({ candidate: 'area:places', answer: 'not_modeled', reason: 'The road is not followed: nothing in the work turns on it.' })).change).successor;
   assert.deepEqual(planLines(again), []);
   assert.equal(areasReview(again).areas[0].answer.answer, 'not_modeled');
+});
+
+test('an area answered with the process that follows it keeps that in the answer, and a process the model lacks is said, not confirmed', async () => {
+  forgetRounds();
+  const model = housed(); let stored = null;
+  const service = { inspectModel: async () => ({ model }), reviseModel: async ({ model: successor }) => { stored = successor; return { stored: true, modelHash: 'b'.repeat(64) }; } };
+  const record = (process) => recordBreadth(service, { requestId: 'area', previousModelHash: HASH, ...answer({ candidate: 'area:things', answer: 'modeled', process }) });
+  const followed = await record('harvest');
+  assert.deepEqual([breadthAnswers(stored).get('area:things').followedBy, followed.breadth.process], ['harvest', 'harvest']);
+  assert.ok(followed.next.some((line) => line.startsWith('harvest follows it now')));
+  // One under an access scope is a process of the model too, for an area as for any other candidate.
+  model.processes.find((process) => process.id === 'harvest').access_scopes = ['author'];
+  const tree = await recordBreadth(service, { requestId: 'tree', previousModelHash: HASH, ...answer({ candidate: 'tree:whole', answer: 'modeled', process: 'harvest' }) });
+  for (const scoped of [await record('harvest'), tree]) assert.deepEqual([scoped.breadth.process, scoped.next.some((line) => line.startsWith('The model has no process'))], ['harvest', false], scoped.breadth.candidate);
+  const unknown = await record('nope');
+  assert.deepEqual([breadthAnswers(stored).get('area:things').answer, breadthAnswers(stored).get('area:things').followedBy, unknown.breadth.process], ['modeled', undefined, undefined], 'answered all the same');
+  assert.deepEqual(unknown.next.filter((line) => line.includes('nope')), ['The model has no process nope, so the answer is recorded without it: open it (life_values_record with a measure and dated values) and answer the area again, naming it.']);
+});
+
+test('refused as modeled, the world beneath names what is missing there and what records it, not the processes it holds', () => {
+  forgetRounds();
+  const say = (model) => refusal(() => breadthChange(model, answer({ candidate: 'area:world', answer: 'modeled' })));
+  assert.match(say(housed()), /^modeled says the model now holds it, and it holds none of it: 0 dependencies between processes, 0 laws, the causes of 0 Events weighed\. Record it first \(life_cause_record; dependencies and laws with life_model_revise\), or answer later with a plan, or not_modeled with why it is not followed here\.$/u);
+  const model = housed(); model.laws = [{ id: 'law.hunger' }];
+  assert.equal(say(model), null, 'one law is enough, as before');
 });
 
 test('a later round finds what was left for it due, and leaving it again untouched is refused', () => {

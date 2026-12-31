@@ -15,6 +15,7 @@ import { VIEW_SCHEMA, currentView } from '../viewer/public/view-settings.js';
 import { expandHistoryModels, HISTORY_FILE_SCHEMA_V2, planHistoryModels } from './construction-files.mjs';
 import { branchMarkerOf, premiseOf } from './model-lineage.mjs';
 import { minOf, maxOf, pushAll } from './arrays.mjs';
+import { textStart } from './paging.mjs';
 
 export async function buildViewerData({ history, readModel = null, rendered = null, documentRendered = null, calls = [], name = null, title: requestedTitle = null,
   display = null, meaningModelVersion = null, generatedAt = new Date().toISOString() } = {}) {
@@ -68,7 +69,7 @@ export async function buildViewerData({ history, readModel = null, rendered = nu
     for (const id of added) if (!nodeBorn.has(id)) nodeBorn.set(id, stamp);
     for (const id of edges.keys()) if (!edgeBorn.has(id)) edgeBorn.set(id, stamp);
     const reason = revision.definition?.revision?.reason ?? revision.delta?.revision?.reason ?? '';
-    graphSteps.push({ rev, graphHash: revision.graphHash, at, stamp, reason: String(reason).slice(0, 280), added: added.length, boundModel });
+    graphSteps.push({ rev, graphHash: revision.graphHash, at, stamp, reason: textStart(String(reason), 280), added: added.length, boundModel });
   });
 
   // The model a live view follows to (revisions recorded after the graph's binding), else the one the story graph is
@@ -134,7 +135,7 @@ export async function buildViewerData({ history, readModel = null, rendered = nu
       added[collection] = [...ids].filter((id) => !previous[collection].has(id));
       for (const id of added[collection]) if (!born.has(`${collection}:${id}`)) born.set(`${collection}:${id}`, stamp);
     }
-    modelSteps.push({ rev, modelHash: entry.modelHash, at, stamp, reason: String(entry.definition.revision?.reason ?? '').slice(0, 280),
+    modelSteps.push({ rev, modelHash: entry.modelHash, at, stamp, reason: textStart(String(entry.definition.revision?.reason ?? ''), 280),
       added: Object.fromEntries(Object.entries(added).map(([key, ids]) => [key, ids.length])),
       totals: Object.fromEntries(Object.entries(now).map(([key, ids]) => [key, ids.size])) });
     previous = now;
@@ -153,7 +154,7 @@ export async function buildViewerData({ history, readModel = null, rendered = nu
   const birthOf = (collection, id) => born.get(`${collection}:${id}`) ?? null;
   const start = (event) => event?.interval?.start ?? null;
   const end = (event) => event?.interval?.end ?? null;
-  const clip = (text, length) => { const value = String(text ?? '').replace(/\s+/g, ' ').trim(); return value.length > length ? `${value.slice(0, length - 1)}…` : value; };
+  const clip = (text, length) => { const value = String(text ?? '').replace(/\s+/g, ' ').trim(); return value.length > length ? `${textStart(value, length - 1)}…` : value; };
   const parentOf = (id) => [...(index.parents.get(id) ?? [])][0] ?? null;
 
   // ---- contexts: whose record each Event is ----------------------------------------------------------------------------------
@@ -192,7 +193,13 @@ export async function buildViewerData({ history, readModel = null, rendered = nu
   const nameOf = (referent) => {
     const boundary = String(referent?.boundary ?? '');
     const lead = boundary.split(/[,;(]| - | — /)[0].trim();
-    if (lead && lead.split(/\s+/).length <= 4 && /^[A-ZÅÄÖÉ]/u.test(lead)) return lead.replace(/^(the|a) /i, '');
+    // What life_people_record writes begins with the name, whatever its script or length. Elsewhere a name is told from a
+    // description, also for a person that tool found in the model: they keep the line they had, unless it leads with the
+    // name of their life.
+    const lines = (referent?.provenance ?? []).map((line) => / life_people_record by /u.test(String(line)));
+    const called = /^(.+)'s life$/su.exec(index.events.get(referent?.lifecycle_event_id)?.boundary ?? '')?.[1];
+    const recorded = lines.at(-1) || (lines.includes(true) && lead === called);
+    if (lead && (recorded || (lead.split(/\s+/).length <= 4 && /^\p{Lu}/u.test(lead)))) return lead.replace(/^(the|a) /i, '');
     const tail = String(referent?.id ?? '').split(/\.person\.|\./).filter(Boolean).at(-1) ?? '';
     return tail.replace(/[_-]+/g, ' ').replace(/\b\p{L}/gu, (letter) => letter.toUpperCase());
   };
@@ -369,6 +376,7 @@ export async function buildViewerData({ history, readModel = null, rendered = nu
   const measures = (model.processes ?? []).filter((process) => !String(process.id).startsWith('profile.')).map((process) => {
     const support = (process.support ?? []).join(' ; ');
     return { id: process.id, unit: process.unit ?? null, frame: process.reference_frame ?? null, role: clip(process.scale?.semantic_role, 240) || null,
+      ...(process.scale?.subject_referent_id ? { subject: process.scale.subject_referent_id } : {}),
       support: clip(support, 600), points: pathOf(support).map((point) => ({ ...point, t: +point.t.toFixed(4) })),
       events: events.filter((event) => event.processIds.includes(process.id)).map((event) => event.id), born: birthOf('processes', process.id) };
   });
@@ -450,9 +458,9 @@ export async function buildViewerData({ history, readModel = null, rendered = nu
   }
 
   // Every process with its place in the tree. A scaffold process (a life, its slow processes, a change arc and its phases)
-  // lives on the Event the scaffold made for it; a named process sits under the life or thing it is about (its frame or
-  // its id), else under the Event that holds everything that moves it. A process's parent is the process of the nearest
-  // Event above its own that has one.
+  // lives on the Event the scaffold made for it; a named process sits under the life or thing it is about (the subject its
+  // record names, else its frame or its id), else under the Event that holds everything that moves it. A process's parent
+  // is the process of the nearest Event above its own that has one.
   const homeOfScaffold = new Map();
   for (const event of mm.events ?? []) for (const id of event.process_ids ?? []) {
     if (!String(id).startsWith('profile.')) continue; const known = homeOfScaffold.get(id);
@@ -463,20 +471,23 @@ export async function buildViewerData({ history, readModel = null, rendered = nu
   const chainOf = (id) => { const chain = []; for (let at = id; at && chain.length < 64; at = parentOf(at)) chain.push(at); return chain; };
   const commonAncestor = (ids) => { if (!ids.length) return null; let common = chainOf(ids[0]); for (const id of ids.slice(1)) { const up = new Set(chainOf(id)); common = common.filter((item) => up.has(item)); } return common[0] ?? null; };
   const byFirstName = new Map(people.map((person) => [person.name.split(' ')[0].toLowerCase(), person]));
+  const referentById = new Map(referents.map((referent) => [referent.id, referent]));
   const processes = (model.processes ?? []).map((process) => {
     const id = String(process.id); const scaffold = id.startsWith('profile.'); const support = (process.support ?? []).join(' ; ');
     const movers = events.filter((event) => event.processIds.includes(id)).map((event) => event.id);
+    const subject = referentById.get(process.scale?.subject_referent_id) ?? null;
     let home = homeOfScaffold.get(id) ?? null;
     if (!scaffold) {
       const prefix = id.split('.')[0].toLowerCase(); const frame = String(process.reference_frame ?? '').match(/^person:(.+)$/)?.[1]?.toLowerCase();
       const person = byFirstName.get(frame) ?? byFirstName.get(prefix); const thing = referents.find((referent) => referent.life && referent.id.split('.').at(-1) === prefix);
       const common = commonAncestor(movers);
       home = person?.life?.eventId ?? thing?.life ?? (common && (depthOf.get(common) ?? 0) > 0 ? common : treeRoots[0] ?? null);
+      if (subject?.life && ownerOf(home) !== subject.id) home = common && ownerOf(common) === subject.id ? common : subject.life;
     }
     const role = process.scale?.semantic_role ?? null;
     return { id, kind: scaffold ? 'scaffold' : 'named', role: scaffold ? role : null, what: scaffold ? null : clip(role, 240), unit: process.unit ?? null, frame: process.reference_frame ?? null,
       support: clip(support, 600), points: scaffold ? [] : pathOf(support).map(({ t, v }) => ({ t: +t.toFixed(4), v })), home,
-      parent: scaffold ? processAbove(parentOf(home)) : processAbove(home), depth: (depthOf.get(home) ?? 0) + (scaffold ? 0 : 1), owner: home ? ownerOf(home) : null,
+      parent: scaffold ? processAbove(parentOf(home)) : processAbove(home), depth: (depthOf.get(home) ?? 0) + (scaffold ? 0 : 1), owner: subject?.id ?? (home ? ownerOf(home) : null),
       events: movers, born: birthOf('processes', id) };
   });
 

@@ -3,11 +3,11 @@
 // model revision, rebinds a bound graph, and stores the notes as Understanding Nodes.
 import { createHash } from 'node:crypto';
 import * as z from 'zod/v4';
-import { REMAINDER_KEY, buildCutShareQuestions, proposalFromProbabilities, cutAnswerMeaningSchema } from './cut-shares.mjs';
+import { REMAINDER_KEY, buildCutShareQuestions, proposalFromProbabilities, cutAnswerMeaningSchema, cannotBeApplied, cutExists, otherQuestionReplaced, smallPartWarnings, tooLongToKeep } from './cut-shares.mjs';
 import { rebindNarrativeGraph, preflightNarrativeRebind, assertCompleteNarrativeView } from './narrative-rebind.mjs';
 
 import { retainEstimatorProposal, readEstimatorProposal, runEstimatorRequest } from './estimator-receipts.mjs';
-import { assertDescribedEvents, ensureHolderRoot, holderRootId, nextPlacementOrder, noteKinds } from './construction-record.mjs';
+import { assertDescribedEvents, ensureHolderRoot, nextPlacementOrder, noteKinds } from './construction-record.mjs';
 import { keepAnswerReferences } from './answer-references.mjs';
 
 const id = z.string().trim().min(1).max(1_024);
@@ -36,8 +36,9 @@ export const ingestSchema = z.object({
     remainderMeaning: cutAnswerMeaningSchema.default('Something else, or no single named answer dominates.'),
     subject: z.string().trim().min(1).max(1_000).nullable().default(null),
     eventIds: z.array(id).max(32).default([]),
-    // This question divides only the part of the same event that another question gave to answerKey.
-    conditionedOn: z.object({ questionId: shortId, answerKey: shortId }).strict().nullable().default(null),
+    // This question divides only the part of the same event that another question gave to answerKey. Left out, a Cut
+    // estimated again keeps the part it divides; null makes it divide the whole.
+    conditionedOn: z.object({ questionId: shortId, answerKey: shortId }).strict().nullable().optional(),
   }).strict()).max(16).default([]),
   distributions: z.array(z.object({ questionId: shortId, eventId: id, probabilities: z.record(shortId, z.number().min(0).max(1)), confidence: z.number().min(0).max(1).nullable().default(null),
     suppliedBy: shortId.nullable().default(null).describe('Who holds this distribution, such as the modeler; it is recorded as theirs, not as estimator output.') }).strict()).max(256).default([]),
@@ -85,7 +86,8 @@ export const ingestSchema = z.object({
   if (input.graph && !input.apply) context.addIssue({ code: 'custom', path: ['graph'], message: 'graph.notes are recorded only with apply; a preview writes nothing. To put predictions on record before the estimator answers, record them first with life_understanding_record.' });
 });
 
-const proposalBinding = ({ apply, proposalId, requestId, revisionReason, graph, ...binding }) => binding;
+// replaceExisting says where the result goes, not what was estimated: a preview is refused where it would change an Event.
+const proposalBinding = ({ apply, proposalId, requestId, revisionReason, graph, replaceExisting, ...binding }) => binding;
 
 export async function ingestSituation(raw, estimator, service) {
   const input = ingestSchema.parse(raw);
@@ -132,13 +134,16 @@ async function executeIngest(input, estimator, service, checkpoint = null) {
   }
   // Every Event that will carry a Cut needs a description before any estimate is asked for.
   assertDescribedEvents(events, input.questions.flatMap((question) => (question.eventIds.length ? question.eventIds : input.events.map((event) => event.eventId))), 'Placing Cuts');
+  const tooLong = [...input.events.map((event) => tooLongToKeep(event.boundary, `The boundary of ${event.eventId}`, 'its description')),
+    ...input.questions.map((question) => tooLongToKeep(question.question, `The question ${question.id}`, 'the answers\' meanings or the situation text'))].filter(Boolean);
+  if (input.apply && tooLong.length) throw new Error(tooLong.join(' '));
   const generatedCutIds = new Set();
-  const previousCuts = new Set(successor.meaning_model.normalized_cuts.map((cut) => cut.id));
+  const previousCuts = new Map(successor.meaning_model.normalized_cuts.map((cut) => [cut.id, cut]));
   for (const question of input.questions) for (const eventId of (question.eventIds.length ? question.eventIds : input.events.map((event) => event.eventId))) {
     const cutId = `cut.${eventId}.${question.id}`;
     if (generatedCutIds.has(cutId)) throw new Error(`Duplicate generated Cut ID ${cutId}; choose unambiguous event and question IDs.`);
     generatedCutIds.add(cutId);
-    if (input.apply && previousCuts.has(cutId) && !input.replaceExisting) throw new Error(`Cut ${cutId} already exists; set replaceExisting to supersede it.`);
+    if (input.apply && previousCuts.has(cutId) && !input.replaceExisting) throw new Error(cutExists(previousCuts.get(cutId), question.question, 'an id of its own'));
   }
   if (input.graph) {
     const view = await preflightNarrativeRebind(service, { ...input.graph, modelHash: input.modelHash });
@@ -155,7 +160,7 @@ async function executeIngest(input, estimator, service, checkpoint = null) {
     if (!text.trim()) throw new Error(`Event ${eventId} has no text to estimate from.`);
     return text;
   };
-  const conditioning = conditioningFor(input, successor);
+  const { conditioning, kept: stillDividing } = conditioningFor(input, successor);
   // estimate every question for its events
   const supplied = new Map(input.distributions.map((distribution) => [JSON.stringify([distribution.questionId, distribution.eventId]), distribution]));
   let estimated = checkpoint?.get('estimates') ?? (input.proposalId ? readEstimatorProposal(service, 'situation-ingest', proposalBinding(input), input.proposalId) : null);
@@ -165,12 +170,12 @@ async function executeIngest(input, estimator, service, checkpoint = null) {
   for (const question of input.questions) {
     const targetIds = question.eventIds.length ? question.eventIds : input.events.map((event) => event.eventId);
     const targets = targetIds.map((eventId) => {
-      const condition = question.conditionedOn;
-      const enclosing = condition && (input.questions.find((item) => item.id === condition.questionId)
-        ?? successor.meaning_model.normalized_cuts.find((cut) => cut.id === `cut.${eventId}.${condition.questionId}`));
-      const meaning = enclosing?.answers.find((answer) => answer.key === condition.answerKey)?.meaning;
+      const condition = conditioning.get(`cut.${eventId}.${question.id}`);
+      const enclosing = condition && (input.questions.find((item) => `cut.${eventId}.${item.id}` === condition.cut_id)
+        ?? successor.meaning_model.normalized_cuts.find((cut) => cut.id === condition.cut_id));
+      const meaning = enclosing?.answers.find((answer) => answer.key === condition.answer_key)?.meaning;
       return { id: eventId, parentEventId: eventId, cutId: `cut.${eventId}.${question.id}`, text: situationText(eventId),
-        ...(enclosing ? { within: { answerKey: condition.answerKey, question: enclosing.question, ...(meaning ? { meaning } : {}) } } : {}) };
+        ...(enclosing ? { within: { answerKey: condition.answer_key, question: enclosing.question, ...(meaning ? { meaning } : {}) } } : {}) };
     });
     const shaped = { question: question.question, unit: question.unit, answers: question.answers, remainderMeaning: question.remainderMeaning, subject: question.subject, idPrefix: `cut.${question.id}` };
     for (const request of buildCutShareQuestions(shaped, targets)) {
@@ -187,15 +192,23 @@ async function executeIngest(input, estimator, service, checkpoint = null) {
     }
   }
     estimated = { proposals, usage, sources: [...sources], pending };
-    checkpoint?.set('estimates', estimated);
+    // Tasks are pending only without an estimator: then nothing was paid for, and a refused apply keeps nothing.
+    if (!pending.length) checkpoint?.set('estimates', estimated);
   }
   const { proposals, usage, pending } = estimated;
   const sources = new Set(estimated.sources);
   const evaluator = [...sources].join('+') || 'calling_llm';
-  const conditioningWarnings = conditionedWeightWarnings(proposals, conditioning, successor);
+  // A forecast whose outcome is recorded keeps the weights it was issued with; a later estimate stands beside it.
+  const settledForecasts = new Set(successor.meaning_model.event_relations.filter((relation) => relation.kind === 'realizes_forecast').map((relation) => relation.forecast_answer?.cut_id));
+  const settled = proposals.filter((proposal) => previousCuts.has(proposal.id) && settledForecasts.has(proposal.id));
+  const written = proposals.filter((proposal) => !settled.includes(proposal));
+  const warnings = [...tooLong.map(cannotBeApplied), ...smallPartWarnings(conditioning, successor.meaning_model.normalized_cuts, written),
+    ...stillDividing.map((cutId) => `${cutId} still divides answer ${conditioning.get(cutId).answer_key} of ${conditioning.get(cutId).cut_id}, as the stored Cut does; pass conditionedOn: null to make it divide the whole.`),
+    ...(input.apply ? written.filter((proposal) => previousCuts.has(proposal.id) && previousCuts.get(proposal.id).question !== proposal.question).map((proposal) => otherQuestionReplaced(previousCuts.get(proposal.id))) : []),
+    ...settled.map((proposal) => `${proposal.id} is a forecast whose outcome is recorded, so it keeps the weights it was issued with. The new estimate is in proposals and does not take its place: to store it too, ask the question under an id of its own (for example ${proposal.questionId}.recheck) with these shares as distributions.`)];
   // usage belongs to the estimate, which a saved proposal carries over; estimatorCallsThisRequest counts this request's calls.
   const common = { schema: 'meaning-model-situation-ingest/v1', modelHash: input.modelHash, eventsAdded: addedEventIds, proposals, pending, usage, estimatorCallsThisRequest: callsNow, evaluator, canonical: false, epistemicStatus: 'ai_inference', evidenceType: 'estimate', requestHash: digest(input),
-    ...(conditioning.size ? { conditioning: Object.fromEntries(conditioning) } : {}), ...(conditioningWarnings.length ? { warnings: conditioningWarnings } : {}) };
+    ...(conditioning.size ? { conditioning: Object.fromEntries(conditioning) } : {}), ...(warnings.length ? { warnings } : {}) };
   if (pending.length) {
     if (input.apply) throw new Error(`apply needs a distribution for every question and event; ${pending.length} pending. Configure an estimator or supply distributions.`);
     return { ...common, applied: null, worldMutation: false, graphMutation: false, instructions: 'No external estimator is configured. Answer the pending tasks with probabilities over the listed answers including the remainder, then call again with those distributions and apply.' };
@@ -205,17 +218,17 @@ async function executeIngest(input, estimator, service, checkpoint = null) {
     return { ...common, proposalId, applied: null, worldMutation: false, graphMutation: false, nextStep: 'Review the events and proposals, then repeat the modeling inputs with apply and this proposalId to adopt these exact estimates. Direct apply without proposalId makes a fresh estimate. The requestId binds an apply attempt and its retries.' };
   }
   const cuts = new Map(successor.meaning_model.normalized_cuts.map((cut, index) => [cut.id, index]));
-  for (const proposal of proposals) {
+  for (const proposal of written) {
     const condition = conditioning.get(proposal.id);
     const cut = { id: proposal.id, parent_event_id: proposal.parent_event_id, question: proposal.question, unit: proposal.unit, answers: proposal.answers.map(({ key, weight, meaning }) => ({ key, weight, ...(meaning == null ? {} : { meaning }) })), ...(condition ? { conditioning: condition } : {}), provenance: proposal.provenance };
     if (cuts.has(cut.id)) { if (!input.replaceExisting) throw new Error(`Cut ${cut.id} already exists; set replaceExisting to supersede it.`); successor.meaning_model.normalized_cuts[cuts.get(cut.id)] = keepAnswerReferences(cut, successor.meaning_model.normalized_cuts[cuts.get(cut.id)]); }
     else successor.meaning_model.normalized_cuts.push(cut);
   }
   const previousNumber = Number(definition.revision?.number ?? 0);
-  successor.revision = { number: previousNumber + 1, previous_model_hash: input.modelHash, provenance: [`Meaning Model situation ingest v1; evaluator ${evaluator}`], reason: input.revisionReason ?? `Ingest ${addedEventIds.length} new event${addedEventIds.length === 1 ? '' : 's'} and ${proposals.length} estimated Cut${proposals.length === 1 ? '' : 's'} (${evaluator}); descriptions authored by the caller, weights AI inference.` };
+  successor.revision = { number: previousNumber + 1, previous_model_hash: input.modelHash, provenance: [`Meaning Model situation ingest v1; evaluator ${evaluator}`], reason: input.revisionReason ?? `Ingest ${addedEventIds.length} new event${addedEventIds.length === 1 ? '' : 's'} and ${written.length} estimated Cut${written.length === 1 ? '' : 's'} (${evaluator}); descriptions authored by the caller, weights AI inference.` };
   const revised = checkpoint?.get('revised') ?? await service.reviseModel({ requestId: input.requestId, previousModelHash: input.modelHash, model: successor });
   checkpoint?.set('revised', revised);
-  const applied = { modelHash: revised.modelHash, previousModelHash: input.modelHash, revisionNumber: successor.revision.number, eventIds: addedEventIds, cutIds: proposals.map((proposal) => proposal.id) };
+  const applied = { modelHash: revised.modelHash, previousModelHash: input.modelHash, revisionNumber: successor.revision.number, eventIds: addedEventIds, cutIds: written.map((proposal) => proposal.id) };
   let rebound = checkpoint?.get('rebound') ?? null; let notes = checkpoint?.get('notes') ?? null;
   let stage = 'rebind';
   try {
@@ -226,7 +239,7 @@ async function executeIngest(input, estimator, service, checkpoint = null) {
         checkpoint?.set('rebound', rebound); graphHash = rebound.graphHash;
       }
       stage = 'notes';
-      const evidence = input.graph.rebind ? ingestEvidence(input, situationText, applied.cutIds) : null;
+      const evidence = input.graph.rebind ? ingestEvidence(input, situationText, applied.cutIds, conditioning) : null;
       if (input.graph.notes.length || evidence) {
         notes ??= await recordIngestNotes(service, { graphHash, accessScopes: input.graph.accessScopes, requestId: `${input.requestId}-notes`, notes: input.graph.notes, eventIds: new Set(events.keys()), provenance, evidence });
         checkpoint?.set('notes', notes);
@@ -241,9 +254,17 @@ async function executeIngest(input, estimator, service, checkpoint = null) {
 // A conditioned question divides the part of the same event that the enclosing question gave
 // to answerKey; the engine stores that as the Cut's conditioning.
 function conditioningFor(input, successor) {
-  const conditioning = new Map();
+  const conditioning = new Map(); const kept = [];
   const existing = new Map((successor.meaning_model.normalized_cuts ?? []).map((cut) => [cut.id, cut]));
   for (const question of input.questions) {
+    // The same question asked again keeps the part its stored Cut divides, while that part is still an answer.
+    if (question.conditionedOn === undefined) for (const eventId of (question.eventIds.length ? question.eventIds : input.events.map((event) => event.eventId))) {
+      const stored = existing.get(`cut.${eventId}.${question.id}`);
+      if (!stored?.conditioning || stored.question !== question.question || stored.unit !== question.unit) continue;
+      const askedAgain = input.questions.find((other) => `cut.${eventId}.${other.id}` === stored.conditioning.cut_id);
+      if (askedAgain && stored.conditioning.answer_key !== REMAINDER_KEY && !askedAgain.answers.some((answer) => answer.key === stored.conditioning.answer_key)) continue;
+      conditioning.set(stored.id, stored.conditioning); kept.push(stored.id);
+    }
     if (!question.conditionedOn) continue;
     const { questionId, answerKey } = question.conditionedOn;
     const declared = input.questions.find((other) => other.id === questionId);
@@ -257,28 +278,17 @@ function conditioningFor(input, successor) {
       conditioning.set(`cut.${eventId}.${question.id}`, { cut_id: cutId, answer_key: answerKey });
     }
   }
-  return conditioning;
-}
-
-// Shares conditioned on a component that carries almost no weight describe almost nothing of the whole.
-function conditionedWeightWarnings(proposals, conditioning, successor) {
-  const weights = new Map((successor.meaning_model.normalized_cuts ?? []).map((cut) => [cut.id, cut.answers]));
-  for (const proposal of proposals) weights.set(proposal.id, proposal.answers);
-  const warnings = [];
-  for (const [cutId, condition] of conditioning) {
-    const weight = weights.get(condition.cut_id)?.find((answer) => answer.key === condition.answer_key)?.weight;
-    if (typeof weight === 'number' && weight < 0.05) warnings.push(`${cutId} divides answer ${condition.answer_key} of ${condition.cut_id}, which carries only ${weight.toFixed(2)}; its shares describe that small part, not the whole event.`);
-  }
-  return warnings;
+  return { conditioning, kept };
 }
 
 // What the estimator judged: each question's answers and remainder meanings, and the exact
 // situation text for each event, recorded with the notes so the Cuts stay traceable.
-function ingestEvidence(input, situationText, cutIds) {
+function ingestEvidence(input, situationText, cutIds, conditioning) {
   const questions = input.questions.map((question) => {
     const targets = question.eventIds.length ? question.eventIds : input.events.map((event) => event.eventId);
+    const divided = targets.map((eventId) => conditioning.get(`cut.${eventId}.${question.id}`)).find(Boolean);
     return { questionId: question.id, eventIds: targets, definition: { questionId: question.id, question: question.question, unit: question.unit, subject: question.subject,
-      answers: question.answers, remainderMeaning: question.remainderMeaning, conditionedOn: question.conditionedOn,
+      answers: question.answers, remainderMeaning: question.remainderMeaning, conditionedOn: question.conditionedOn ?? (divided ? { cutId: divided.cut_id, answerKey: divided.answer_key } : null),
       cutIds: targets.map((eventId) => `cut.${eventId}.${question.id}`).filter((cutId) => cutIds.includes(cutId)) } };
   });
   if (!questions.length) return null;
@@ -314,11 +324,13 @@ export function buildIngestNotes(view, { graphHash, accessScopes, notes, eventId
     nextOrder.set(rootId, order + 1);
     edges.push({ id: `${nodeId}.placement`, source: endpoint(rootId), target: endpoint(nodeId), family: 'structural', relation: 'contains', order, access_scopes: scopes, provenance });
   };
-  // One root per holder root id: two spellings with the same slug share a root, as they do in life_understanding_record.
-  const rootIds = [];
-  for (const note of notes) {
-    if (rootIds.includes(holderRootId(note.holder))) continue;
-    const root = ensureHolderRoot(view, { holder: note.holder, scopes, provenance });
+  // One root per holder: two spellings of one name share a root, as they do in life_understanding_record.
+  const rootIds = []; const rootOf = new Map();
+  for (const { holder } of notes) {
+    if (rootOf.has(holder)) continue;
+    const root = ensureHolderRoot({ nodes: [...view.nodes, ...nodes] }, { holder, scopes, provenance });
+    rootOf.set(holder, root.rootId);
+    if (rootIds.includes(root.rootId)) continue;
     addRoots.push(...root.roots); nodes.push(...root.nodes); rootIds.push(root.rootId);
   }
   for (const note of notes) {
@@ -329,7 +341,7 @@ export function buildIngestNotes(view, { graphHash, accessScopes, notes, eventId
     const typed = note.kind ? { node_type: `understanding.${note.kind}`, text: JSON.stringify({ schema: 'meaning-model-understanding-note/v1', kind: note.kind, text: note.text }), epistemic_status: 'externalized_reflection', evidence_type: 'belief' }
       : { node_type: 'ingest.note', text: note.text, epistemic_status: 'authored_proposal', evidence_type: 'creative_hypothesis' };
     nodes.push({ ...common, id: note.nodeId, ...typed, ...(note.title ? { title: note.title } : {}), role: 'externalized_reflection', holder: note.holder, authority: { source: note.holder, weight: 1 }, value_time: step });
-    placeUnder(holderRootId(note.holder), note.nodeId);
+    placeUnder(rootOf.get(note.holder), note.nodeId);
     for (const eventId of note.aboutEventIds) edges.push({ id: `${note.nodeId}.about.${eventId}`, source: endpoint(note.nodeId), target: { kind: 'anchor', anchor_kind: 'event', anchor_id: eventId }, family: 'grounding', relation: 'about', access_scopes: scopes, provenance });
     for (const [linkIndex, link] of note.links.entries()) edges.push({ id: `${note.nodeId}.link.${linkIndex}`, source: endpoint(note.nodeId), target: endpoint(link.targetNodeId), family: 'semantic', relation: link.relation, access_scopes: scopes, provenance });
   }

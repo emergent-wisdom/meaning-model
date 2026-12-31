@@ -7,6 +7,13 @@ export function stringifyJson(value, replacer = null, space = undefined) {
   }, space);
 }
 
+// JSON.stringify writes half of a character (a lone UTF-16 surrogate) as an escape that no strict reader takes. Every such
+// half, in a value or a key, becomes the replacement character, as String.toWellFormed gives it; all else stays as it is.
+export function wellFormedJson(json) {
+  if (!json.includes('\\ud')) return json;
+  return json.replace(/\\(?:ud[89a-f][0-9a-f]{2}|[^])/gu, (escape) => (escape.startsWith('\\ud') ? '\ufffd' : escape));
+}
+
 // The MCP SDK owns the final JSON.stringify of structuredContent. Copy only paths with a negative zero and give
 // that serializer a raw numeric token. Clients receive an ordinary JSON number, with no new fields or schema.
 export function jsonWireValue(value) {

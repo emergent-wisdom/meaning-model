@@ -8,6 +8,7 @@
 import { SLOW_PROCESSES, contextKindOf, eventDescendants, indexModel, readPerson, readingCut } from './model-questions.mjs';
 import { PERSON_CUT_FAMILIES, cutFamily } from './cut-family.mjs';
 import { isLife } from './process-root.mjs';
+import { thingKind } from './thing-lines.mjs';
 
 const HUMAN = /\b(human|person)\b/iu;
 const TEMPLATE_PARTS = new Set(['inner', 'speech']);
@@ -16,18 +17,20 @@ const TEMPLATE_PARTS = new Set(['inner', 'speech']);
 export { PERSON_CUT_FAMILIES, cutFamily };
 
 const words = (text) => String(text ?? '').toLowerCase().split(/[^a-z0-9]+/u).filter(Boolean);
-// The slow process a process stands for: one of its id's last segments, or its label's words.
-export function slowKeyOf(process) {
+// The slow process a process stands for: one of its id's last segments, or its label's words, without the name of the
+// person where the label begins with it (Francis Place).
+export function slowKeyOf(process, person = null) {
   const segments = String(process.id).toLowerCase().split('.');
   const fromId = SLOW_PROCESSES.find((key) => segments.slice(-2).includes(key));
   if (fromId) return fromId;
-  const label = words(process.scale?.label ?? '');
-  return label.length <= 3 ? SLOW_PROCESSES.find((key) => label.includes(key)) ?? null : null;
+  const label = String(process.scale?.label ?? ''); const [name, ...rest] = label.split(': ');
+  const said = words(rest.length && String(person?.boundary ?? '').startsWith(name) ? rest.join(': ') : label);
+  return words(label).length <= 3 ? SLOW_PROCESSES.find((key) => said.includes(key)) ?? null : null;
 }
 
 export function peopleOf(index) {
   return [...index.referents.values()].filter((referent) => {
-    if (!referent.lifecycle_event_id) return false;
+    if (!referent.lifecycle_event_id || thingKind(referent)) return false;
     const kind = contextKindOf(index, referent.lifecycle_event_id);
     if (kind && kind !== 'accepted_world') return false;
     return /\.person\./u.test(referent.id) || HUMAN.test(referent.continuity_criterion ?? '');
@@ -78,14 +81,14 @@ export function personGaps(model, index, tracks, person) {
     return new Set(times).size >= 2;
   };
   const lifeEvent = (id) => index.events.get(`event.${id}`) ?? null;
-  const slow = new Map(SLOW_PROCESSES.map((key) => [key, own.filter((process) => slowKeyOf(process) === key)]));
+  const slow = new Map(SLOW_PROCESSES.map((key) => [key, own.filter((process) => slowKeyOf(process, person) === key)]));
   const missingSlow = SLOW_PROCESSES.filter((key) => !slow.get(key).length && !read.slow?.[key]?.eventId);
   const unvaluedSlow = SLOW_PROCESSES.filter((key) => !missingSlow.includes(key) && !opened(key)
     && !slow.get(key).some((process) => (valued.get(process.id) ?? 0) >= 2));
   const followed = (process) => (valued.get(process.id) ?? 0) >= 1
     || [...(index.children.get(lifeEvent(process.id)?.id) ?? [])].length > 0 || (index.cutsByEvent.get(`event.${process.id}`) ?? []).length > 0;
   // The starting carve life_people_record opens for everyone (how they respond, speech) is not yet theirs alone.
-  const ownProcesses = own.filter((process) => !slowKeyOf(process) && !/\.life\.index$/u.test(process.id) && !TEMPLATE_PARTS.has(process.scale?.person_part) && followed(process));
+  const ownProcesses = own.filter((process) => !slowKeyOf(process, person) && !/\.life\.index$/u.test(process.id) && !TEMPLATE_PARTS.has(process.scale?.person_part) && followed(process));
   const readings = read.cuts.filter(({ cut }) => !readingCut(index, cut));
   const cuts = readings.map(({ cut }) => cut);
   const families = new Set(cuts.map(cutFamily).filter(Boolean));

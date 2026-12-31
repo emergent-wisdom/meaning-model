@@ -4,7 +4,7 @@
 // written down so any agent can run it. Apply its challenges to this work, distinguish model gaps from prose
 // problems, and record the repairs and subsequent reading rather than making every repair change the world.
 import { createHash } from 'node:crypto';
-import { resolveAppendHead } from './graph-head.mjs';
+import { inTurn, resolveAppendHead } from './graph-head.mjs';
 import * as z from 'zod/v4';
 import { prepareAuthorRecord } from './storytelling-authoring.mjs';
 import { surfaceModes } from './addon-config.mjs';
@@ -118,9 +118,14 @@ export function directionState(view, storyRootId, boundModelHash) {
   return { world: latest('world'), draft, unanswered };
 }
 
-export async function direct(service, raw) {
+export function direct(service, raw) {
+  return raw?.findings ? inTurn(service, raw.graphHash, () => directStage(service, raw)) : directStage(service, raw);
+}
+
+async function directStage(service, raw) {
   const input = directionSchema.parse(raw);
-  const head = await resolveAppendHead(service, input.graphHash, input.requestId, input.exactRevision);
+  // Without findings nothing is written, so an earlier record under this request id does not decide what is read.
+  const head = await resolveAppendHead(service, input.graphHash, input.findings ? input.requestId : null, input.exactRevision);
   input.graphHash = head.graphHash;
   const accessScopes = [...new Set(input.accessScopes)].sort();
   const view = await service.queryNarrativeGraph({ graphHash: input.graphHash, expectedGraphHash: input.graphHash, mode: 'full', includeContent: true, accessScopes });
@@ -147,7 +152,7 @@ export async function direct(service, raw) {
     const ideas = world.authorReader ? { nodeId: world.authorReader.node.id, teach: world.authorReader.data.author?.teach ?? null } : null;
     const reviews = input.stage === 'draft' ? (view.nodes ?? []).filter((node) => node.node_type === 'review')
       .map((node) => ({ nodeId: node.id, title: node.title ?? null, holder: node.holder ?? null })) : undefined;
-    return { schema: 'meaning-model-story-direction-task/v1', stage: input.stage, directorId: input.directorId, independent: input.independent, principles,
+    return { schema: 'meaning-model-story-direction-task/v1', graphHash: input.graphHash, ...(head.advancedFrom ? { advancedFrom: head.advancedFrom } : {}), stage: input.stage, directorId: input.directorId, independent: input.independent, principles,
       model: open && { questions: open.questions, jumps: open.jumps, depth: open.depth }, text: rendered?.text ?? null,
       ...(input.stage === 'world' ? { world: stages } : { ideas, renderedEvents, reviews }),
       instructions: `${grammarReadingInstructions}\n\n${methodCoreInstructions}\n\n${directionInstructions} For each principle, give holds, fails or not-this-story with contextual evidence. For a failure, specify the model and/or prose repair. Keep each evidence under about 1,500 characters and each repair under about 800, and record every finding in one call. The task carries what its principles need; open further records only where a finding needs them, and prefer a shallow life_model_outline to the whole Event list. Then call life_story_direct again with findings to record the direction.`,

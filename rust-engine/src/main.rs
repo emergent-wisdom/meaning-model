@@ -128,17 +128,13 @@ fn main() {
             eprintln!("--audit requires --state-file or LIFE_SIM_STATE_FILE");
             std::process::exit(2);
         };
-        let session = MachineSession::with_state_file(path).unwrap_or_else(|cause| {
-            eprintln!("failed to open the state file: {cause}");
-            std::process::exit(1);
-        });
+        let mut session = MachineSession::for_store_audit(path);
         let command = serde_json::json!({
             "schema": life_sim_engine::COMMAND_SCHEMA,
             "request_id": "audit",
             "operation": "audit_store",
             "store_audit": { "reseal": reseal },
         });
-        let mut session = session;
         let response = session.parse_and_execute(&command.to_string());
         let ok = response.ok;
         if let Err(cause) = write_response(&mut output, &response, true) {

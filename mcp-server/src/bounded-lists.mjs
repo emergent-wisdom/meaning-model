@@ -2,15 +2,22 @@
 // they may take. The summary or receipt of a large model can list every process, record or Event id, which is more than
 // either holds. boundLists keeps each list's first items within a share of the room and counts the rest, so the result
 // still fits, says what it shows, and is the same every time for the same value. Nothing is lost: the complete value,
-// every entry included, is written to a file that listsComplete names (result-files.mjs). A value that fits already
-// comes back unchanged.
-import { writeResultFile } from './result-files.mjs';
+// every entry included, is written to a file that listsComplete names (result-files.mjs), or listsNotSaved says why it
+// could not be. A value that fits already comes back unchanged.
+import { notSavedToFile, writeResultFile } from './result-files.mjs';
 
 const size = (value) => Buffer.byteLength(JSON.stringify(value), 'utf8');
 const COMPLETE_NOTE = ' The complete value, every entry included, is in the file listsComplete names.';
-// The first cut writes the complete value; a value an earlier bound already cut keeps the file of its complete value.
-const complete = (value) => ({ listsComplete: value.listsComplete ?? writeResultFile(value) });
 const withComplete = (note) => (note.endsWith(COMPLETE_NOTE) ? note : note + COMPLETE_NOTE);
+// The first cut writes the complete value; a value an earlier bound already cut keeps the file of its complete value,
+// or the reason why there is none.
+function complete(value, note) {
+  let { listsComplete, listsNotSaved } = value;
+  if (!listsComplete && !listsNotSaved) {
+    try { listsComplete = writeResultFile(value); } catch (error) { listsNotSaved = notSavedToFile('The complete value', error); }
+  }
+  return listsComplete ? { listsCutNote: withComplete(note), listsComplete } : { listsCutNote: note, listsNotSaved };
+}
 
 export function boundLists(value, maxBytes, note) {
   if (size(value) <= maxBytes) return value;
@@ -52,7 +59,7 @@ export function boundLists(value, maxBytes, note) {
     listsCut[list.path] = { shown: kept, of: earlier[list.path]?.of ?? list.items.length };
     room -= used;
   }
-  return { ...root, listsCut: { ...earlier, ...listsCut }, listsCutNote: withComplete(note), ...complete(value) };
+  return { ...root, listsCut: { ...earlier, ...listsCut }, ...complete(value, note) };
 }
 
 // The last resort before a result is given up: every list longer than `keep`, a short list of records included, keeps
@@ -66,8 +73,8 @@ export function cutLists(value, keep, note) {
       if (item.length > keep) listsCut[path.join('.')] = { shown: kept.length, of: earlier[path.join('.')]?.of ?? item.length };
       return kept;
     }
-    if (item && typeof item === 'object') return Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'listsCut' && key !== 'listsCutNote' && key !== 'listsComplete').map(([key, entry]) => [key, walk(entry, [...path, key])]));
+    if (item && typeof item === 'object') return Object.fromEntries(Object.entries(item).filter(([key]) => !['listsCut', 'listsCutNote', 'listsComplete', 'listsNotSaved'].includes(key)).map(([key, entry]) => [key, walk(entry, [...path, key])]));
     return item;
   };
-  return { ...walk(value, []), listsCut: { ...earlier, ...listsCut }, listsCutNote: withComplete(note), ...complete(value) };
+  return { ...walk(value, []), listsCut: { ...earlier, ...listsCut }, ...complete(value, note) };
 }

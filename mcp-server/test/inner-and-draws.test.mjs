@@ -34,6 +34,17 @@ test('an estimate is not told the answer it is estimating again', async () => {
   assert.doesNotMatch(again.targets[0].modeled ?? '', /What does Ana feel as she signs up/u);
 });
 
+test('an estimate made again is not told its earlier answer, whichever id the Cut has, nor the weight of the part it divides', async () => {
+  const model = base();
+  const earlier = model.meaning_model.normalized_cuts[0]; earlier.id = 'cut.estimated.ana.choice';
+  const service = { inspectModel: async () => ({ model }) };
+  const told = async (target, question = earlier.question) => (await resolveTargets(service, { modelHash: 'a'.repeat(64), question, idPrefix: 'cut.estimated', situations: [], events: [{ eventId: 'ana.choice', cutId: null, ...target }] })).targets[0].modeled ?? '';
+  assert.match(await told({ cutId: 'cut.other' }, 'What does she tell the ward?'), /dread 0\.70/, 'another question reads it as part of the state');
+  assert.doesNotMatch(await told({}), /dread/, 'the id the tool gives itself');
+  assert.doesNotMatch(await told({ cutId: 'cut.estimated.ana.choice.recheck' }), /dread/, 'the same question under an id of its own');
+  assert.doesNotMatch(await told({ cutId: 'cut.why', conditionedOn: { cutId: earlier.id, answerKey: 'dread' } }, 'What does she dread most?'), /dread 0\.70/, 'the part it divides');
+});
+
 test('a drawn Cut keeps the weights it was drawn from', async () => {
   const model = base();
   model.meaning_model.events.push({ id: 'ana.choice.done', boundary: 'She works every night in March', interval: at(2005.2), participants: { subject: 'person.ana' } });

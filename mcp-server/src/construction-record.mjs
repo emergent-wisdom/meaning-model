@@ -2,10 +2,10 @@
 // so what is done and why must be recorded where a later agent can read it: descriptions give an
 // Event's numbers their meaning, notes are linked to the records they concern, reviews are held by
 // their actual reviewers, and the whole development can be read back as an outline or replayed.
-import { resolveAppendHead } from './graph-head.mjs';
+import { inTurn, resolveAppendHead } from './graph-head.mjs';
 import { branchesAlong, MAX_LINEAGE_LINKS, modelLineageSteps } from './model-lineage.mjs';
 import { HistoryFileWriter, openHistoryFile } from './history-stream.mjs';
-import { pagedText, readKey } from './paging.mjs';
+import { pagedText, readKey, textStart } from './paging.mjs';
 import { NARRATIVE_HISTORY_REPLAY } from './narrative-grounding.mjs';
 import { createHash } from 'node:crypto';
 import * as z from 'zod/v4';
@@ -32,7 +32,7 @@ const nonblank = (value) => typeof value === 'string' && value.trim().length > 0
 const canonical = (value) => JSON.stringify(value, (_key, item) => (item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]])) : item));
 const slug = (value) => value.replace(/[^A-Za-z0-9._-]+/gu, '-').slice(0, 80);
-const clip = (text, limit) => (typeof text !== 'string' ? '' : text.length <= limit ? text : `${text.slice(0, Math.max(0, limit - 1)).trimEnd()}…`);
+const clip = (text, limit) => (typeof text !== 'string' ? '' : text.length <= limit ? text : `${textStart(text, limit - 1).trimEnd()}…`);
 const oneLine = (text) => (typeof text === 'string' ? text.replace(/\s+/gu, ' ').trim() : '');
 
 // ---------------------------------------------------------------------------------------------
@@ -94,17 +94,20 @@ export function parseValueSeriesPointPath(path) {
   if (!match) return null;
   return { index: Number(match[1]), suffix: match[2] ?? '' };
 }
-export async function externalRecordNode(service, target, { scopes, provenance, placeUnder = null, order = 0, known }) {
-  const inspected = await service.inspectModel({ modelHash: target.modelHash, includeDefinition: true }).catch(() => null);
-  if (!inspected?.model) throw new Error(`Model ${target.modelHash.slice(0, 12)} is not a stored model; register it before referencing its records.`);
-  const { kind, recordId } = splitRecord(target.record);
-  const found = findRecord(inspected.model, kind, recordId, target.modelHash);
-  if (!found) throw new Error(`${target.record} is not a record of model ${target.modelHash.slice(0, 12)}.`);
+// What a reference stands for exactly: one record of one model, a part of it, or one series' value at a date.
+const referenceTarget = ({ modelHash, record, path, valuePoint }) => JSON.stringify([modelHash, record, path ?? null, valuePoint?.valueSeriesId ?? null, valuePoint?.at ?? null]);
+// The references a graph already holds, by id, each with what it stands for.
+export const knownModelReferences = (view) => new Map(view.nodes.filter((node) => node.node_type === 'model_reference').map((node) => {
+  try { return [node.id, referenceTarget(JSON.parse(node.text))]; } catch { return [node.id, null]; }
+}));
+// The id of a target's reference. It is shortened from the target, so two records whose ids differ only in letters it
+// replaces, two parts of one record, or two holders' readings can arrive at the same id: the second gets one of its own.
+export function resolveModelReference(model, target, known) {
   let datedDetail = null;
   let qualifier = '';
   if (target.at !== undefined) {
-    const resolved = resolveRecordAnchor(inspected.model, target, `External target ${target.record}`, target.modelHash);
-    const series = (inspected.model.value_series ?? []).find((item) => item.id === resolved.endpoint.anchor_id);
+    const resolved = resolveRecordAnchor(model, target, `External target ${target.record}`, target.modelHash);
+    const series = (model.value_series ?? []).find((item) => item.id === resolved.endpoint.anchor_id);
     const parsedPath = parseValueSeriesPointPath(resolved.endpoint.path);
     const point = parsedPath ? (series?.points ?? [])[parsedPath.index] ?? null : null;
     datedDetail = {
@@ -119,10 +122,22 @@ export async function externalRecordNode(service, target, { scopes, provenance, 
     };
     qualifier = `at_${target.at}_${slug(datedDetail.holder ?? 'default')}`;
   }
-  const nodeId = modelReferenceNodeId(target.modelHash, target.record, qualifier);
+  const standsFor = referenceTarget({ modelHash: target.modelHash, record: target.record, path: target.path, valuePoint: datedDetail });
+  const shortened = modelReferenceNodeId(target.modelHash, target.record, qualifier);
+  const standing = [...known].find(([, target]) => target === standsFor)?.[0];
+  const nodeId = standing ?? (known.has(shortened) ? `${shortened.slice(0, 237)}.${sha256(standsFor).slice(0, 12)}` : shortened);
+  return { nodeId, standsFor, datedDetail };
+}
+export async function externalRecordNode(service, target, { scopes, provenance, placeUnder = null, order = 0, known }) {
+  const inspected = await service.inspectModel({ modelHash: target.modelHash, includeDefinition: true }).catch(() => null);
+  if (!inspected?.model) throw new Error(`Model ${target.modelHash.slice(0, 12)} is not a stored model; register it before referencing its records.`);
+  const { kind, recordId } = splitRecord(target.record);
+  const found = findRecord(inspected.model, kind, recordId, target.modelHash);
+  if (!found) throw new Error(`${target.record} is not a record of model ${target.modelHash.slice(0, 12)}.`);
+  const { nodeId, standsFor, datedDetail } = resolveModelReference(inspected.model, target, known);
   if (known.has(nodeId)) return { nodeId, nodes: [], edges: [] };
-  known.add(nodeId);
-  const baseSummary = String(found.description ?? found.boundary ?? found.question ?? found.id ?? '').slice(0, 400);
+  known.set(nodeId, standsFor);
+  const baseSummary = textStart(String(found.description ?? found.boundary ?? found.question ?? found.id ?? ''), 400);
   const summary = datedDetail
     ? `${recordId} at ${datedDetail.at} (${datedDetail.holder ?? 'unknown'}): ${datedDetail.state ?? datedDetail.value ?? 'no value'}${datedDetail.tag ? ` [${datedDetail.tag}]` : ''}`
     : baseSummary;
@@ -239,14 +254,44 @@ function ensureRoot(view, { rootId, holder, clock, label, purpose, scopes, prove
     authority: { source: holder, weight: 1 }, uncertainty: { kind: 'unknown' }, access_scopes: scopes, render: 'exclude', training: 'exclude', provenance }] };
 }
 
+// A root's id is shortened from its holder's name, so two names can arrive at the same one: names in other alphabets, or
+// long names that begin alike. A root that stands there for someone else stays theirs, and this holder's gets an id made
+// from the whole name. Spellings that differ only in punctuation or spacing are one holder.
+const nameLetters = (name) => name.normalize('NFC').replace(/[^\p{L}\p{M}\p{N}\p{So}]+/gu, ' ').trim();
+function ownRootId(view, rootId, holder) {
+  const letters = nameLetters(holder);
+  const standing = view.nodes.find((node) => node.id === rootId);
+  if (standing && (!standing.holder || nameLetters(standing.holder) === letters)) return rootId;
+  // One this holder already has: made beside another holder's, or beside one that these access scopes hide.
+  const own = view.nodes.find((node) => node.node_type === 'understanding_process_root' && node.holder && nameLetters(node.holder) === letters
+    && node.id.startsWith(`${rootId}.`) && /^[0-9a-f]{12}$/u.test(node.id.slice(rootId.length + 1)));
+  return own ? own.id : standing ? `${rootId}.${sha256(letters).slice(0, 12)}` : rootId;
+}
 // A holder's own understanding root: every note a holder records lands here, whichever tool records it.
-export function holderRootId(holder, clock = 'authoring_step') {
-  return `understanding.${slug(holder)}${clock === 'story_time' ? '.story-time' : ''}`;
+export function holderRootId(view, holder, clock = 'authoring_step') {
+  return ownRootId(view, `understanding.${slug(holder)}${clock === 'story_time' ? '.story-time' : ''}`, holder);
 }
 export function ensureHolderRoot(view, { holder, clock = 'authoring_step', label = null, scopes, provenance }) {
-  return ensureRoot(view, { rootId: holderRootId(holder, clock), holder, clock, scopes, provenance,
+  return ensureRoot(view, { rootId: holderRootId(view, holder, clock), holder, clock, scopes, provenance,
     label: label ?? `Understanding held by ${holder}`,
     purpose: clock === 'story_time' ? `What ${holder} thinks within the story, in world time.` : `The reasoning of ${holder} while constructing and revising this model and graph.` });
+}
+// The engine takes new nodes only when something joins them to the graph, and a new holder's first note or review can be
+// about records of other models alone. Its root is then linked to the graph's first root, as an author record is, or to
+// the model where the caller can read no root.
+function joinNewRoot(view, root, rootId, edges, { firstId, scopes, provenance }) {
+  const readable = new Map(view.nodes.map((node) => [node.id, node]));
+  const first = readable.get(view.roots.find((id) => readable.has(id)));
+  const modelHash = boundModelHash(view);
+  if (!root.nodes.length || !view.graph.node_count || !(first || modelHash)) return;
+  const joined = new Set([rootId]);
+  for (const nodeId of joined) for (const { source, target } of edges) if (source.node_id === nodeId || target.node_id === nodeId) for (const end of [source, target]) {
+    if (end.kind !== 'node' || readable.has(end.node_id)) return;
+    joined.add(end.node_id);
+  }
+  edges.push({ id: `${firstId}.graph`, source: { kind: 'node', node_id: rootId }, relation: 'about',
+    ...(first ? { target: { kind: 'node', node_id: first.id }, family: 'semantic' } : { target: { kind: 'anchor', anchor_kind: 'model', anchor_id: modelHash }, family: 'grounding' }),
+    access_scopes: first?.access_scopes?.length ? scopes.filter((scope) => first.access_scopes.includes(scope)) : scopes, provenance });
 }
 export { nextOrder as nextPlacementOrder };
 
@@ -282,7 +327,7 @@ export const understandingRecordSchema = z.object({
     links: z.array(z.object({ relation: z.enum(linkRelations), targetNodeId: longId, why: whyText }).strict()).max(64).default([]),
     valueTime: z.number().finite().optional(),
     source: sourceSchema.optional().describe('For a report: the source it rests on. A report records what a source documents, not what you suppose.'),
-    data: z.json().optional(),
+    data: z.json().optional().describe('Any JSON. Write a whole number beyond 2^53, such as the id of a post, as text; as a number it loses its last digits.'),
   }).strict()).min(1).max(32),
 }).strict().superRefine((input, context) => {
   if (Boolean(input.graphHash) === Boolean(input.modelHash)) {
@@ -309,7 +354,31 @@ const isUnderstandingContainer = (node) => node?.node_type === 'understanding_pr
   || node?.role === 'externalized_reflection'
   || String(node?.node_type ?? '').startsWith('understanding.');
 
-export async function recordUnderstanding(service, raw) {
+// Whether a write was refused because its request id has stored something else. Sending the same call again is then
+// refused again; a corrected call needs an id of its own.
+export const requestIdTaken = (error) => /is already bound to a different [\w-]+ payload/u.test(error?.message ?? '');
+// What a request stored is known by its id only until the server is started anew. Its notes are then met by theirs, which
+// are made from the request's: sending the same call again finds them again.
+export const notesStored = (error) => /^Node .+ already exists; use a new ID/su.test(error?.message ?? '');
+// Of notes that go in several writes, the first ones may stand already and the rest be missing. So every write is tried, and
+// one whose notes stand is passed over. What is thrown for it at the end, or for another refusal, says how many stand.
+export async function storeMissing(batches, store) {
+  let standing = 0; let refusal = null;
+  for (const [index, batch] of batches.entries()) {
+    try { await store(batch, index); } catch (error) {
+      if (!notesStored(error)) throw Object.assign(error, { standing });
+      standing += batch.length; refusal ??= error;
+    }
+  }
+  if (refusal) throw Object.assign(refusal, { standing });
+}
+export const addedNow = (count) => (count ? `the ${count} that were missing` : 'none');
+
+export function recordUnderstanding(service, raw) {
+  return inTurn(service, raw?.graphHash, () => storeUnderstanding(service, raw));
+}
+
+async function storeUnderstanding(service, raw) {
   bounded(raw, 'An understanding record');
   const input = understandingRecordSchema.parse(raw);
   const scopes = [...new Set(input.accessScopes)].sort();
@@ -318,7 +387,7 @@ export async function recordUnderstanding(service, raw) {
   let view;
   let modelHash;
   let model;
-  let reboundFrom = null;
+  let reboundFrom = null; let takenLinks = {}; let bindingRefusal = null;
   if (bootstrap) {
     const inspected = await service.inspectModel({ modelHash: input.modelHash, includeDefinition: true });
     if (!inspected?.model) throw new Error(`Model ${input.modelHash.slice(0, 12)} is not a stored model; register it first.`);
@@ -344,28 +413,33 @@ export async function recordUnderstanding(service, raw) {
     // was bound, the graph is bound first to the newest revision on its line (as life_passage_write and
     // life_direction_draw do), so a note can name what was just built with no rebind by hand. A retry writes where its
     // first attempt wrote, and exactRevision keeps the graph given. A rebind that is refused changes nothing: the
-    // records are then looked up in the bound model, as they were before.
+    // records are then looked up in the bound model, as they were before, and a record not found there is refused with
+    // the reason the graph stayed behind.
     if (needsModel && graphModelHash && !input.exactRevision && !service.narrativeBatchReceipt?.(input.requestId)) {
       const heads = await modelHeadsAfter(service, graphModelHash).catch(() => []);
       if (heads.length === 1) {
         try {
-          const moved = await rebindNarrativeGraph(service, { requestId: `${input.requestId}:rebind`, graphHash: input.graphHash, modelHash: heads[0].modelHash, accessScopes: scopes,
+          const moved = await rebindNarrativeGraph(service, { requestId: `rebind.${sha256([input.requestId, heads[0].modelHash]).slice(0, 32)}`, graphHash: input.graphHash, modelHash: heads[0].modelHash, accessScopes: scopes,
             reason: 'Bind the graph to the newest revision of its model before recording a note about its records.' });
           const movedView = await readGraph(service, moved.graphHash, scopes);
           reboundFrom = graphModelHash; input.graphHash = moved.graphHash; view = movedView;
-        } catch { /* the bound model stands */ }
+          takenLinks = { ...(moved.droppedModelAnchorEdgeIds.length ? { droppedModelAnchorEdgeIds: moved.droppedModelAnchorEdgeIds } : {}),
+            ...(moved.removedValuePointAnchors ? { removedValuePointAnchors: moved.removedValuePointAnchors } : {}), ...(moved.removedItemAnchors ? { removedItemAnchors: moved.removedItemAnchors } : {}) };
+        } catch (error) { // the bound model stands
+          bindingRefusal = `The model has a newer revision (${heads[0].modelHash.slice(0, 12)}), but the graph could not be bound to it: ${error.message}`;
+        }
       }
     }
     ({ modelHash, model } = needsModel ? await boundModel(service, view) : { modelHash: boundModelHash(view), model: null });
   }
   const nodesById = new Map(view.nodes.map((node) => [node.id, node]));
   const batchNotesById = new Map(input.notes.map((note) => [note.nodeId, note]));
-  const knownReferences = new Set(view.nodes.filter((node) => node.node_type === 'model_reference').map((node) => node.id));
+  const knownReferences = knownModelReferences(view);
   const step = view.graph.revision.number;
   const recordedBy = input.recordedBy ?? input.holder;
   const provenance = ['Meaning Model understanding record v1', `holder:${input.holder}`, `recorded-by:${recordedBy}`, `clock:${input.clock}`,
     ...(modelHash ? [`written-against-model:${modelHash}`] : []), `written-at-graph-revision:${step}`];
-  const rootId = holderRootId(input.holder, input.clock);
+  const rootId = holderRootId(view, input.holder, input.clock);
   const needsHolderRoot = bootstrap || input.notes.some((note) => !note.parentNodeId || note.parentNodeId === rootId
     || note.about.some((target) => isExternalTarget(target, modelHash)));
   const root = needsHolderRoot
@@ -499,7 +573,10 @@ export async function recordUnderstanding(service, raw) {
         nodes.push(...reference.nodes); edges.push(...reference.edges);
         edge(`about.${index}`, endpoint(reference.nodeId), 'semantic', relation, { explanation: target.why });
       } else if (target.record) {
-        const resolved = resolveRecordAnchor(model, target, `Note ${note.nodeId}`, modelHash);
+        let resolved;
+        try { resolved = resolveRecordAnchor(model, target, `Note ${note.nodeId}`, modelHash); } catch (error) {
+          throw bindingRefusal ? new Error(`${error.message} ${bindingRefusal}`, { cause: error }) : error;
+        }
         edge(`about.${index}`, resolved.endpoint, 'grounding', relation, { explanation: target.why, extraProvenance: resolved.extraProvenance });
       } else {
         edge(`about.${index}`, endpoint(target.nodeId), 'semantic', relation, { explanation: target.why });
@@ -509,6 +586,7 @@ export async function recordUnderstanding(service, raw) {
       edge(`link.${index}`, endpoint(link.targetNodeId), 'semantic', link.relation, { explanation: link.why });
     }
   }
+  joinNewRoot(view, root, rootId, edges, { firstId: input.notes[0].nodeId, scopes, provenance });
   const reason = `Record ${input.notes.length} understanding note${input.notes.length === 1 ? '' : 's'} held by ${input.holder}.`;
   let stored;
   try {
@@ -528,6 +606,7 @@ export async function recordUnderstanding(service, raw) {
       : await service.applyNarrativeBatch({
         requestId: input.requestId,
         previousGraphHash: input.graphHash,
+        appendScopes: scopes,
         narrativeBatch: {
           schema: 'life-sim-rust-narrative-batch/v1',
           previous_graph_hash: input.graphHash,
@@ -563,13 +642,14 @@ export async function recordUnderstanding(service, raw) {
     throw error;
   }
   const holderRootExists = needsHolderRoot || nodesById.has(rootId);
+  const storedRootId = stored.ownIds?.[rootId] ?? rootId;
   const placementParents = [...new Set(input.notes.map((note) => note.parentNodeId ?? rootId))];
   return { schema: 'meaning-model-understanding-record/v1', graphHash: stored.graphHash, previousGraphHash: bootstrap ? null : input.graphHash, ...(head.advancedFrom ? { advancedFrom: head.advancedFrom } : {}),
-    understandingRootId: holderRootExists ? rootId : null,
+    understandingRootId: holderRootExists ? storedRootId : null,
     ...(!holderRootExists ? { placementParents } : {}),
     accessScopes: scopes,
     nodeIds: input.notes.map((note) => note.nodeId), authoringStep: step, writtenAgainstModel: modelHash,
-    ...(reboundFrom ? { rebound: `The graph was bound to ${reboundFrom.slice(0, 12)}, behind its model; it is now bound to ${modelHash.slice(0, 12)}.` } : {}),
+    ...(reboundFrom ? { rebound: `The graph was bound to ${reboundFrom.slice(0, 12)}, behind its model; it is now bound to ${modelHash.slice(0, 12)}.`, ...takenLinks } : {}),
     graphMutation: true, worldMutation: false, semanticVerification: false,
     nextStep: `Pass graphHash ${stored.graphHash} and accessScopes ${JSON.stringify(scopes)} to life_understanding_read to re-enter, or to life_understanding_record / life_passage_write so thoughts and text stay in one shared graph.` };
 }
@@ -623,7 +703,11 @@ async function modelRelation(service, reviewedModelHash, currentModelHash) {
   }
 }
 
-export async function recordReview(service, raw) {
+export function recordReview(service, raw) {
+  return inTurn(service, raw?.graphHash, () => storeReview(service, raw));
+}
+
+async function storeReview(service, raw) {
   bounded(raw, 'A review record');
   const input = reviewRecordSchema.parse(raw);
   // Without reviewed.graphHash, the reviewer read the revision the caller names, not the newer head the record goes to.
@@ -648,7 +732,7 @@ export async function recordReview(service, raw) {
   const graphModelHash = boundModelHash(view);
   const bound = input.about.some((target) => target.record && !isExternalTarget(target, graphModelHash)) ? await boundModel(service, view) : { model: null, modelHash: graphModelHash };
   const model = bound.model;
-  const knownReferences = new Set(view.nodes.filter((node) => node.node_type === 'model_reference').map((node) => node.id));
+  const knownReferences = knownModelReferences(view);
   const step = view.graph.revision.number;
   // The model of the version the reviewer read stays apart from the model current when the review is recorded: a review
   // of an older version is recorded at a newer head.
@@ -665,7 +749,7 @@ export async function recordReview(service, raw) {
   const provenance = ['Meaning Model review record v1', `reviewer:${input.reviewer.id}`, `recorded-by:${input.recordedBy}`,
     `independence:${input.independence}`, external ? 'reviewed-material:external' : `reviewed-graph:${reviewedGraphHash}`,
     ...(reviewedModelHash ? [`reviewed-model:${reviewedModelHash}`] : []), ...(graphModelHash ? [`recorded-at-model:${graphModelHash}`] : []), `written-at-graph-revision:${step}`];
-  const rootId = `review.${slug(input.reviewer.id)}`;
+  const rootId = ownRootId(view, `review.${slug(input.reviewer.id)}`, input.reviewer.id);
   const root = ensureRoot(view, { rootId, holder: input.reviewer.id, clock: 'authoring_step', scopes, provenance,
     label: `Reviews by ${input.reviewer.label ?? input.reviewer.id}`, purpose: `Reviews held by ${input.reviewer.id}, recorded with what it was given and which revision it read.` });
   const payload = { schema: 'meaning-model-review/v1', kind: 'review', text: input.review.text,
@@ -709,7 +793,8 @@ export async function recordReview(service, raw) {
   }
   // A first review by a new reviewer connects to the graph only through what it is about.
   if (root.nodes.length && edges.length === 1) throw new Error(`Review ${input.nodeId} is about nothing in the graph; give about (model records or nodes), links, or reviewed.rootId or nodeIds, so it is linked to what it reviews.`);
-  const stored = await service.applyNarrativeBatch({ requestId: input.requestId, previousGraphHash: input.graphHash, narrativeBatch: {
+  joinNewRoot(view, root, rootId, edges, { firstId: input.nodeId, scopes, provenance });
+  const stored = await service.applyNarrativeBatch({ requestId: input.requestId, previousGraphHash: input.graphHash, appendScopes: scopes, narrativeBatch: {
     schema: 'life-sim-rust-narrative-batch/v1', previous_graph_hash: input.graphHash,
     // A review of material outside the graph (an evidence packet, a file) names what it read, not a graph revision it never saw.
     reason: input.reviewed.materials === 'external'
@@ -717,7 +802,7 @@ export async function recordReview(service, raw) {
       : `Record a review by ${input.reviewer.id} of graph revision ${reviewedView.graph.revision.number}.`, provenance,
     add_roots: root.roots, add_nodes: nodes, add_edges: edges } });
   return { ...(head.advancedFrom ? { advancedFrom: head.advancedFrom } : {}), schema: 'meaning-model-review-record/v1', graphHash: stored.graphHash, previousGraphHash: input.graphHash, reviewNodeId: input.nodeId,
-    reviewerRootId: rootId, reviewedGraphHash: external ? null : reviewedGraphHash, reviewedRevision: external ? null : reviewedView.graph.revision.number, render, textMatchesRender,
+    reviewerRootId: stored.ownIds?.[rootId] ?? rootId, reviewedGraphHash: external ? null : reviewedGraphHash, reviewedRevision: external ? null : reviewedView.graph.revision.number, render, textMatchesRender,
     reviewedModelHash, recordedAtModelHash: graphModelHash, reviewedModelRelation, graphMutation: true, worldMutation: false,
     ...(sameModelReviews.length ? { sameModelReviews: { count: sameModelReviews.length + 1, modelHash: graphModelHash, earlier: sameModelReviews.slice(-8) } } : {}),
     nextStep: [
@@ -1107,7 +1192,7 @@ export const noteReadSchema = z.object({
   direction: z.enum(['both', 'ancestors', 'descendants']).default('both').describe('Traversal direction for mode "neighborhood".'),
   depth: z.number().int().min(1).max(6).default(2).describe('Traversal depth for mode "skeleton" or "neighborhood".'),
   limit: z.number().int().min(1).max(100).default(25).describe('Maximum nodes returned in reenter or neighborhood modes.'),
-  textLimit: z.number().int().min(40).max(4_000).default(280).describe('Clip length for note previews in reenter, skeleton, and neighborhood modes.'),
+  textLimit: z.number().int().min(40).max(4_000).optional().meta({ default: 280 }).describe('Clip length for note previews in reenter, skeleton, and neighborhood modes.'),
 }).strict().superRefine((input, ctx) => {
   const mode = input.mode ?? (input.nodeIds?.length ? 'notes' : 'reenter');
   if (mode === 'notes' && !input.nodeIds?.length) {
@@ -1120,6 +1205,7 @@ export const noteReadSchema = z.object({
 
 export async function readNotes(service, raw) {
   const input = noteReadSchema.parse(raw);
+  const textLimit = input.textLimit ?? 280;
   const mode = input.mode ?? (input.nodeIds?.length ? 'notes' : 'reenter');
   const view = await readGraph(service, input.graphHash, input.accessScopes);
   const graphModelHash = boundModelHash(view);
@@ -1144,7 +1230,7 @@ export async function readNotes(service, raw) {
       const supersededByIds = analyzed.supersededBy.get(nodeId) ?? [];
       return {
         id: node.id, found: true, nodeType: node.node_type, role: node.role, holder: node.holder ?? null, subject: node.subject ?? null, title: node.title ?? null,
-        kind: payload.kind, text: payload.text, data: payload.data?.data ?? payload.data ?? null, valueTime: node.value_time ?? null,
+        kind: payload.kind, text: payload.text, data: (payload.readable === undefined ? null : payload.data.data) ?? payload.data ?? null, valueTime: node.value_time ?? null,
         source: completePayload?.source ?? null, epistemicStatus: node.epistemic_status ?? null, evidenceType: node.evidence_type ?? null,
         evidenceCutoff: node.evidence_cutoff ?? null, authority: node.authority ?? null, uncertainty: node.uncertainty ?? null,
         provenance: node.provenance ?? [], accessScopes: node.access_scopes ?? [], ...noteModelBasis(node, graphModelHash),
@@ -1175,29 +1261,75 @@ export async function readNotes(service, raw) {
       ...(supersededByIds.length ? { supersededBy: supersededByIds } : {}),
       parentNodeId: analyzed.parentOf.get(node.id) ?? null,
       childNodeIds: analyzed.childrenOf.get(node.id) ?? [],
-      text: notePreview(payload, input.textLimit),
+      text: notePreview(payload, textLimit),
       linksOut: (analyzed.outEdges.get(node.id) ?? []).map((edge) => analyzed.formatLink(edge, 'target')),
       linksIn: (analyzed.inEdges.get(node.id) ?? []).map((edge) => analyzed.formatLink(edge, 'source')),
     };
   };
 
+  // What holder, kinds and focus ask for, in every mode: they filter thoughts, and leave documents as they are.
+  const rawFocusRecord = input.focus?.record ?? null;
+  let focusRecord = rawFocusRecord;
+  if (rawFocusRecord) {
+    const colon = rawFocusRecord.indexOf(':');
+    if (colon > 0) {
+      const prefix = rawFocusRecord.slice(0, colon);
+      if (prefix in recordKinds) focusRecord = `${recordKinds[prefix]}:${rawFocusRecord.slice(colon + 1)}`;
+    }
+  }
+  const focusProcess = input.focus?.processId ?? (focusRecord?.startsWith('process:') ? focusRecord.slice('process:'.length) : null);
+  const focusQuery = input.focus?.query?.toLowerCase() ?? null;
+  const kindSet = input.kinds ? new Set(input.kinds) : null;
+
+  const filtered = Boolean(input.holder || kindSet || focusRecord || focusProcess || focusQuery);
+  const passesFilters = (node) => {
+    if (input.holder && node.holder !== input.holder) return false;
+    const kind = notePayload(node).kind ?? String(node.node_type ?? '').replace(/^understanding\./u, '');
+    if (kindSet && !kindSet.has(kind)) return false;
+    if (focusRecord || focusProcess) {
+      const links = [...(analyzed.outEdges.get(node.id) ?? []), ...(analyzed.inEdges.get(node.id) ?? [])];
+      const hit = links.some((edge) => {
+        for (const ep of [edge.source, edge.target]) {
+          if (ep?.kind !== 'anchor') continue;
+          const exact = `${ep.anchor_kind}:${ep.anchor_id}`;
+          if (focusRecord && exact === focusRecord) return true;
+          if (focusProcess && ep.anchor_kind === 'process' && ep.anchor_id === focusProcess) return true;
+          if (focusProcess && ep.anchor_kind === 'value_series' && analyzed.seriesById.get(ep.anchor_id)?.process_id === focusProcess) return true;
+        }
+        return false;
+      });
+      if (!hit) return false;
+    }
+    if (focusQuery) {
+      const payload = notePayload(node);
+      const hay = [node.id, node.title ?? '', payload.text ?? '', ...(analyzed.outEdges.get(node.id) ?? []).map((e) => e.explanation ?? '')].join(' ').toLowerCase();
+      if (!hay.includes(focusQuery)) return false;
+    }
+    return true;
+  };
+
+  const wanted = (node) => isThoughtNode(node) && (input.includeSuperseded || !analyzed.supersededBy.has(node.id)) && passesFilters(node);
+
   if (mode === 'skeleton') {
-    const liveMemo = new Map();
-    const hasLiveInSubtree = (nodeId, trail = new Set()) => {
-      if (liveMemo.has(nodeId)) return liveMemo.get(nodeId);
+    const inSubtree = (test, memo = new Map()) => function found(nodeId, trail = new Set()) {
+      if (memo.has(nodeId)) return memo.get(nodeId);
       if (trail.has(nodeId)) return false;
       const node = analyzed.nodes.get(nodeId);
       if (!node) return false;
-      if (!isThoughtNode(node) || !analyzed.supersededBy.has(nodeId)) {
-        liveMemo.set(nodeId, true);
+      if (test(node)) {
+        memo.set(nodeId, true);
         return true;
       }
       trail.add(nodeId);
-      const anyLive = (analyzed.childrenOf.get(nodeId) ?? []).some((childId) => hasLiveInSubtree(childId, trail));
+      const any = (analyzed.childrenOf.get(nodeId) ?? []).some((childId) => found(childId, trail));
       trail.delete(nodeId);
-      liveMemo.set(nodeId, anyLive);
-      return anyLive;
+      memo.set(nodeId, any);
+      return any;
     };
+    const hasLiveInSubtree = inSubtree((node) => !isThoughtNode(node) || !analyzed.supersededBy.has(node.id));
+    // With a filter, a thought or a holder's root stays when it matches or something under it does.
+    const hasWantedInSubtree = inSubtree(wanted);
+    const leftOut = (node) => filtered && (isThoughtNode(node) || node.node_type === 'understanding_process_root') && !hasWantedInSubtree(node.id);
     const buildTree = (nodeId, remainingDepth, visited = new Set()) => {
       const node = analyzed.nodes.get(nodeId);
       if (!node || visited.has(nodeId)) return null;
@@ -1213,7 +1345,7 @@ export async function readNotes(service, raw) {
         ...(node.holder ? { holder: node.holder } : {}),
         ...(node.title ? { title: node.title } : {}),
         ...(isThoughtNode(node) ? { status: analyzed.statusOf(node) } : {}),
-        gist: notePreview(payload, Math.min(input.textLimit, 160)),
+        gist: notePreview(payload, input.textLimit ?? 160),
         childCount: childrenIds.length,
         linkCount: outCount + inCount,
       };
@@ -1223,6 +1355,7 @@ export async function readNotes(service, raw) {
           const childNode = analyzed.nodes.get(childId);
           if (!childNode) continue;
           if (!input.includeSuperseded && isThoughtNode(childNode) && analyzed.supersededBy.has(childId) && !hasLiveInSubtree(childId)) continue;
+          if (leftOut(childNode)) continue;
           const built = buildTree(childId, remainingDepth - 1, new Set(visited));
           if (built) children.push(built);
         }
@@ -1236,6 +1369,7 @@ export async function readNotes(service, raw) {
     const otherRoots = [];
     for (const rootId of rootIds) {
       const rootNode = analyzed.nodes.get(rootId);
+      if (leftOut(rootNode)) continue;
       const tree = buildTree(rootId, input.depth);
       if (!tree) continue;
       if (rootNode.node_type === 'understanding_process_root' || isThoughtNode(rootNode)) understandingRoots.push(tree);
@@ -1259,32 +1393,46 @@ export async function readNotes(service, raw) {
     if (!analyzed.nodes.has(startId)) {
       return { schema: 'meaning-model-understanding-neighborhood/v1', graphHash: input.graphHash, focusNodeId: startId, found: false, reason: 'unknown, or hidden by these access scopes' };
     }
-    const visited = new Set([startId]);
-    let frontier = [startId];
-    for (let step = 0; step < input.depth && frontier.length && visited.size < input.limit; step++) {
-      const next = [];
-      for (const current of frontier) {
-        const neighbors = [];
-        if (input.direction !== 'descendants') {
-          const parent = analyzed.parentOf.get(current);
-          if (parent) neighbors.push(parent);
-          for (const edge of analyzed.inEdges.get(current) ?? []) if (edge.source?.kind === 'node') neighbors.push(edge.source.node_id);
+    // Each node reached, with the one it was reached from.
+    const walk = (enters, most) => {
+      const visited = new Map([[startId, null]]);
+      let frontier = [startId];
+      for (let step = 0; step < input.depth && frontier.length && visited.size < most; step++) {
+        const next = [];
+        for (const current of frontier) {
+          const neighbors = [];
+          if (input.direction !== 'descendants') {
+            const parent = analyzed.parentOf.get(current);
+            if (parent) neighbors.push(parent);
+            for (const edge of analyzed.inEdges.get(current) ?? []) if (edge.source?.kind === 'node') neighbors.push(edge.source.node_id);
+          }
+          if (input.direction !== 'ancestors') {
+            for (const child of analyzed.childrenOf.get(current) ?? []) neighbors.push(child);
+            for (const edge of analyzed.outEdges.get(current) ?? []) if (edge.target?.kind === 'node') neighbors.push(edge.target.node_id);
+          }
+          for (const neighbor of neighbors) {
+            if (visited.has(neighbor) || !analyzed.nodes.has(neighbor)) continue;
+            const neighborNode = analyzed.nodes.get(neighbor);
+            if (!input.includeSuperseded && isThoughtNode(neighborNode) && analyzed.supersededBy.has(neighbor)) continue;
+            if (!enters(neighborNode)) continue;
+            visited.set(neighbor, current);
+            next.push(neighbor);
+            if (visited.size >= most) break;
+          }
+          if (visited.size >= most) break;
         }
-        if (input.direction !== 'ancestors') {
-          for (const child of analyzed.childrenOf.get(current) ?? []) neighbors.push(child);
-          for (const edge of analyzed.outEdges.get(current) ?? []) if (edge.target?.kind === 'node') neighbors.push(edge.target.node_id);
-        }
-        for (const neighbor of neighbors) {
-          if (visited.has(neighbor) || !analyzed.nodes.has(neighbor)) continue;
-          const neighborNode = analyzed.nodes.get(neighbor);
-          if (!input.includeSuperseded && isThoughtNode(neighborNode) && analyzed.supersededBy.has(neighbor)) continue;
-          visited.add(neighbor);
-          next.push(neighbor);
-          if (visited.size >= input.limit) break;
-        }
-        if (visited.size >= input.limit) break;
+        frontier = next;
       }
-      frontier = next;
+      return visited;
+    };
+    const visited = new Set(walk((node) => !filtered || !isThoughtNode(node) || wanted(node), input.limit).keys());
+    // A match that stands behind a thought of another kind or holder comes with the way to it.
+    if (filtered) {
+      const all = walk(() => true, Infinity);
+      for (const nodeId of all.keys()) if (!visited.has(nodeId) && wanted(analyzed.nodes.get(nodeId))) {
+        const way = []; for (let at = nodeId; at !== null && !visited.has(at); at = all.get(at)) way.push(at);
+        if (visited.size + way.length <= input.limit) for (const at of way.reverse()) visited.add(at);
+      }
     }
     const nodesList = [...visited].map((nodeId) => compactNode(analyzed.nodes.get(nodeId)));
     const edgesList = analyzed.edges
@@ -1335,55 +1483,22 @@ export async function readNotes(service, raw) {
       if (edge.target?.kind === 'node') focusNodeSet.add(edge.target.node_id);
     }
   }
-  const rawFocusRecord = input.focus?.record ?? null;
-  let focusRecord = rawFocusRecord;
-  if (rawFocusRecord) {
-    const colon = rawFocusRecord.indexOf(':');
-    if (colon > 0) {
-      const prefix = rawFocusRecord.slice(0, colon);
-      if (prefix in recordKinds) focusRecord = `${recordKinds[prefix]}:${rawFocusRecord.slice(colon + 1)}`;
-    }
-  }
-  const focusProcess = input.focus?.processId ?? (focusRecord?.startsWith('process:') ? focusRecord.slice('process:'.length) : null);
-  const focusQuery = input.focus?.query?.toLowerCase() ?? null;
-  const kindSet = input.kinds ? new Set(input.kinds) : null;
-
-  const matchesFocus = (node) => {
-    if (focusNodeSet && !focusNodeSet.has(node.id)) return false;
-    if (focusRecord || focusProcess) {
-      const links = [...(analyzed.outEdges.get(node.id) ?? []), ...(analyzed.inEdges.get(node.id) ?? [])];
-      const hit = links.some((edge) => {
-        for (const ep of [edge.source, edge.target]) {
-          if (ep?.kind !== 'anchor') continue;
-          const exact = `${ep.anchor_kind}:${ep.anchor_id}`;
-          if (focusRecord && exact === focusRecord) return true;
-          if (focusProcess && ep.anchor_kind === 'process' && ep.anchor_id === focusProcess) return true;
-          if (focusProcess && ep.anchor_kind === 'value_series' && analyzed.seriesById.get(ep.anchor_id)?.process_id === focusProcess) return true;
-        }
-        return false;
-      });
-      if (!hit) return false;
-    }
-    if (focusQuery) {
-      const payload = notePayload(node);
-      const hay = [node.id, node.title ?? '', payload.text ?? '', ...(analyzed.outEdges.get(node.id) ?? []).map((e) => e.explanation ?? '')].join(' ').toLowerCase();
-      if (!hay.includes(focusQuery)) return false;
-    }
-    return true;
-  };
-
   const matched = allThoughts.filter((node) => {
     const status = analyzed.statusOf(node);
     if (!input.includeSuperseded && (status === 'superseded' || status === 'invalidated')) return false;
-    if (input.holder && node.holder !== input.holder) return false;
-    const payload = notePayload(node);
-    const kind = payload.kind ?? String(node.node_type ?? '').replace(/^understanding\./u, '');
-    if (kindSet && !kindSet.has(kind)) return false;
-    return matchesFocus(node);
+    return (!focusNodeSet || focusNodeSet.has(node.id)) && passesFilters(node);
   });
 
-  // Sort most-recent first (higher value_time or graph order), capped at limit.
-  matched.sort((a, b) => (b.value_time ?? -Infinity) - (a.value_time ?? -Infinity) || a.id.localeCompare(b.id));
+  // Written last comes first, capped at limit. The step is the graph revision a note was written at, from its stamp: its
+  // value_time may be a time in the world the work covers. A record without a stamp has its step in value_time, unless
+  // that lies beyond the graph's own revision. At one step, notes dated in that world come after the others.
+  const writtenAt = (node) => {
+    const stamp = (node.provenance ?? []).find((line) => line.startsWith('written-at-graph-revision:'));
+    const step = stamp ? Number(stamp.split(':').at(-1)) : node.value_time;
+    return step <= view.graph.revision.number ? step : -1;
+  };
+  const inStory = (node) => Number((node.provenance ?? []).includes('clock:story_time'));
+  matched.sort((a, b) => writtenAt(b) - writtenAt(a) || inStory(a) - inStory(b) || (b.value_time ?? -Infinity) - (a.value_time ?? -Infinity) || a.id.localeCompare(b.id));
   const selected = matched.slice(0, input.limit).map(compactNode);
 
   const openQuestions = [];
@@ -1395,20 +1510,27 @@ export async function readNotes(service, raw) {
   const superseded = [];
   const invalidated = [];
   const linkedDocIds = new Set();
+  const lists = { openQuestions, openTensions, activeHypotheses, openPredictions, activeDecisions, otherActive, superseded, invalidated };
+  const listOf = ({ status, kind }) => {
+    if (status === 'superseded' || status === 'invalidated') return status;
+    if (kind === 'question' && status === 'open') return 'openQuestions';
+    if (kind === 'tension' && status === 'open') return 'openTensions';
+    if (kind === 'hypothesis') return 'activeHypotheses';
+    if (kind === 'prediction' && status === 'open') return 'openPredictions';
+    return kind === 'decision' ? 'activeDecisions' : 'otherActive';
+  };
 
   for (const item of selected) {
     for (const link of [...item.linksOut, ...item.linksIn]) {
       const otherId = link.target ?? link.source;
       if (otherId && isDocumentNode(analyzed.nodes.get(otherId))) linkedDocIds.add(otherId);
     }
-    if (item.status === 'superseded') superseded.push(item);
-    else if (item.status === 'invalidated') invalidated.push(item);
-    else if (item.kind === 'question' && item.status === 'open') openQuestions.push(item);
-    else if (item.kind === 'tension' && item.status === 'open') openTensions.push(item);
-    else if (item.kind === 'hypothesis') activeHypotheses.push(item);
-    else if (item.kind === 'prediction' && item.status === 'open') openPredictions.push(item);
-    else if (item.kind === 'decision') activeDecisions.push(item);
-    else otherActive.push(item);
+    lists[listOf(item)].push(item);
+  }
+  const leftOut = {};
+  for (const node of matched.slice(input.limit)) {
+    const list = listOf({ status: analyzed.statusOf(node), kind: notePayload(node).kind ?? String(node.node_type ?? '').replace(/^understanding\./u, '') });
+    leftOut[list] = (leftOut[list] ?? 0) + 1;
   }
   const linkedDocuments = [...linkedDocIds].slice(0, input.limit).map((docId) => {
     const doc = analyzed.nodes.get(docId);
@@ -1418,7 +1540,7 @@ export async function readNotes(service, raw) {
       ...(doc.title ? { title: doc.title } : {}),
       parentNodeId: analyzed.parentOf.get(doc.id) ?? null,
       childNodeIds: analyzed.childrenOf.get(doc.id) ?? [],
-      text: clip(oneLine(doc.text ?? ''), Math.min(input.textLimit, 180)),
+      text: clip(oneLine(doc.text ?? ''), Math.min(textLimit, 180)),
     };
   });
 
@@ -1427,6 +1549,7 @@ export async function readNotes(service, raw) {
     graphHash: input.graphHash,
     boundModelHash: graphModelHash,
     counts: { totalThoughts, activeThoughts, supersededThoughts, invalidatedThoughts, documentUnits, matched: matched.length, returned: selected.length },
+    ...(matched.length > selected.length ? { notShown: { counts: leftOut, note: `The ${selected.length} written last are given. Read the earlier ones with kinds, such as ["question"], or a higher limit (up to 100).` } } : {}),
     openQuestions,
     openTensions,
     activeHypotheses,
@@ -1649,8 +1772,24 @@ export async function outlineModel(service, raw) {
   if (view && want.has('documents')) {
     const documents = view.nodes.filter((node) => node.role === 'document_root');
     if (documents.length) lines.push('', '## Documents');
-    const passages = view.nodes.filter((node) => node.role === 'story_passage' && node.render !== 'exclude');
-    for (const document of documents) lines.push(`- ${document.id}: ${clip(oneLine(notePayload(document).text), input.textLimit)} (${passages.length} rendered passage${passages.length === 1 ? '' : 's'}, ${passages.reduce((sum, node) => sum + (node.text ?? '').split(/\s+/u).filter(Boolean).length, 0)} words in the graph)`);
+    // Each document's own passages: what stands under it and renders, without the headings of its parts.
+    const nodes = new Map(view.nodes.map((node) => [node.id, node])); const within = new Map();
+    for (const edge of view.edges) if (edge.relation === 'contains' && edge.source?.kind === 'node' && edge.target?.kind === 'node') {
+      if (!within.has(edge.source.node_id)) within.set(edge.source.node_id, []);
+      within.get(edge.source.node_id).push(edge.target.node_id);
+    }
+    const isPassage = (node) => node?.role === 'story_passage' && node.render !== 'exclude' && !/^document\.part(?:\.|$)/u.test(node.node_type ?? '');
+    const size = (passages) => `${passages.length} rendered passage${passages.length === 1 ? '' : 's'}, ${passages.reduce((sum, node) => sum + (node.text ?? '').split(/\s+/u).filter(Boolean).length, 0)} words`;
+    const placed = new Set();
+    for (const document of documents) {
+      const under = new Set([document.id]);
+      for (const nodeId of under) for (const childId of within.get(nodeId) ?? []) under.add(childId);
+      const passages = [...under].map((nodeId) => nodes.get(nodeId)).filter(isPassage);
+      for (const passage of passages) placed.add(passage);
+      lines.push(`- ${document.id}: ${clip(oneLine(notePayload(document).text), input.textLimit)} (${size(passages)})`);
+    }
+    const loose = documents.length ? view.nodes.filter((node) => isPassage(node) && !placed.has(node)) : [];
+    if (loose.length) lines.push(`- under no document: ${size(loose)}`);
   }
   const whole = lines.join('\n');
   // A cut outline is read on in parts: each part ends where maxChars ends it, and nextCursor starts the next one.
@@ -1727,7 +1866,8 @@ async function cachedModel(service, modelHash) {
 }
 
 const modelCollections = [
-  ['processes', (model) => model.processes], ['initial claims', (model) => model.initial_claims], ['laws', (model) => model.laws],
+  ['processes', (model) => model.processes], ['value series', (model) => model.value_series], ['initial claims', (model) => model.initial_claims],
+  ['laws', (model) => model.laws], ['dependencies', (model) => model.dependencies], ['decomposition', (model) => model.decomposition],
   ['concepts', (model) => model.meaning_model?.concepts], ['abstract cuts', (model) => model.meaning_model?.abstract_cuts],
   ['abstract relations', (model) => model.meaning_model?.abstract_relations],
   ['referents', (model) => model.meaning_model?.referents], ['encapsulation cuts', (model) => model.meaning_model?.encapsulation_cuts],
@@ -1763,9 +1903,19 @@ function graphDiff(previous, next) {
     edgesAdded: next.edges.filter((edge) => !edgesBefore.has(edge.id)), edgesRemoved: [...edgesBefore].filter((edgeId) => !edgesAfter.has(edgeId)).length,
     rootsAdded: next.roots.filter((rootId) => !(previous?.roots ?? []).includes(rootId)) };
 }
+// The series of dated values a model change touched, each as it was and as it is.
+function touchedSeries(changes, previous, next) {
+  const change = changes.find((item) => item.collection === 'value series');
+  const find = (model, seriesId) => (model?.value_series ?? []).find((series) => series.id === seriesId);
+  return change ? [...change.added, ...change.removed, ...change.changed.map((item) => item.id)].map((seriesId) => [find(previous, seriesId), find(next, seriesId)]) : [];
+}
+// A process is touched by what happens to its record and to its dated values; with a time, to its value at that time.
 function touches(step, focus) {
   if (!focus.length) return true;
-  return focus.some((target) => target.nodeId ? step.nodeIds.has(target.nodeId) : step.recordKeys.has(target.record));
+  const pointAt = (series, at) => (series?.points ?? []).find((point) => point.time === at);
+  const seriesTouched = ({ record, at, holder }) => step.series.some((sides) => sides.some((series) => series && `process:${series.process_id}` === record
+    && (holder === undefined || series.holder === holder)) && (at === undefined || canonical(pointAt(sides[0], at) ?? null) !== canonical(pointAt(sides[1], at) ?? null)));
+  return focus.some((target) => target.nodeId ? step.nodeIds.has(target.nodeId) : step.recordKeys.has(target.record) || seriesTouched(target));
 }
 
 async function graphLineage(service, head) {
@@ -1833,29 +1983,36 @@ export async function replayConstruction(service, raw) {
   const limits = { outline: 160, reasoning: 8_000, full: 40_000 }[input.level];
   const out = []; let used = 0; let truncated = false;
   const emit = (line) => { if (truncated) return false; if (used + line.length + 1 > input.maxChars) { truncated = true; return false; } out.push(line); used += line.length + 1; return true; };
+  // A step that no longer fits starts the next page whole. Only the first of a page is cut, and the reply says so.
+  let cut = false;
+  const emitStep = (text, first) => {
+    const fits = used + text.length + 1 <= input.maxChars;
+    if (!fits && !first) { truncated = true; return false; }
+    if (!fits && input.format === 'text') cut = true;
+    return emit(fits ? text : clip(text, input.maxChars - used - 1));
+  };
   if (input.modelHash) {
     // As far back as a store keeps revisions, so the replay reaches revision 0; if it ever cannot, it says so.
     const chain = await modelChain(service, input.modelHash, null, MAX_HISTORY_MODELS);
     const fromStart = !chain[0]?.model?.revision?.previous_model_hash;
     const page = chain.slice(input.offset, input.offset + input.limit);
-    const steps = [];
+    const steps = []; let lastCompleted = input.offset - 1;
     for (const [index, entry] of page.entries()) {
       const model = await cachedModel(service, entry.hash);
       const previous = input.offset + index > 0 ? await cachedModel(service, chain[input.offset + index - 1].hash) : null;
       const changes = modelDiff(previous, model);
-      const recordKeys = new Set(changes.flatMap((change) => [...change.added, ...change.changed.map((item) => item.id)]));
-      const step = { modelRevision: model.revision?.number, modelHash: entry.hash, reason: model.revision?.reason ?? null, provenance: model.revision?.provenance ?? [], changes, recordKeys: new Set([...recordKeys].flatMap((key) => Object.keys(recordKinds).map((kind) => `${kind}:${key}`))), nodeIds: new Set() };
-      if (!touches(step, input.focus)) continue;
-      steps.push(step);
-      emit(`- model r${step.modelRevision} (${entry.hash.slice(0, 12)}): ${clip(oneLine(step.reason ?? ''), limits)}`);
-      if (changes.length) emit(`  changes: ${describeModelChanges(changes, input.level)}`);
-      if (truncated) break;
+      const recordKeys = new Set(changes.flatMap((change) => [...change.added, ...change.removed, ...change.changed.map((item) => item.id)]));
+      const step = { modelRevision: model.revision?.number, modelHash: entry.hash, reason: model.revision?.reason ?? null, provenance: model.revision?.provenance ?? [], changes, recordKeys: new Set([...recordKeys].flatMap((key) => Object.keys(recordKinds).map((kind) => `${kind}:${key}`))), nodeIds: new Set(), series: touchedSeries(changes, previous, model) };
+      if (!touches(step, input.focus)) { lastCompleted = input.offset + index; continue; }
+      const line = `- model r${step.modelRevision} (${entry.hash.slice(0, 12)}): ${clip(oneLine(step.reason ?? ''), limits)}`;
+      if (!emitStep(changes.length ? `${line}\n  changes: ${describeModelChanges(changes, input.level)}` : line, steps.length === 0)) break;
+      steps.push(step); lastCompleted = input.offset + index;
     }
-    const nextOffset = input.offset + page.length < chain.length ? input.offset + page.length : null;
+    const nextOffset = lastCompleted + 1 < chain.length ? lastCompleted + 1 : null;
     return { schema: 'meaning-model-construction-replay/v1', kind: 'model', level: input.level, headModelHash: input.modelHash, revisionCount: chain.length,
-      window: { offset: input.offset, limit: input.limit, nextOffset }, truncated: truncated || !fromStart,
+      window: { offset: input.offset, limit: input.limit, nextOffset }, truncated: truncated || cut || !fromStart,
       ...(fromStart ? {} : { startsAfterRevisionZero: true, earliestRevision: chain[0]?.model?.revision?.number ?? null }),
-      ...(input.format === 'json' ? { steps: steps.map(({ recordKeys, nodeIds, ...step }) => step) } : { text: out.join('\n') }) };
+      ...(input.format === 'json' ? { steps: steps.map(({ recordKeys, nodeIds, series, ...step }) => step) } : { text: out.join('\n') }) };
   }
   const head = await readGraph(service, input.graphHash, input.accessScopes);
   const lineage = await graphLineage(service, head);
@@ -1882,12 +2039,17 @@ export async function replayConstruction(service, raw) {
     const diff = graphDiff(previousView, view);
     const modelHash = boundModelHash(view); const previousModelHash = previousView ? boundModelHash(previousView) : null;
     const model = await cachedModel(service, modelHash);
-    let modelStep = null;
+    let modelStep = null; let series = [];
     if (modelHash !== previousModelHash) {
-      const chain = await modelChain(service, modelHash, previousModelHash);
+      const chain = await modelChain(service, modelHash, previousModelHash, MAX_HISTORY_MODELS);
+      // Every reason while they fill no more than half the page, and at least the newest 64; the rest are counted.
+      let from = chain.length;
+      for (let size = 0; from > 0 && (chain.length - from < 64 || size < input.maxChars / 2); from -= 1) size += clip(oneLine(chain[from - 1].model.revision?.reason ?? ''), input.level === 'outline' ? 120 : 800).length + 8;
       const previousModel = previousModelHash ? await cachedModel(service, previousModelHash) : null;
-      modelStep = { hash: modelHash, revision: model?.revision?.number ?? null, reasons: chain.map((entry) => ({ revision: entry.model.revision?.number, reason: entry.model.revision?.reason ?? null })),
+      modelStep = { hash: modelHash, revision: model?.revision?.number ?? null, reasons: chain.slice(from).map((entry) => ({ revision: entry.model.revision?.number, reason: entry.model.revision?.reason ?? null })),
+        ...(from ? { earlierRevisions: { count: from, first: chain[0].model.revision?.number ?? null, last: chain[from - 1].model.revision?.number ?? null } } : {}),
         changes: previousModel ? modelDiff(previousModel, model) : [] };
+      series = touchedSeries(modelStep.changes, previousModel, model);
     }
     const edgesFrom = new Map();
     for (const edge of view.edges) if (edge.source?.kind === 'node') { if (!edgesFrom.has(edge.source.node_id)) edgesFrom.set(edge.source.node_id, []); edgesFrom.get(edge.source.node_id).push(edge); }
@@ -1905,17 +2067,22 @@ export async function replayConstruction(service, raw) {
     for (const node of [...diff.added, ...diff.changed]) for (const edge of edgesFrom.get(node.id) ?? []) if (edge.target.kind === 'anchor') {
       const kind = Object.entries(recordKinds).find(([, value]) => value === edge.target.anchor_kind)?.[0] ?? edge.target.anchor_kind;
       recordKeys.add(`${kind}:${edge.target.anchor_id}`);
+      if (kind === 'value_series') {
+        const held = findRecord(model, kind, edge.target.anchor_id); const point = parseValueSeriesPointPath(edge.target.path ?? '');
+        if (held) series.push([null, { ...held, points: point && held.points?.[point.index] ? [held.points[point.index]] : [] }]);
+      }
     }
-    for (const change of modelStep?.changes ?? []) for (const key of [...change.added, ...change.changed.map((item) => item.id)]) for (const kind of Object.keys(recordKinds)) recordKeys.add(`${kind}:${key}`);
+    for (const change of modelStep?.changes ?? []) for (const key of [...change.added, ...change.removed, ...change.changed.map((item) => item.id)]) for (const kind of Object.keys(recordKinds)) recordKeys.add(`${kind}:${key}`);
     const step = { revision: revision.revision_number, graphHash: revision.graph_hash, reason: view.graph.revision.reason ?? null, provenance: view.graph.revision.provenance ?? [],
       model: modelStep, counts: { nodesAdded: diff.added.length, nodesChanged: diff.changed.length, nodesRemoved: diff.removed.length, edgesAdded: diff.edgesAdded.length, edgesRemoved: diff.edgesRemoved },
       notes, prose, records: other.map((node) => ({ id: node.id, type: node.node_type, change: diff.before.has(node.id) ? 'changed' : 'added', holder: node.holder ?? null })),
       nodeIds: new Set([...[...diff.added, ...diff.changed, ...diff.removed].map((node) => node.id),
-        ...diff.edgesAdded.filter((edge) => edge.target?.kind === 'node' && edge.relation !== 'contains').map((edge) => edge.target.node_id)]), recordKeys };
+        ...diff.edgesAdded.filter((edge) => edge.target?.kind === 'node' && edge.relation !== 'contains').map((edge) => edge.target.node_id)]), recordKeys, series };
     if (!touches(step, input.focus)) { lastCompleted = position; continue; }
     const lines = [`\n## r${step.revision} · ${clip(oneLine(step.reason ?? '(no reason recorded)'), input.level === 'outline' ? 140 : 1_000)}`];
     if (modelStep) {
       lines.push(`model → r${modelStep.revision} (${modelHash.slice(0, 12)})${modelStep.reasons.length ? `: ${modelStep.reasons.map((entry) => `r${entry.revision} ${clip(oneLine(entry.reason ?? ''), input.level === 'outline' ? 120 : 800)}`).join(' | ')}` : ''}`);
+      if (modelStep.earlierRevisions) lines.push(`  ${modelStep.earlierRevisions.count} earlier: r${modelStep.earlierRevisions.first} to r${modelStep.earlierRevisions.last}, with their reasons in a replay of modelHash ${modelHash}`);
       if (modelStep.changes.length) lines.push(`  model changes: ${describeModelChanges(modelStep.changes, input.level)}`);
     }
     const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
@@ -1961,18 +2128,15 @@ export async function replayConstruction(service, raw) {
       const rest = step.records.filter((item) => !listed.has(item.id));
       if (rest.length) lines.push(`records: ${clip(rest.map((item) => `${item.change} ${item.id} (${item.type})`).join(', '), 1_500)}`);
     }
-    // Stop before a step that no longer fits, so the next page starts with it whole.
-    const stepText = lines.join('\n');
-    if (used + stepText.length + 1 > input.maxChars && steps.length > 0) { truncated = true; break; }
-    if (!emit(steps.length ? stepText : clip(stepText, input.maxChars - used - 1))) break;
+    if (!emitStep(lines.join('\n'), steps.length === 0)) break;
     steps.push(step); lastCompleted = position;
   }
   const nextOffset = lastCompleted + 1 < path.length ? lastCompleted + 1 : null;
   if (nextOffset !== null) emit(`\n… continue with offset ${nextOffset}`);
   return { schema: 'meaning-model-construction-replay/v1', kind: 'graph', level: input.level, graphId: head.graph.id, headGraphHash: head.graph_hash,
     revisionCount: path.length, branchPoints: lineage.branchPoints, otherHeads: lineage.otherHeads,
-    window: { offset: input.offset, limit: input.limit, nextOffset }, truncated,
-    ...(input.format === 'json' ? { steps: steps.map(({ nodeIds, recordKeys, ...step }) => step) } : { text: out.join('\n').trim() }) };
+    window: { offset: input.offset, limit: input.limit, nextOffset }, truncated: truncated || cut,
+    ...(input.format === 'json' ? { steps: steps.map(({ nodeIds, recordKeys, series, ...step }) => step) } : { text: out.join('\n').trim() }) };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2317,10 +2481,14 @@ async function importedModelHeads(service, fields) {
   return { modelHeadHashes: fields.modelHeadHashes, modelHeadsStored: held.every(Boolean) };
 }
 
+// An export returned inline could carry the report that the server adds to a reply (work-holds.mjs), up to 0.25.0. It is
+// no part of the history, and its checksum does not cover it.
+const withoutReport = ({ holds, ...history }) => (holds === undefined || holds?.schema === 'meaning-model-work-holds/v1' ? history : { holds, ...history });
+
 export async function importConstructionHistory(service, raw) {
   const input = historyImportSchema.parse(raw);
   if (input.sourcePath) return importHistoryFile(service, input);
-  const history = input.history;
+  const history = withoutReport(input.history);
   const { bundleSha256 } = history;
   // Nothing is expanded before the history's structure is known to be sound, models are expanded one at a time, and
   // nothing is stored before the checksum holds: one pass checks it (collecting the models' access scopes), a second
@@ -2358,7 +2526,7 @@ const historyFileMetadataSchema = z.object({
 async function importHistoryFile(service, input) {
   const file = await openHistoryFile(input.sourcePath);
   try {
-    const fields = file.fields;
+    const fields = withoutReport(file.fields);
     historyFileMetadataSchema.parse(fields);
     const { bundleSha256 } = fields;
     if (!/^[a-f0-9]{64}$/u.test(bundleSha256 ?? '')) throw new Error('A portable history file must include its bundleSha256 checksum.');

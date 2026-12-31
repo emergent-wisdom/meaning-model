@@ -4,6 +4,285 @@ User-facing changes to the Meaning Model engine, MCP package, and bundled
 artifacts. Released entries use package versions and UTC publication dates;
 unpublished work stays under Unreleased. This is not a development transcript.
 
+## 0.26.0 — 2026-12-31
+
+Install the matching 0.26.0 engine and MCP package together. The existing MCP tool list is unchanged. Earlier constructions retain their original records and hashes.
+
+### Checking earlier work
+
+- Run `meaning-model-mcp --check-model` on a frozen JSON export or request `integrity` in `life_model_inspect` for one stored model. The report separates broken references, differences worth reviewing and questions the record leaves open. It writes no changes.
+- On a construction export the command checks the bundle checksum, follows the model bound to the selected graph and can trace one copied starting value. It also flags disjoint dates under the same Event id and changes to a Cut with a recorded forecast outcome.
+- The checker distinguishes arithmetic tolerance from membership in an uncertainty interval. The guides explain when to revise a whole, change a part or reconsider the division.
+
+### What may look different
+
+- A second person or Thing whose name shortens to an id that is already taken gets an id of its own, with six characters added, instead of replacing the first. Ids already stored stay as they are.
+- Leaving out a cutoff, a reason, a role, a tag or who someone is when a record is written again no longer clears it. A new name for a person replaces the old one in their own line.
+- A copied starting value follows a correction to its original holder's point at the exact recorded time, provided the old value and tag still match the copy marker. A different holder's matching estimate cannot move it. Independently set uncertainty is preserved. Earlier copies with ambiguous origins are left alone.
+- A Cut that divides one answer of another still does so when it is estimated again. Pass `conditionedOn: null` to make it divide the whole.
+- A new roll with interventions can end otherwise than the same query did before, because one at its end is no longer lost and one in the middle no longer a step late. Rolls already stored stay as they are.
+- A person's state at a moment is the reading that covers that moment, and what the world holds comes before what someone else believes. Shifts are compared within one account and one level.
+- A reading sent again at the moment the replies show is kept as a second reading when that moment has four decimals or fewer, as with 2017.0121 for 2017.012100456621. Before, it replaced the first, but so did a reading a few seconds away. To replace a reading, give the moment as it was first sent.
+- Replies say in more places what they leave out, and the slots of a series plan carry their dates exactly as stored.
+- In a branch, the premise is shown as `assumed`. Its forecast has no outcome there.
+- A note that one record is sufficient closes a question for that record, not for the others the question lists.
+- The starting prompts, the guides and the open questions name only tools that the server offers, or say which are missing. Without `construction-archive`, some starting prompts are much shorter.
+- In the viewer, names are shown whole and as recorded, years before year 1 are written as BCE, and Events have the colour of their owner's curves.
+- A request sent before the upgrade and repeated after it under the same `requestId` can be answered as different in four cases: a prepared story chat, a trajectory explored without a seed, an answer to the review of areas that names a process, and supplied shares that name their remainder and sum to less than one. Send it with a new `requestId`. In two cases of the alien add-on it is stored a second time beside the first, and the search then has two heads: an import of worlds that hold an alias, and a builder task that had drawn the same word as another slot. Go on from the graph you have instead of repeating these.
+
+### The engine and the store
+
+- A graph revision that only turns 0 into -0, for example in a note's time or an interval, no longer makes the store impossible to open. A file that an earlier version has closed this way stays closed; `life-sim-engine --audit` names the revision.
+- If the engine is stopped during the very first write to a new state file, the next start opens the file instead of refusing it, also when an earlier version left it.
+- When two servers are started on the same new state file, the one whose first write is refused no longer deletes what the other has stored.
+- A deeply nested expression that the engine accepts no longer makes the store impossible to open. A store that an earlier version can no longer open for this reason opens again.
+- An intervention at the end of a roll is no longer lost when the duration and the step do not divide evenly in binary, as with 3.9 in steps of 0.1. One in the middle is no longer applied a step late. One whose step has another intervention that sets the same process is treated as before, and so is the whole roll where a law sets it in that step or the intervention fails there.
+- An observation at the very end of a roll is accepted for every duration and step, for example 0.9 in steps of 0.3.
+- `life-sim-engine --audit` works on a file that the engine refuses to open, and names the revision that does not match. It reports missing seals instead of filling them in first. `--reseal` still fills them in.
+- `life_trajectory_summarize` over a whole roll is no longer refused when the duration and the step do not divide evenly in binary, as with 3.9 in steps of 0.1.
+- The model bytes in `life_engine_status` are the bytes in the file, also before a restart.
+- A threshold law with `enabled: false` no longer stops a roll when its trigger cannot be worked out.
+- Rendering or exporting a graph with tens of thousands of nodes in one chain of `next` links no longer stops the engine.
+- `describe`, and with it the engine's part of `life_engine_status`, lists the relation kinds `realizes_forecast` and `about` and states the whole rule for `define`.
+- A decision profile gives each option the attraction and avoidance that its values, habits and motives come to, from the start. They were 0.5 for every option until the first step. Models compiled earlier stay as they are.
+- A call that the engine cannot read, such as one with a value nested more than 128 levels deep, is refused by itself. It used to end the session: every later call failed until the server was restarted.
+- A long session on a model with thousands of undescribed Events no longer ends with every model write refused, and thirty-two model writes at once are taken, as `life_engine_status` says.
+- The guides state the engine's real storage limits, how a store is opened and read, and that a gated law runs only in a step in which an occurrence activates it.
+- The descriptions of a thought's `data` and a realization's `parameters` say to write whole numbers beyond 2^53, such as the id of a post, as text.
+
+### Saved work and long sessions
+
+- Notes, reviews, passages, Events and other writes sent together to one graph no longer split it: each is added after the one before.
+- `life_saved_work_list` says when a model was written to after the graph it belongs to was last bound, with the hash and number of the newer revision.
+- `life_understanding_read` in its re-entry mode sorts notes by when they were written, newest first, and says how many of each kind it left out and how to read them.
+- A computer that sleeps or stalls for more than a minute during a call no longer makes the server stop a healthy engine.
+- `life_narrative_rebind` sent together with notes no longer splits the graph: it goes on from what was stored before it, or says that the graph is already bound. Where it cannot go on from it, for example because the new model no longer has a record that such a note is about, the graph keeps two heads as before, and the reply now says so and why.
+- When a `requestId` is used again with other content, the message says to send the correction with a new one, and carves, Events and passages no longer advise repeating a call whose notes are stored already.
+- After the engine has stopped, every reply says to restart the server and whether what was stored is kept.
+- When the results folder cannot be written, a write that was stored is answered as stored, with the reason why its whole result is not in a file, instead of with a file error.
+
+### Thoughts, reviews and history
+
+- A note linked to one answer of a Cut (`/answers/2`) or one level of an Event (`/levels/0`) now keeps to that answer or level when the graph is bound to a newer model, as notes on dated values do. If it has been taken out, the note stays on the Cut or the Event, and `life_narrative_rebind` lists it under `removedItemAnchors`.
+- Notes, reviews, memory entries and author records about records of another stored model are each linked to the record they name, also when two ids differ only in letters outside A-Z, and to the right part of a record or the right holder's value at a date. References already stored keep their ids and go on being used.
+- The notes, reviews and memory entries of two people whose names are not in Latin letters are kept under two roots, each under its own holder; before, the second person's notes were filed under the first one's name, and memory refused them. Roots already in a graph keep their ids and go on being used by their holders.
+- A holder can write notes and reviews for different audiences (`accessScopes`) in one graph, and an ordinary note after one about something private; both were refused with a message about a colliding node or a reused order. Where the holder's root is hidden from those scopes, the notes go under a second root, named in the reply.
+- `life_memory_record` and `life_story_author_record` store the `relation` and the `why` given for what an entry is about; before, every such link was stored as `about` without its reason. `life_memory_query` shows the reason with the link.
+- `life_understanding_record` can be sent again unchanged once the record it names is in the model. When the graph could not be bound to the newest revision of its model, the refusal says why; when it was, the reply names links that were dropped (`droppedModelAnchorEdgeIds`, `removedValuePointAnchors`, `removedItemAnchors`), as `life_narrative_rebind` does.
+- `life_model_inspect` with `ids` gives what each record refers to and what refers to it for all of them, not only for the first twelve, and lists each of those records once.
+- `life_model_inspect` keeps to `limit` when it lists the series of a model (`series: []`), as it does for every other lookup.
+- `life_construction_export` without a `destinationPath`, called first after a restart, returned a history that `life_construction_import` refused as altered. It now returns the history alone, and a history saved that way by an earlier version imports.
+- `life_construction_replay` with a `modelHash` skipped the revisions that `maxChars` left out of a page; `nextOffset` now leads to the first of them. A step that is longer than `maxChars` on its own is reported with `truncated`.
+- `life_construction_replay` names changes to dated values, dependencies and the parts of a process. Its `focus` on `process:<id>`, with or without `at`, finds the steps and notes that touched that process's values, and a focus on a record also finds the step that removed it.
+- A step of `life_construction_replay` that adopts more than 64 model revisions lists every reason that fits, and names the earlier revisions it leaves out (`earlierRevisions`), whose reasons a replay by `modelHash` gives.
+- `life_model_outline` lists each document with its own number of rendered passages and words, no longer with those of the whole graph, and does not count a chapter's heading as a passage.
+- `life_understanding_read` returns a note's data whole, also when that data has a field named `data`.
+- `life_memory_record` recognises an identical retry of an entry about a dated value, an answer of a Cut or a level of an Event after `life_narrative_rebind`, where it was refused as changed after capture.
+- `life_understanding_read` applies `holder`, `kinds` and the record, process or text in `focus` in the modes `skeleton` and `neighborhood` too, keeping the thoughts that lead to a match, and a skeleton follows the `textLimit` it is given.
+- A guide that names tools this server runs without says so in one line at its head, with the add-on that holds them and what to use here instead.
+- A holder's first note, and a reviewer's first review, can be about records of another stored model alone; until now it was refused as unconnected unless the holder already had a note in the graph.
+- `life_narrative_rebind` also moves a graph with nodes that only a link to the model ties to it: the link stays, names the model by its id and keeps the revision it was written about in its provenance (`remappedModelAnchors` in the reply). A link that starts at the older model is dropped like one that ends there, instead of stopping the rebind.
+- A link to a dated value that `life_narrative_revise` moves to another date stays there; the next `life_narrative_rebind` used to move it back to the first one.
+- A holder's first note or review about records of another stored model alone is also accepted in a graph whose other notes its access scopes hide.
+- `life_memory_record` no longer refuses an entry because of a holder's root, a reference or a neighbouring record that the context's access scopes hide.
+- `life_memory_record` recognises an identical retry of an entry linked to the model itself after `life_narrative_rebind`.
+- `life_memory_record` accepts a holder whose name is already in the graph with other punctuation or spacing, and files the entry under the same root.
+- `life_lens_place` holds the lens readings of two people whose names are not in Latin letters beneath two roots, each under its own holder; before, the second person's readings went beneath the first one's root. Readings placed by an earlier version stay where they are.
+- `life_story_author_record` no longer refuses a record because another audience already has a reference to the same record of another model.
+- `life_story_author_record` stores a record also when the story's author records so far belong to an audience that the caller's access scopes hide.
+- A note linked to one process of an Event (`/process_ids/0`) or to one part of an abstract, physical or encapsulation cut (`/children/1`) keeps to it when the graph is bound to a newer model. If the part has been taken out, the note stays on the record, and `life_narrative_rebind` lists it under `removedItemAnchors`.
+
+### People, Things and Events
+
+- Two people whose names shorten to the same id stay two people: the second gets an id of its own instead of replacing the first, and each is found by their name.
+- Two places or Things whose labels shorten to the same id stay two: the second gets an id of its own, and what happened in the first stays there.
+- An Event with a place can be moved, narrowed or widened, and a Thing given another end: its place and the positions in it take the new dates. An Event that reaches past the span of its place, or of someone standing in it, is recorded too.
+- An Event keeps its written description when it is recorded again, and a life keeps the label and description written for it when something is added to the person.
+- Several people who share their dates, such as a household, can be recorded again in one call instead of being refused because a binding "comes twice".
+- Recording a person again keeps the band, note and source of a value it only repeats; another value, or the same one with a tag, still replaces it.
+- One person's relationships with two people whose ids end alike, such as lancaster.henry and tudor.henry, stay two relationships with their own values.
+- Ages recorded on a person's life stay when the person is recorded again, and an age can be given in that call (values: {life: [[1840, 25]]}).
+- A question about causes keeps its evidence cutoff, its reason and what its reading rests on when it is given again to add a cause.
+- Someone named again in an Event without a role keeps the role they had there, and an Event recorded again without a tag keeps what it rests on first.
+- A relationship named by part of a name goes to the one person who fits, also when a place or a Thing bears that name.
+- In `life_events_record` a person or a Thing can be named by name or label in any alphabet, and a Thing by its label also when it was given an id of its own.
+- A place or Thing whose kind has the word human or person in it, such as a human settlement or a legal person, can be recorded again and used as a place, and is no longer asked for what a person's life needs.
+- A person recorded again by id with a new name takes it, in their own line and in their life's, and is found by it; a shorter form of their name changes nothing.
+- A Thing's kind given in one's own word is stored as given in any alphabet, such as "château" or "кафе".
+- `life_cause_record` reports the ranked causes of every question in the call, also when it asks more than 24.
+- The reply of `life_people_record` says how many more it left out when it names only the first ten.
+- `life_people_record` names in leftOut a label, meaning, unit, scale or states given for a process the person already has when it differs from what is stored, instead of dropping it silently.
+- `life_people_record` stores a who of any length it allows in any alphabet: a line too long for the engine is shortened, and stands whole in the description of the person's life.
+- The people check no longer takes a word of someone's name, such as Place, Work or Body, for one of the nine slow processes.
+- The note with the seed for a first write says to give the request an id of its own, so that one store can hold several models begun from it.
+
+### Values, series and Cuts
+
+- A value recorded in a series that names its source keeps that source. The tool's own mark is added beside it.
+- When two people hold different values of one process, the report no longer counts the difference between them as turns or jumps, and one person's account no longer hides an unexplained jump in the other's.
+- A second attempt at a carve that records no carve no longer hides the notes of the carve that stands. `life_understanding_read` shows them beside the notes of the attempt, until a new carve replaces both.
+- A `life_values_record` call that loads more than about 120,000 values returns its revision and report. It was stored before too, but answered with an error, so the caller never learned the revision's hash.
+- `life_values_query` and `life_model_questions` with a time also give the levels of the Events that cover the time asked for, where there are any. The short read of a moment says what is held throughout such an Event, not the value dated before it.
+- `life_carve_record` reports a part that sits under the carved whole only for now as "to file", with the `life_values_record` entry that makes it a part, instead of as already open.
+- `life_values_record` with process {bounds} or {scale} widens the bounds of a process the model already has, as the refusal of `life_events_record` advises. Narrower ones change nothing, so what is recorded stays within them.
+- When the value a process's initial value was copied from is recorded again, by `life_values_record` or by an Event or a person's record, the initial value follows it. One that has been set another way since stays as it is.
+- `life_series_plan` counts the finer readings already inside a long one, so the shares it gives are what the slots still open must average to. The long reading's own shares stand beside them as `readingShares`, and `cannotHold` says where the finer readings already take more than it allows.
+- `life_series_plan` by month labels every slot with its own month; February, May, August and November no longer carry the label of the month before.
+- After a values write, a whole or part with values below zero is named under `notCompared` instead of being reported as a contradiction or a remainder; a declared mean that its parts do not give is described as a mean.
+- The breadth check no longer asks what is in a remainder once a conditioned series divides it in every reading. An answer to it can be recorded as before.
+- `life_breadth_record` accepts the key of a group, remainder or carve whose id has a space in it, as the breadth check gives it.
+- `life_values_record` takes values for a process the model already has under any id, and `life_breadth_record` can name such a process. A new process still needs a plain id, and the message now says which characters it takes.
+- The `life_series_record` template that a carve of form cut gives back now writes the parts' keys the way a series takes them, for example well_being for well-being.
+- `life_values_query` with maxPoints 2 or 3 now says which of the first, last, lowest and highest values are shown and which did not fit.
+- In one `life_values_record` call, a process can be filed under a parent that a later entry of the same call opens.
+- Recording a series reading again keeps the levels, place, processes and participants that other tools wrote to its Event, and replaces only what the reading itself said.
+- When a reading that opens an answer of another series is given a label, steady or causes, which it has no Event to carry, the reply of `life_series_record` now names each of them under `notStored` and says why.
+- Readings of one series that lie less than a millionth of the time unit apart, such as seconds in a model counted in years, are now kept as separate readings. A moment written with five to seven decimals, as the replies show it, still stands for every moment that rounds to it. When a reading replaces a stored one whose dates differ only past the sixth decimal, the reply names the dates it replaced.
+- `life_series_record` now also corrects shares that miss one by less than a millionth, such as three of 0.3333333.
+- `life_series_plan` keeps the edges of existing readings, and of the life they sit in, exactly as they are stored, so a slot at such an edge is no longer refused when it is recorded. `life_series_record` takes a date that differs from another reading's edge by less than a millionth as that edge, where it would otherwise refuse the reading as partly overlapping.
+- Where a short reading lies across the edge of a month, quarter or year, the slots of `life_series_plan` end and begin where that reading does, so they can be recorded.
+- The lines about people in the reply of `life_passage_write` say what is held throughout an Event that covers the moment told, as the short read of a moment in `life_model_questions` does, not the value dated before it.
+- The initial value of a process also follows the value it was copied from when that date is told again by `life_passage_write`.
+
+### Open questions and reviews of the model
+
+- A note that says "sufficient here" about one record, for a question that only counts the model's processes, no longer stops `life_model_questions` and `life_revision_pass` from reading the questions. A note about the document root answers such a question for the whole model, as before.
+- A "sufficient here" note now also answers the questions about unweighed causes, missing places, undescribed Events and participants without a life when it is about the records they concern, and the question where your understanding is kept when it is about the document root.
+- A sufficient-here note about one record of a question that lists several (processes nothing moves, Events with no place, decisions not drawn, secondary people who share a question, and others) no longer closes it for the rest. A note about one of a person's processes with nothing in them now answers the question for that one.
+- Answered questions no longer use up the places of a kind that is asked a few at a time (stretches nobody read, causes nothing weighs, reworded questions), so the next open one is asked.
+- A model registered in this server process is no longer called one that was here before the round began when its first write is a carve; adding to it waits after 20 revisions with no area looked at, as documented, and not 10.
+- Shifts in a person's readings (the jumps and the question what caused them) are read within one account and between readings of the same level, and a person's state at a moment is what the world holds; another's belief about them stands there only where the world holds no reading of the question.
+- A person's state at a moment (`life_model_questions` with at, the scene context and the lines after a passage) gives the reading that covers the moment before a finer one that has ended.
+- A process given a subject (`life_values_record` process.subject) is counted as that person's in what the work holds, and is no longer asked about as a driver of the world that nobody opened.
+- `life_model_questions` no longer asks which Events move a person's age, so the processes it names under "no Event moves them" are those that need one.
+- Answers to the breadth check and the review of areas no longer count as concepts, in what the saved work holds and for the question what the Events are instances of, until something in the model realizes one.
+- When `life_breadth_record` refuses "modeled" for area:world, it says that no dependency, law or weighed cause is there and names only the tools that record them; when it refuses is unchanged.
+- `life_model_questions` with at also shows the state of each person named in focus.people, by id or by name, when no reading of theirs is recorded yet.
+- The review of areas counts a pair followed both ways whatever the ids of the two look like, and recognises a person who holds a number by id or by name, in any case; area:minds can then be answered as modeled.
+- `life_breadth_record` stores the process given with an answer to an area of the review, as it does for other candidates; one the model lacks is still accepted, and the reply now says that the answer is recorded without it.
+
+### Estimates, forecasts and the search through invented worlds
+
+- `life_model_ingest` with `replaceExisting` no longer rewrites the weights of a forecast whose outcome is recorded; the reply names it and says how to store the later estimate beside it.
+- Estimating a conditioned Cut again with `life_estimate_cut_shares` or `life_model_ingest` keeps the part it divides and says so; pass `conditionedOn: null` to make it divide the whole.
+- `life_future_fork` respects a conditional forecast: its probabilities carry where the answer it is conditioned on holds, and elsewhere the branches fork without them and say why.
+- With several accepted worlds in one model, `life_future_fork` places a premise in the world whose time it lies in, as `life_events_record` does, and extends only that world.
+- `life_alien_worlds_import` takes more than sixteen worlds (or eight with models) with their regimes, and the search accepts its next step afterwards.
+- `life_alien_worlds_import` classifies all the worlds a library may hold, also when that takes more than two hundred steps.
+- `life_estimate_cut_shares` no longer shows the estimator the earlier answer to the same question on the same Event, nor the weight of the answer a conditioned question divides.
+- `life_future_fork`, `life_future_list`, `life_future_load` and `life_future_compare` count every branch a forecast stage has when they give the unnamed mass, also when its answers were forked in separate calls, and the fork no longer says that only one answer is followed when the stage already holds another.
+- A scenario's `eventCount` counts every event of its counter, also when several fall in the same step of the run.
+- `life_estimation_response_submit` lists a contradicted observation under `strongerClaimConflicts` also when its stored time differs from the estimate's by a rounding step; `acknowledged` says whether the caller named it.
+- The alien add-on finds a listed target term that has a hyphen, an apostrophe or another sign, or is written in a script without spaces; a task or world that names one is marked as not target-blind, as the guide says.
+- `life_alien_worlds_import` takes a library whose export left out a world for naming many target terms.
+- The frozen form of a forecast (`meaning-model-forecast/v1`) may shorten long meanings to their first words, ending in `…`, so that it fits in the 1,024 bytes of a provenance entry; the guide names that limit, and a longer entry is refused with its Cut, its length and the way to shorten it.
+- `life_future_compare` counts the values, processes and series it does not show (`morePoints`, `moreProcesses`, `moreSeries`) and looks for what only some siblings follow among all of them; `life_future_load` counts the processes and series it leaves out (`moreValues`, `moreSeries`).
+- `life_future_compare` and the sibling questions of `life_future_load` measure each branch from its own trunk revision, and the comparison names the trunk of each branch when they differ.
+- Applies that are refused no longer add up to "Estimator receipt memory quota reached"; `life_model_ingest` without the needed distributions can be corrected under the same `requestId`.
+- `life_alien_task` gives each builder slot of a search a seed word that no other slot holds.
+- `merge` in the alien ontologies keeps a subject that was a member of one family and an alias of the other as a member.
+- `merge` in the alien ontologies folds relations that become identical, so two families that stand in the same relation to a third can be merged without removing one first.
+- `life_alien_worlds_import` keeps the classification of worlds recorded as aliases of a regime.
+- `life_estimate_cut_shares` and `life_model_ingest` adopt a reviewed `proposalId` also when `replaceExisting` is added at apply.
+- `life_estimate_cut_shares` and `life_model_ingest` say when the Cut in the way asks another question and advise an id of its own; a replaced question is named in `warnings`.
+- Values recorded with `life_process_estimation_record` keep the evidence type (forecast for a later time), holder and uncertainty of the provider's claim; records already stored stay as they are.
+- The provenance of a supplied distribution says when its own remainder was raised because the shares summed to less than one.
+- World runs with more than about 125,000 samples are no longer lost, neither while they run nor when their summary or their `peak` or `minimum` is taken.
+- `life_model_questions` inside a branch shows the answer the branch takes as `assumed`, no longer as the forecast's `outcome`.
+- The plan for an approved observation more than 30 time units ahead no longer says `ready`; it gives the reason and the steps that reach it.
+- `life_future_fork` accepts one more option for a decision stage that already has options, such as the waiting one it asks for, and `life_future_load` stops asking for a waiting option once the stage has one.
+- `life_estimate_cut_shares` and `life_model_ingest` name a question or boundary over 1,024 bytes before the estimate is asked for, and warn about it in a preview.
+- `life_estimate_cut_shares` warns, like `life_model_ingest`, when a Cut divides a part that carries under 0.05, and both see a small part of a part.
+- `life_narrative_alignment_audit` gives `recordsLeftOut` and a warning when the graph holds more records than the 60 it checks.
+
+### Texts and documents
+
+- Several texts can be saved into one folder: each keeps its own files, and a part whose file name is taken by another text gets the next free one. `life_passage_write` now names the files it removed, and a repeated call saves the text as it is now.
+- After a split or a merge only the text that is there now counts: the next passage is no longer held back as the start of a new stretch, and an Event told only by the old text is named as untold again.
+- When `life_passage_write` names a document but a part that lies in another, the reply now names the document the text went into and says so under `leftOut`. No empty document is made.
+- The counts of the text that `life_model_questions` gives for a saved work now follow a split passage into its parts.
+- `life_revision_check` now gives the number found of each kind under `counts`, whatever `limit` leaves out of the lists, and a revision pass states those numbers.
+- Closing a revision pass now names only the parts whose text changed. A part that moved or was renumbered counts as unchanged.
+- After an edit, the records that still quote a removed sentence are now also found when the sentence stood after a heading, a blank line or a closing quotation mark.
+- `life_narrative_save`, `saveTo`, the folder of a revision pass and the destination of a history export accept a folder reached through a symbolic link, such as `/tmp` on a Mac.
+- `life_narrative_edit` merges a passage that was moved from another part with its new neighbour.
+- `life_revision_check` now lists Events in which someone was added, left out or given another role, under `changed.participantsChanged`, with the passages, notes and later Events to review.
+- After the import of a text with Windows line ends, `life_document_import` no longer advises a split at blank lines, which is refused there. It points to a smaller `targetBytes` instead.
+- `after` in `life_passage_write` can now name a passage that came from a split; the new passage is placed right after it.
+- When the first passages of a new document are refused, `life_passage_write` no longer leaves an empty document in the saved work, except where the refusal names that document so that the author or the route can be recorded in it. The same call, put right, can be sent again with the same `requestId`.
+
+### Storytelling
+
+- A thought recorded with `life_story_author_record` about a record of the author's life now lets a stretch of the text begin, as a note of `life_understanding_record` does. Drafts, contexts and world records still do not count.
+- `life_story_chat_prepare` lists an undrawn decision under `openChoices` until its Event has ended, not only until it begins.
+- `life_story_release` opens every passage the author's render shows, also those joined by `next` links. Where such a chain runs through text the render does not show, the reply says which passages stay closed and how to open them.
+- In a graph with several stories, `life_story_world_record` and `life_story_scene_prepare` now go by the direction of the story they are asked about when they say that decisions were drawn after the director last held the world.
+- `life_story_author_record` counts only the links the caller sends against its limit of 128, so a telling process can follow a long text. A phase can cover at most 1,000 passages, and the message for a longer one says so.
+- `life_story_chat_prepare` puts a person's recorded values before those with only a starting value, gives `valuesOmitted`, `innerOmitted` and `courseOmitted` where something is left out, and shows what a process holds throughout an Event at any time inside that Event.
+- `life_story_direct` without findings always reads the newest head of the graph you name, whatever its request id has recorded before, and gives that graph's `graphHash`, with `advancedFrom` when it differs from the one you named.
+- Where the points of a life are in the model's own time, `life_story_trajectory_explore` warns about a missing beginning only when the first point comes after the person's birth in the model, also before year zero. Points counted from birth are compared with 0 as before.
+- Story chat calls a person by the name `life_people_record` stored, or by the lead of the line that says who they are where it reads as a name ("Ana Berg, a nurse"; in a script without capitals, only where the line goes on after it). A name made from the id is used only where the model holds none.
+- The `life_series_record` calls that `life_story_life_trends` prepares no longer share a series id between two people. With more than six people to follow, the reply says how many there are and names those without a prepared call (`development.withoutCall`).
+- `life_story_chat_prepare` with `recent: 0` returns no earlier turns.
+- `life_story_chat_prepare` takes a process as how someone speaks only where a word such as speech, voice or dialect begins, so an addiction or unpaid invoices are values again, and a person without a process for their speech is asked about.
+- In `life_story_chat_prepare` a character's packet also hides later years written with a minus sign, in a model that has times before year zero.
+- The record that `life_story_trajectory_explore` stores now gives `sampling.source` as `request_derived` where no seed was given, as the reply already did.
+- The question about a route without a shock now says whether the model's shocks for each person are earlier, later, at other times, or not there at all.
+- The question about a person's development now says that nothing about them is followed over time as shares, and that dated values are not counted there.
+- The description of `life_story_revision_diagnose` and the modeling protocol now say that it names the first insufficient layer in the order model, cut, trajectory, then rendering, as it always did.
+- After a route `life_story_world_record` points to the scene tools only where the server offers them; otherwise it says to write the parts with `life_passage_write`.
+
+### The viewer
+
+- In the viewer a process belongs to the person or thing its record names, so **Showing … ✕** keeps all of their processes. Before, a first name decided, and many processes were shown under someone else or under nobody.
+- In the time views an Event longer than 30 years is named by the years its dates fall in, as in the Chart: August 1983 to mid-2026 reads "1983 – 2026" (was "1984 – 2027"). The Space view names the same month as the time views, and years before 1 CE as BCE.
+- In the Graph a note about a dated value of a process is linked to that process, instead of to a red mark saying the record is absent.
+- **Read full story** shows all of a document that is kept whole in its root: only its opening heading gives way to the title, where every first-level heading did. A line directly under a heading is shown as a paragraph, not as part of the heading.
+- The colour key under the title holds for Events and decisions too: they are drawn in the colour of their owner's curves. Before, a person's Events could have the colour that the key gives to someone else.
+- The address keeps the Event chosen under **Parts of** and the choice of Globe or Map while Processes, Tree or Terrain is shown, so the Chart and Space open with them, also from a view the model chose.
+- When the viewer refreshes for a new revision, the Chart keeps the scale chosen under **Ranked for**, also in the control, and the parts across its top no longer appear a second time among the Events.
+- The caption under the time views also follows **Focus** and the level of detail: it names only an Event they show. Before, with Focus on one life, it could name an Event of another.
+- Before year 1 the clock, the axis, an Event's dates, the card of a chosen view, the Chart and Space name one and the same year, the one the date falls in, and write it as BCE: 2 September 44 BCE is "44 BCE" (the clock said "September 45", the axis "-44", the Chart "43 BCE").
+- The details of a position in Space give its coordinates and its uncertainty with up to six decimals: a standard deviation of 0.002 degrees reads "± 0.002" (was "± 0"). A place that motion has carried along x, y and z keeps two.
+- Choosing another model under **Model** also keeps the text on or off, big names, every row, the world above or below, the smoothing and the legend. Before, these six went back to their defaults.
+- Names with a full stop in them, such as "Mt. Gox halts withdrawals", "Dr. Grey opens the clinic" or "St. Helena", are shown whole in the card of a chosen view, beside highlighted Events and in Space's list of places. Before, they were cut to "Mt", "Dr" and "St".
+- Where two people share a first name, a link or a reload opens the life that was open, not the first one with that name, and the Tree and the time button give the whole name ("Joseph Clement's life"). So does a name that begins with a title ("Mrs Dalloway's life"). Older links open what they opened. The exception is a link with a word that 0.25.0 made from an id, where somebody else's name begins with that word.
+- The viewer shows a person's name as `life_people_record` stored it, whatever its script or length ("Лев Толстой", "李白", "Ludwig Mies van der Rohe"), and any other record's name when it begins with a capital letter of any alphabet ("Øystein Dahl"). Before, such names were made up from the id. A person who was in the model before that tool named them is shown so where their life is called after them ("Ana's life").
+- The viewer opens models with more than about 120,000 dated values. Before, making or opening the view of one failed with "Maximum call stack size exceeded".
+- In the Chart, a part that is not stacked because it has a single dated value says so ("one dated value, so no line"; it said "no dated values"), and the guide's count of processes without dated values leaves such processes out.
+- The short piece of text beside a search result shows the match also in texts with many "…", ligatures or fractions, and in Korean. Before, it could show another part of the text, or nothing.
+- Typed into search, "30,000 to 10,000 years ago", "between 30,000 and 10,000 years ago" and "10-20 thousand years ago" open the stretch they name. Before, the first number was taken for a calendar year.
+- In the reading panel, italics and bold also hold over a line that the source wraps, as in "_The Times / of London_", and stars with spaces around them, as in "2 * 3 * 4" or a scene break "* * *", are shown as they are.
+- The search and the cards call a process without a curve by the name recorded with it ("Price of grain"), where they showed its id as words ("town p17"). A stored position is called by who or what stands there and in which Event ("Where Ada Lovelace is: …"). A name set in `viewer.json` still comes first.
+
+### Reading a model back
+
+- A long reason, label or title with an emoji or another rare character where the tool shortens it no longer ends the session. Shortened texts end on a whole character, and half of a character in a given text is stored as the replacement character.
+- Reading a series counts its current readings only. Withdrawn ones are listed apart under `withdrawn`, with their stretch and reason, and a reading withdrawn for its wrong dates can be recorded again with dates that overlap the old ones.
+- `life_series_record` records a `why` of up to 2,000 characters in any script; one over about 1,000 Latin or 500 Cyrillic letters used to refuse the whole call. A question longer than the engine's 1,024 bytes is refused with the field, its length and the limit named.
+- `life_model_questions` no longer names a process outside the given access scopes through the record an answer of a Cut stands for. The answer and its share are shown without the link.
+
+### Guides, commands and scripts
+
+- `compact-snapshot.mjs` refuses the snapshot's own folder however its path is written. Through a link or in other letter case it used to overwrite the original. The sizes it reports are now in bytes.
+- The open questions about a model name only tools that the server offers. With the default tools they used to point to some that come with add-ons, such as `life_meaning_query` and `life_series_plan`.
+- The first reply of `life_memory_start` names only tools that the server has. Without the add-on `construction-archive` it used to name two that were missing.
+- The starting prompts lead through tools the server has. With `estimation` alone, `life_general_modeling_start` gives the core text and the estimation tools; the storytelling and alien prompts say in one line which of the tools they name are missing, and with which add-on they come.
+- The next step in a reply of `life_process_estimate` names `life_estimation_response_submit`, the tool that takes the claims, and no longer a name that does not exist.
+- The scripts for the six forms, the release export, the npm package, the progressive-authoring example and the import of two Books also run when they are started through a link. They used to end without a word and with exit code 0.
+- The guides say which add-on brings the world, candidate and trajectory tools (`legacy-world`) and the other low-level tools that the default core leaves out. They used to read as if every server had them.
+- The link in the README on picking up earlier work leads to its section again.
+- The guides give the right numbers for the records a model may hold (2,000,000), the collections of the Meaning Model layer (seventeen) and the PDFs of the release (four), and say which narrative tools the default core has.
+- When a passage has no link to an Event, a refused edit and `life_revision_check` name a tool the server has: `life_narrative_edit` in the default core, the grounding tools with `construction-archive`.
+
+### Known and not repaired
+
+- A roll whose duration is a whole number of steps can take one step too many: 2.1 in steps of 0.7 takes four.
+- A law that fires once, on crossing a threshold, does not fire when the crossing falls on the last step of an accepted roll. In the example `alien-search-loneliness` two planned events never happen for this reason.
+- A world rolled back in time keeps a value observed later.
+
+Repairing these would change rolls that are already stored, or the format of a query, so they wait for a later version.
+
 ## 0.25.0 — 2026-12-20
 
 - Install the matching 0.25.0 engine and MCP package together. The viewer opens existing constructions and snapshots without a data migration.
@@ -17,7 +296,7 @@ unpublished work stays under Unreleased. This is not a development transcript.
 
 - Install the matching engine and MCP package together. The server opens with 27 tools. Use the same add-ons as before for an existing construction.
 - The paper now follows the December Market Mind forecast through a change in the evidence. The separate research edition keeps the issued forecast alongside the later assessment.
-- Astra 6.3 at Persistent effort wrote the fourth *Book of Conditions* in one turn on a development build of 0.23. The paper describes the writer’s own corrections to the 92,989-word draft and the three tool defects the run exposed. The separate construction corrects the event references and preserves the prose.
+- Astra 6.3 at Persistent effort wrote the fourth *Book of Conditions* in one session on a development build of 0.23. The paper describes the writer’s own corrections to the 92,989-word draft and the three tool defects the run exposed. The separate construction corrects the event references and preserves the prose.
 - The question replay script now finds the model at the exported graph head when the last edits are deltas. The source distribution includes the script, its tests and the replay guide.
 - The native installer check now enables `construction-archive` for its engine status call. With the default tools, use `life_saved_work_list` to check persistence. The installation guides list the add-ons for memory, feedback, replay and estimation.
 - Links to the manuscript now open the reader in the requested side or full view. Closing the reader removes the reading setting from the link.

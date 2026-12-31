@@ -72,6 +72,21 @@ test('the card names highlights in the reader\'s words: a moment\'s first senten
   assert.equal(highlightName(opened, { record: 'event_relation:r1' }), 'The bounded trial passes → How does Babbage anticipate the fate of his life\'s work?, 1851');
 });
 
+test('a moment is not named by the scrap before the stop of an abbreviation, an initial or a number, in the card or in the scene', async () => {
+  const { sentenceEnd } = await import('../viewer/public/common.js');
+  const line = (from) => source.split('\n').find((item) => item.startsWith(from)), scene = { sentenceEnd };
+  vm.createContext(scene); vm.runInContext(`${line('const clip =')}\n${line('const markName =')}\nthis.markName = markName;`, scene);
+  const named = (label) => { const card = highlightName({ timeUnit: 'year', events: [{ id: 'e', label }] }, { record: 'event:e' }); assert.equal(scene.markName(label), card, 'the scene names it as the card does'); return card; };
+  for (const whole of ['Mt. Gox halts withdrawals', 'St. Petersburg is founded', 'Dr. Grey opens the clinic', 'J. S. Bach moves to Leipzig', 'The U.S. enters the war', 'The U.S. Navy arrives', 'Brown v. Board of Education',
+    'No. 7 opens on Broad Street', 'The Jan. 6 hearings begin', 'Smith & Co. closes', 'Yahoo! buys Tumblr', '3. The harvest fails', 'George W. Bush moves in', 'Dr. No leaves', 'Dr. He speaks', 'The People vs. The Mill', 'Hale v. The Crown',
+    'the wedding of Mr. and Mrs. Grey', 'the U.S. and Japan sign the treaty', 'After the war J. M. Keynes returns to Cambridge', 'The company J. P. Morgan founds grows', 'The mill opens c. 1850', 'A quarto for 4s. 6d. in cloth']) assert.equal(named(whole), whole);
+  for (const [label, first] of [['The storm breaks. Nobody sleeps that night.', 'The storm breaks'], ['It rains. The roof gives way.', 'It rains'], ['Mrs. Royle signs. The mill is hers.', 'Mrs. Royle signs'], ['Ada goes to Rome. He stays.', 'Ada goes to Rome'],
+    ['World War I. Germany declares war on Russia.', 'World War I'], ['Ward B. Twenty beds.', 'Ward B'], ['Elizabeth I. She reigns alone.', 'Elizabeth I'], ['They move to Baker St. The house is cold.', 'They move to Baker St'], ['He leaves the U.S. The war goes on.', 'He leaves the U.S'],
+    ['The bank fails in 1846. Nobody is paid.', 'The bank fails in 1846'], ['Is it over? No. It begins.', 'Is it over'],
+    ["They dine at Whitworth's. Babbage talks.", "They dine at Whitworth's"], ['They dine at Coutts’s. Ada pays.', 'They dine at Coutts’s'], ["She says she can't. Lunn insists.", "She says she can't"], ["They dine at Whitworth's. 20 men wait.", "They dine at Whitworth's"], ['The wall is 3 m. Nobody climbs it.', 'The wall is 3 m'],
+    ['World War I. J. M. Keynes resigns.', 'World War I'], ['they wait in ward b. the beds are full', 'they wait in ward b'], ['the storm breaks. nobody sleeps', 'the storm breaks'], ['Mt. Gox closes.', 'Mt. Gox closes']]) assert.equal(named(label), first);
+});
+
 test('the time view narrows to the model\'s choice, ends links on the readings they move, and names what it highlights', () => {
   assert.match(source, /const chosenView = \(data\.views \?\? \[\]\)\.find\(\(view\) => view\.id === params\.get\('chosen'\)\)/u);
   assert.match(source, /if \(opt\.curation\?\.rows && opt\.onlyChanging && !opt\.rowsFallback\) return opt\.curation\.row\(row\);/u);

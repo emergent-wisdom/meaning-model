@@ -298,3 +298,21 @@ test('a measure has no value before its first sample and every unit can format t
   assert.deepEqual([valueAt(points, 2), valueAt(points, 3), valueAt(points, 4), valueAt(points, 5)], [3, 4, 5, null], 'the last value is not held after its sample');
   assert.equal(format({ measure: { unit: '0-10' } }, 0), '0.0 of 10', 'a recorded zero is a value');
 });
+
+test('the caption names only an Event that Focus and the chosen detail show', () => {
+  const text = {}, elements = { fill: { style: {} }, reader: { hidden: true } };
+  const thread = (id, t, label) => ({ userData: { t, event: { id, label }, touched: [] } });
+  const context = { opt: { mode: 'story', show: new Set(['threads']), detailProjection: { eventIds: new Set(['zoe.life', 'zoe.leaves']) } }, building: () => false, bornAt: () => 0,
+    atEnd: false, playing: false, now: 1850, tau: 0, F: { a: 1840, b: 1850 }, T1: 1850, calendarTime: true, rows: [], groupLabels: [],
+    threads: [thread('zoe.leaves', 1842, 'Zoe leaves home'), thread('adam.bank', 1846, 'Adam\'s bank fails')], decisions: [], lenses: [], notes: [], mind: {}, sweep: { position: {} }, xOf: Number, fracOf: () => 1,
+    inView: () => true, isStory: () => true, month: String, momentText: String, partsNow: () => [], storyParts: [], hasStory: false, clip: (value) => value.trim(),
+    document: { getElementById: (id) => elements[id] }, setText: (id, value) => { text[id] = value; },
+    captionBox: { hidden: false }, showStats() {}, applyTerrain() {}, drawNotes() {}, drawArcs() {}, syncStrip() {}, syncBigNames() {} };
+  vm.createContext(context); vm.runInContext([functionSource('syncSeriesCaptions'), functionSource('apply')].join('\n'), context);
+  context.apply();
+  assert.equal(`${text.kind} · ${text.text}`, '1842 · Zoe leaves home');
+  context.opt.detailProjection = { eventIds: new Set(['zoe.life']) }; context.apply();
+  assert.equal(text.text, ''); assert.equal(context.captionBox.hidden, true, 'nothing shown at this moment leaves nothing to caption');
+  context.opt.detailProjection = null; context.apply();
+  assert.equal(text.text, 'Adam\'s bank fails', 'without Focus the latest Event is named');
+});

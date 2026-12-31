@@ -1,14 +1,16 @@
-import { resolveAppendHead } from './graph-head.mjs';
+import { inTurn, resolveAppendHead } from './graph-head.mjs';
 import { createHash } from 'node:crypto';
 import * as z from 'zod/v4';
 import { authorModelSchema, authorModelSourceIds, validateAuthorModelSources } from './storytelling-author-model.mjs';
 import { trajectoryExploreSchema, trajectoryReviseSchema, prepareTrajectoryExplore, reviseTrajectory } from './storytelling-trajectories.mjs';
-import { externalRecordNode, isExternalTarget, linkRelations, recordAnchorEndpoint, targetSchema } from './construction-record.mjs';
+import { externalRecordNode, isExternalTarget, knownModelReferences, linkRelations, recordAnchorEndpoint, targetSchema } from './construction-record.mjs';
 import { constructionRecordInstructions } from './construction-principles.mjs';
 import { disclosureInstructions } from './storytelling-disclosure.mjs';
 import { prepareDocumentProcess } from './document-processes.mjs';
 import { projectNarrativeDocument } from './document-projection.mjs';
 import { minOf } from './arrays.mjs';
+import { birthOfLife } from './process-root.mjs';
+import { unitOf } from './development-gaps.mjs';
 
 const id = z.string().trim().min(1).max(256);
 const prose = z.string().min(1).max(64_000).refine((text) => text.trim().length > 0, 'Authored text must not be blank.');
@@ -54,8 +56,8 @@ When a scene contains independently changeable beats, images, exchanges or parag
 life_story_trajectory_explore and life_story_trajectory_revise persist their numerical results directly; revise reads an existing graph record and preserves its predecessor. Then record your keep/revise/discard assessment with life_story_author_record. A promising character should usually receive the smallest useful repair, preserving identity and unaffected points. Keep proposals distinct from accepted model facts. Store scene drafts before review, including rejected alternatives; scene_commit stores the reviewed story text. Record purpose-review outcomes and deliberate suspense/disclosure processes in the graph. After narrative revision, update the graph and export the rendered text again; never patch the exported manuscript independently. Tool validation checks structure and references, not whether every unwritten thought was recorded or every literary judgment is correct.
 Record as you write, not only at milestones: ideas for later scenes, predictions, questions, decisions, references back and voice or phrasing choices (why a line sounds like its speaker) are life_story_author_record kinds idea, prediction, question, decision, reference and voice. Link each to the passages it concerns and, with about, to the model records it concerns (event:, cut:, process:, referent:), so a later agent sees the thought beside its subject. Record every outside review, from a blind reader, another model, an estimator or a person, with life_review_record under its actual reviewer, and link the changes that answer it with answers. Give every Event that carries a Cut a description; scene preparation blocks commits until it has one. ${disclosureInstructions} ${constructionRecordInstructions}`;
 
-function bounded(value) {
-  if (Buffer.byteLength(JSON.stringify(value)) > 512 * 1024) throw new Error('Author record exceeds 512 KiB.');
+function bounded(value, why = '') {
+  if (Buffer.byteLength(JSON.stringify(value)) > 512 * 1024) throw new Error(`Author record exceeds 512 KiB.${why}`);
 }
 export async function readAuthorGraph(service, record) {
   const view = await service.queryNarrativeGraph({ graphHash: record.graphHash,
@@ -77,6 +79,8 @@ export async function prepareAuthorRecord(service, raw) {
   const view = await readAuthorGraph(service, input);
   const authorModel = input.kind === 'author_model' ? authorModelSchema.parse(input.data) : null;
   let scopeBasisIds = [];
+  // The passages a telling process covers are linked for the caller, however many there are; the limit is for what the caller sends.
+  let tellingLinks = 0;
   if (input.data?.schema === 'meaning-model-document-process/v1') {
     if (input.data.documentId !== input.storyRootId) throw new Error('The document process must belong to this story root.');
     const projection = await projectNarrativeDocument(service, { graphHash: input.graphHash,
@@ -87,6 +91,7 @@ export async function prepareAuthorRecord(service, raw) {
     for (const targetNodeId of process.targetIds) {
       if (!input.links.some((link) => link.relation === 'about' && link.targetNodeId === targetNodeId)) {
         input.links.push({ relation: 'about', targetNodeId });
+        tellingLinks++;
       }
     }
   }
@@ -99,21 +104,28 @@ export async function prepareAuthorRecord(service, raw) {
       }
     }
   }
-  if (input.links.length > 128) throw new Error('Author record links and cited evidence exceed 128 targets.');
-  bounded(input);
-  const rootId = `story.understanding.${createHash('sha256').update(input.storyRootId).digest('hex').slice(0, 24)}`;
-  const root = view.nodes.find((node) => node.id === rootId);
+  if (input.links.length - tellingLinks > 128) throw new Error('Author record links and cited evidence exceed 128 targets.');
+  bounded(input, tellingLinks ? ` This telling process links ${tellingLinks} records, the passages it covers among them: divide it into several telling processes.` : '');
+  const firstRootId = `story.understanding.${createHash('sha256').update(input.storyRootId).digest('hex').slice(0, 24)}`;
+  // The reading-order basis can mention passages outside the selected spans.
+  // Their visibility constrains the record without making them semantic links.
+  const linked = [input.storyRootId, ...scopeBasisIds, ...input.links.map((link) => link.targetNodeId), ...input.about.filter((target) => target.nodeId).map((target) => target.nodeId)];
+  const nodesById = new Map(view.nodes.map((node) => [node.id, node]));
+  const shared = (scopes, id) => (nodesById.get(id)?.access_scopes?.length ? scopes.filter((scope) => nodesById.get(id).access_scopes.includes(scope)) : scopes);
+  // The first root of this story's records, or the one another audience has beside it: the first of those these scopes
+  // see whose audience can also see what the record links.
+  const roots = view.nodes.filter((node) => node.id === firstRootId || (node.node_type === 'understanding_process_root' && node.subject === input.storyRootId && node.id.startsWith(`${firstRootId}.`)))
+    .sort((left, right) => Number(right.id === firstRootId) - Number(left.id === firstRootId));
+  const audience = linked.reduce(shared, input.accessScopes);
+  const root = roots.find((node) => shared(audience, node.id).length) ?? roots[0];
+  const rootId = root?.id ?? firstRootId;
   if (root && (root.node_type !== 'understanding_process_root' || root.subject !== input.storyRootId
     || root.render !== 'exclude' || root.training !== 'exclude')) throw new Error('Author understanding root has incompatible semantics.');
   if (input.nodeId === rootId || view.nodes.some((node) => node.id === input.nodeId)) throw new Error('Author record already exists; use a new node ID for an explicit revision.');
-  // The reading-order basis can mention passages outside the selected spans.
-  // Their visibility constrains the record without making them semantic links.
-  const targets = [...new Set([input.storyRootId, ...scopeBasisIds, ...input.links.map((link) => link.targetNodeId), ...input.about.filter((target) => target.nodeId).map((target) => target.nodeId), ...(root ? [rootId] : [])])];
   let scopes = [...new Set(input.accessScopes)].sort();
-  for (const targetId of targets) {
-    const target = view.nodes.find((node) => node.id === targetId);
-    if (!target) throw new Error(`Author record target is unknown or inaccessible: ${targetId}.`);
-    if (target.access_scopes?.length) scopes = scopes.filter((scope) => target.access_scopes.includes(scope));
+  for (const targetId of new Set([...linked, ...(root ? [rootId] : [])])) {
+    if (!nodesById.has(targetId)) throw new Error(`Author record target is unknown or inaccessible: ${targetId}.`);
+    scopes = shared(scopes, targetId);
   }
   if (!scopes.length) throw new Error('Author record and targets require a common explicit access scope.');
   // The authoring clock follows graph revisions. Containment order is separate:
@@ -149,7 +161,7 @@ export async function prepareAuthorRecord(service, raw) {
   }
 
   // Records of other models (an author's life, a concept definition) are held by reference nodes under this root.
-  const knownReferences = new Set(view.nodes.filter((node) => node.node_type === 'model_reference').map((node) => node.id));
+  const knownReferences = knownModelReferences(view);
   const externalIds = {}; const externalNodes = []; const externalEdges = [];
   for (const [index, target] of input.about.entries()) {
     if (!isExternalTarget(target, graphModelHash)) continue;
@@ -173,11 +185,14 @@ export async function prepareAuthorRecord(service, raw) {
   const edges = [edge('placement', rootId, input.nodeId, 'structural', 'contains', { order: placementOrder }),
     edge('story', input.nodeId, input.storyRootId, 'semantic', 'about'),
     ...input.links.map((link, index) => edge(`link.${index}`, input.nodeId, link.targetNodeId, 'semantic', link.relation)),
-    ...input.about.map((target, index) => (isExternalTarget(target, graphModelHash)
-      ? edge(`about.${index}`, input.nodeId, externalIds[index], 'semantic', 'about')
+    ...input.about.map((target, index) => {
+      const relation = target.relation ?? 'about'; const why = target.why ? { explanation: target.why } : {};
+      return isExternalTarget(target, graphModelHash)
+      ? edge(`about.${index}`, input.nodeId, externalIds[index], 'semantic', relation, why)
       : target.record
-      ? { id: `${input.nodeId}.about.${index}`, source: endpoint(input.nodeId), target: recordAnchorEndpoint(bound.model, target, `Author record ${input.nodeId}`, bound.modelHash), family: 'grounding', relation: 'about', access_scopes: scopes, provenance }
-      : edge(`about.${index}`, input.nodeId, target.nodeId, 'semantic', 'about')))];
+      ? { id: `${input.nodeId}.about.${index}`, source: endpoint(input.nodeId), target: recordAnchorEndpoint(bound.model, target, `Author record ${input.nodeId}`, bound.modelHash), family: 'grounding', relation, ...why, access_scopes: scopes, provenance }
+      : edge(`about.${index}`, input.nodeId, target.nodeId, 'semantic', relation, why);
+    })];
   return { input, narrativeBatch: { schema: 'life-sim-rust-narrative-batch/v1', previous_graph_hash: input.graphHash,
       reason: `Record ${input.kind} ${input.nodeId}.`, provenance,
       add_roots: root ? [] : [rootId], add_nodes: [...nodes, ...externalNodes], add_edges: [...edges, ...externalEdges] },
@@ -185,13 +200,17 @@ export async function prepareAuthorRecord(service, raw) {
       understandingNode: reflection, graphMutation: true, worldMutation: false, semanticVerification: false } };
 }
 
-export async function storeAuthorRecord(service, raw) {
+export function storeAuthorRecord(service, raw) {
+  return inTurn(service, raw?.graphHash, () => writeAuthorRecord(service, raw));
+}
+
+async function writeAuthorRecord(service, raw) {
   const head = await resolveAppendHead(service, raw?.graphHash, raw?.requestId, raw?.exactRevision === true);
   const { input, narrativeBatch, receipt } = await prepareAuthorRecord(service, { ...raw, graphHash: head.graphHash });
   let stored;
   try {
     stored = await service.applyNarrativeBatch({ requestId: input.requestId,
-      previousGraphHash: input.graphHash, narrativeBatch });
+      previousGraphHash: input.graphHash, narrativeBatch, appendScopes: narrativeBatch.add_nodes[0].access_scopes, keepOrders: true });
   } catch (error) {
     const placement = narrativeBatch.add_edges[0];
     if (error?.code === 'invalid_request' && error?.operation === 'apply_narrative_batch'
@@ -200,7 +219,22 @@ export async function storeAuthorRecord(service, raw) {
     }
     throw error;
   }
-  return { ...stored, ...receipt, ...(head.advancedFrom ? { advancedFrom: head.advancedFrom } : {}) };
+  return { ...stored, ...receipt, understandingRootId: stored.ownIds?.[receipt.understandingRootId] ?? receipt.understandingRootId,
+    ...(head.advancedFrom ? { advancedFrom: head.advancedFrom } : {}) };
+}
+
+// Where a life's points begin: its birth in the model, where they are in the model's own time; otherwise 0, as for
+// points counted from birth.
+async function lifeBegins(service, record, { subjectId, timeUnit }, earliest) {
+  if (/birth|age/iu.test(timeUnit)) return 0;
+  try {
+    const { graph } = await readAuthorGraph(service, record);
+    const { model } = await service.inspectModel({ modelHash: graph.source?.model_hash ?? graph.source_snapshot.model_hash, includeDefinition: true });
+    const lifeId = model.meaning_model.referents.find((referent) => referent.id === subjectId).lifecycle_event_id;
+    const born = birthOfLife(model.meaning_model.events.find((event) => event.id === lifeId));
+    const same = timeUnit === model.time_unit || (unitOf(timeUnit) && unitOf(timeUnit) === unitOf(model.time_unit));
+    return same && Number.isFinite(born) && earliest >= born ? born : 0;
+  } catch { return 0; }
 }
 
 export async function exploreStoredTrajectory(service, raw) {
@@ -210,16 +244,17 @@ export async function exploreStoredTrajectory(service, raw) {
   const seed = input.exploration.seed ?? createHash('sha256').update(JSON.stringify([
     'story-trajectory-request/v1', input.record.graphHash, input.record.requestId, input.record.nodeId,
   ])).digest('hex');
-  const task = prepareTrajectoryExplore({ ...input.exploration, seed });
+  const seedSource = input.exploration.seed === null ? 'request_derived' : 'caller_supplied';
+  const task = prepareTrajectoryExplore({ ...input.exploration, seed }, { seedSource });
   const receipt = await storeAuthorRecord(service, { ...input.record, kind: 'candidate',
     text: 'Numerical trajectory alternatives, unaccepted and awaiting authored assessment.', data: task });
   // A life-trends dossier later requires numerical points from lifeBeginning; say so now, before the
   // candidates are assessed, repaired and adopted.
   const earliest = minOf(task.baseline.points.map((point) => point.at));
-  const warnings = task.definition.targetKind === 'life' && earliest > 0
+  const warnings = task.definition.targetKind === 'life' && earliest !== 0 && earliest > await lifeBegins(service, { ...input.record, graphHash: receipt.graphHash }, task.definition, earliest)
     ? [`The earliest life point is at ${earliest} (${task.definition.timeUnit}). A life-trends dossier requires numerical points from its lifeBeginning: that may be this point only if it is the earliest established phase of an unknown origin; if the dossier starts at birth, life_story_life_trends will reject this candidate. In that case add a point at lifeBeginning now, fixing any axis that does not yet apply at a stated conventional value. Points are sampled independently, so re-exploring with the same seed and one added point leaves every other point's values unchanged.`]
     : [];
-  return { ...task, ...receipt, warnings, seedSource: input.exploration.seed === null ? 'request_derived' : 'caller_supplied',
+  return { ...task, ...receipt, warnings, seedSource,
     nextStep: 'Assess the stored candidates through life_story_author_record, linked about this record. Keep, locally revise, or discard; no automatic acceptance.' };
 }
 

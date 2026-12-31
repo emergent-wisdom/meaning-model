@@ -98,11 +98,27 @@ test('Jev typed batch becomes reviewed canonical graph estimates without changin
   await assert.rejects(estimate(input(world, { context: 'A different observation.' })), /bound to different inputs/);
 });
 
+test('a provider\'s value for a later time is recorded as the forecast its claim is, with holder and uncertainty', async (t) => {
+  const { service, world, graph } = await fixture(t);
+  const answers = { q0: scoreAnswer, q1: scoreAnswer };
+  const result = await createJevProcessEstimator({ service, estimator: provider({ answers }).estimator })(input(world, { coordinates: [
+    { id: 'now', processId: development.id, question: scoreSpec }, { id: 'later', processId: development.id, targetTime: 30, question: scoreSpec }] }));
+  const claims = (await service.inspectEstimationProposal({ proposalId: result.proposalId })).provisionalClaims.map((entry) => entry.claim);
+  const stored = await recordJevProcessEstimation(service, { requestId: 'record-later', proposalId: result.proposalId, graphHash: graph.graphHash, parentId: 'scope', accessScopes: scope,
+    review: { verdict: 'approved', rationale: 'Provisional.', holder: 'reviewer' } });
+  const view = await service.queryNarrativeGraph({ graphHash: stored.graphHash, mode: 'full', includeContent: true, accessScopes: scope });
+  const kept = (record) => [record.evidence_type, record.holder, record.authority, record.uncertainty, record.evidence_cutoff];
+  const nodes = stored.recordIds.map((id) => view.nodes.find((node) => node.id === id));
+  assert.deepEqual(nodes.map(kept), claims.map(kept));
+  assert.deepEqual(nodes.map((node) => [node.value_time, node.evidence_type, node.epistemic_status]), [[0, 'estimate', 'ai_inference'], [30, 'forecast', 'ai_inference']]);
+});
+
 test('provider-off returns bounded tasks and explicit unknowns create no fabricated values', async (t) => {
   const { service, world } = await fixture(t);
   const estimate = createJevProcessEstimator({ service });
   const tasks = await estimate(input(world));
   assert.equal(tasks.status, 'provider_not_configured');
+  assert.match(tasks.nextStep, /submit typed claims with life_estimation_response_submit\./u, 'the tool that takes the claims');
   assert.equal(Object.keys(tasks.questions).length, 4);
   assert.equal(service.estimationProposals.size, 0);
   const unknown = await estimate(input(world, { requestId: 'unknown-case', coordinates: [{ id: 'usage', processId: development.id, disposition: 'unknown', reason: 'No usage evidence was supplied.' }] }));
@@ -184,6 +200,7 @@ test('a core conflict rejection retains the exact provider output without changi
   const estimate = createJevProcessEstimator({ service, estimator: backend.estimator });
   const rejected = await estimate(input(world));
   assert.equal(rejected.status, 'submission_failed');
+  assert.match(rejected.nextStep, /use life_estimation_response_submit with these exact claims/u);
   assert.match(rejected.error, /stronger accepted claim measured.development/);
   assert.equal(rejected.submission.provisionalClaims[0].claim.value.value, 75);
   assert.deepEqual(await estimate(input(world)), rejected);

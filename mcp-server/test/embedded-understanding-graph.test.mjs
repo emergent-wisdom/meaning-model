@@ -12,6 +12,7 @@ import test from 'node:test';
 import { wholeWithParts } from './helpers/taken-further.mjs';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+import { firstWrite } from '../src/first-write.mjs';
 import { LifeSimulationService } from '../src/service.mjs';
 import { applyModelChange } from '../src/model-change.mjs';
 import { valuesChange } from '../src/values-record.mjs';
@@ -1000,4 +1001,31 @@ test('intra-batch scope convergence, receipt metadata, cross-holder nesting, ext
   assert.ok(revLinkEdge);
   assert.equal(revLinkEdge.relation, 'refines');
   assert.equal(revLinkEdge.explanation, 'Narrows scope of question.');
+});
+
+test('re-entry gives the notes written last first, whatever time they are about, and counts what the limit leaves out', async (t) => {
+  const service = new LifeSimulationService();
+  t.after(() => service.close());
+  await service.initialize();
+  const { modelHash } = await service.registerModel(firstWrite().arguments);
+  const about = [{ record: 'event:event.world' }];
+  const scopes = { accessScopes: ['author'] };
+  // Thirty thoughts of a person, dated in the world the work covers, and then the writer's own newest notes.
+  const ada = await recordUnderstanding(service, { ...scopes, modelHash, requestId: 'ada', holder: 'ada', clock: 'story_time',
+    notes: Array.from({ length: 30 }, (_, index) => ({ nodeId: `ada.${index}`, kind: 'idea', valueTime: 2000 + index / 2, text: `What Ada thought, ${index}.`, about })) });
+  const first = await recordUnderstanding(service, { ...scopes, graphHash: ada.graphHash, requestId: 'first', holder: 'writer', notes: [{ nodeId: 'q.first', kind: 'question', text: 'Who paid?', about }] });
+  const { graphHash } = await recordUnderstanding(service, { ...scopes, graphHash: first.graphHash, requestId: 'last', holder: 'writer', notes: [
+    { nodeId: 'q.last', kind: 'question', text: 'Who paid the debt?', about }, { nodeId: 'p.last', kind: 'prediction', text: 'She writes within a year.', about },
+    { nodeId: 'h.last', kind: 'hypothesis', text: 'She left because of the debt.', about }, { nodeId: 'd.last', kind: 'decision', text: 'The debt is never named.', about }] });
+
+  const back = await readNotes(service, { ...scopes, graphHash });
+  assert.deepEqual(back.openQuestions.map((item) => item.id), ['q.last', 'q.first'], 'newest first');
+  assert.deepEqual([back.openPredictions, back.activeHypotheses, back.activeDecisions].map((list) => list[0]?.id), ['p.last', 'h.last', 'd.last']);
+  assert.equal(back.otherActive.length, 20);
+  assert.deepEqual(back.notShown.counts, { otherActive: 10 });
+  assert.match(back.notShown.note, /kinds.*limit/u);
+  // Each kind left out is counted, and nothing is said when nothing is left out.
+  const few = await readNotes(service, { ...scopes, graphHash, limit: 4 });
+  assert.deepEqual(few.notShown.counts, { openQuestions: 1, otherActive: 30 });
+  assert.ok(!('notShown' in await readNotes(service, { ...scopes, graphHash, kinds: ['question'] })));
 });

@@ -34,6 +34,21 @@ const modelTime = (text) => {
 const canonical = (value) => JSON.stringify(value, (_, item) => item && typeof item === 'object' && !Array.isArray(item)
   ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 const outcomes = (answers) => [...(answers ?? [])].sort((a, b) => a.key.localeCompare(b.key));
+// The engine holds a provenance entry to 1,024 bytes, so a long question or meaning may be frozen by its first words,
+// ending in "…".
+const MAX_ENTRY_BYTES = 1_024;
+const cutShort = /(?<=\S)\s*(?:…|\.{3})$/u;
+const holds = (frozen, actual) => frozen === actual
+  || (typeof frozen === 'string' && typeof actual === 'string' && cutShort.test(frozen) && actual.startsWith(frozen.replace(cutShort, '')));
+const sameOutcomes = (frozen, actual) => frozen.length === actual.length && frozen.every((answer, index) => holds(answer.meaning, actual[index].meaning)
+  && canonical({ ...answer, meaning: null }) === canonical({ ...actual[index], meaning: null }));
+
+// The engine refuses an entry that is too long without naming it; this says which one it is and how to shorten it.
+export function frozenForecastTooLong(cut) {
+  const bytes = (Array.isArray(cut?.provenance) ? cut.provenance : []).filter((entry) => typeof entry === 'string' && entry.startsWith(`${FORECAST_METADATA_MARK} `))
+    .map((entry) => Buffer.byteLength(entry)).find((length) => length > MAX_ENTRY_BYTES);
+  return bytes ? `${cut.id}: its ${FORECAST_METADATA_MARK} entry has ${bytes.toLocaleString('en-US')} bytes, and a provenance entry holds ${MAX_ENTRY_BYTES.toLocaleString('en-US')}. In the entry, shorten the long meanings to their first words, ending in "…"; those words are then what is frozen.` : null;
+}
 
 export function forecastMetadata(cut) {
   const provenance = (cut?.provenance ?? []).map(String);
@@ -48,11 +63,11 @@ export function forecastMetadata(cut) {
       || typeof data.question !== 'string' || typeof data.unit !== 'string' || !Array.isArray(data.answers)) {
       return { declared, binding: null, invalid: true, problem: 'The forecast metadata must declare probabilities, cutoff, window, settlement and exact question, unit and answers.' };
     }
-    if (data.question !== cut.question || data.unit !== cut.unit || canonical(outcomes(data.answers)) !== canonical(outcomes(cut.answers))) {
+    if (!holds(data.question, cut.question) || data.unit !== cut.unit || !sameOutcomes(outcomes(data.answers), outcomes(cut.answers))) {
       return { declared: true, binding: null, invalid: true, problem: 'The forecast Cut no longer matches the question, unit and answers frozen in its metadata.' };
     }
-    return { declared: true, binding: { cutoff: data.cutoff, window: { ...data.window }, question: data.question, unit: data.unit,
-      answers: structuredClone(data.answers), settledBy: data.settledBy, source: 'metadata' }, problem: null };
+    return { declared: true, binding: { cutoff: data.cutoff, window: { ...data.window }, question: cut.question, unit: data.unit,
+      answers: structuredClone(cut.answers), settledBy: data.settledBy, source: 'metadata' }, problem: null };
   }
   if (!declared) return { declared: false, binding: null, problem: null };
   // The documented convention: an evidence cutoff and a horizon in model time, with optional prose annotations.

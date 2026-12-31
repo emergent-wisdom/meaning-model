@@ -24,6 +24,7 @@
 // MEANING_MODEL_LEAN_RESULTS=off restores the complete results.
 import { createHash } from 'node:crypto';
 import { surfaceModes } from './addon-config.mjs';
+import { textStart } from './paging.mjs';
 
 // What this server process has delivered: how many results and characters in all, and for each fixed text, where those
 // counts stood when it last went in full and how many pointers have gone out since; and, for life_context_reset, the
@@ -67,7 +68,7 @@ const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Arra
 // Whole sentences up to a length; a text that already fits is returned as it is.
 function opening(text, limit) {
   if (typeof text !== 'string' || text.length <= limit) return text;
-  const cut = text.slice(0, limit);
+  const cut = textStart(text, limit);
   const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf(': '));
   return `${end > limit / 3 ? cut.slice(0, end + 1) : cut} …`;
 }

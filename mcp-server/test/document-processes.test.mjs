@@ -115,6 +115,41 @@ test('authoring captures exact passage evidence and links while preserving world
   assert.deepEqual(await f.project(), before, 'the source document revision is unchanged');
 });
 
+test('a telling process can follow a text of many passages: the links it needs itself are not counted as the caller\'s', async (t) => {
+  const f = await fixture(t, (definition) => {
+    // 200 further passages after the first three, all inside one phase.
+    for (let i = 4; i <= 203; i++) {
+      definition.nodes.push(passage(`p${i}`, `Passage ${i} keeps the key in view.`));
+      definition.edges.push({ id: `book.p${i}`, source: endpoint('book'), target: endpoint(`p${i}`), family: 'structural', relation: 'contains', order: i, provenance });
+    }
+    definition.nodes.push(span('span.after', 'p4', 'p203'));
+    definition.edges.push({ id: 'span.after.document', source: endpoint('span.after'), target: endpoint('book'), family: 'semantic', relation: 'about', provenance });
+  });
+  const data = processData();
+  data.states.push({ label: 'The key in view', spanId: 'span.after', description: 'The key stays in view to the end.', evidence: [{ nodeId: 'p100', excerpt: 'keeps the key' }] });
+  const receipt = await f.store({ data });
+  const linked = new Set((await f.query(receipt.graphHash)).edges.filter((edge) => edge.source.node_id === receipt.recordNodeId && edge.relation === 'about').map((edge) => edge.target.node_id));
+  assert.equal(['p2', 'p3', ...Array.from({ length: 200 }, (_, i) => `p${i + 4}`)].filter((id) => !linked.has(id)).length, 0, 'every covered passage is linked');
+  assert.deepEqual((await f.project(receipt.graphHash)).processes[0].states.map((state) => state.status), ['current', 'current', 'current']);
+});
+
+test('a telling phase over more passages than a process can be read back with is refused, with the number', async (t) => {
+  const f = await fixture(t, (definition) => {
+    for (let i = 4; i <= 1004; i++) {
+      definition.nodes.push(passage(`p${i}`, `Passage ${i} keeps the key in view.`));
+      definition.edges.push({ id: `book.p${i}`, source: endpoint('book'), target: endpoint(`p${i}`), family: 'structural', relation: 'contains', order: i, provenance });
+    }
+    for (const [id, from, to] of [['span.all', 'p4', 'p1004'], ['span.first', 'p4', 'p504'], ['span.rest', 'p505', 'p1004']]) {
+      definition.nodes.push(span(id, from, to));
+      definition.edges.push({ id: `${id}.document`, source: endpoint(id), target: endpoint('book'), family: 'semantic', relation: 'about', provenance });
+    }
+  });
+  const state = (label, spanId, nodeId) => ({ label, spanId, description: 'The key stays in view.', evidence: [{ nodeId, excerpt: 'keeps the key' }] });
+  await assert.rejects(f.store({ data: { ...processData(), states: [state('In view', 'span.all', 'p4')] } }), /at most 1000 passages, and "In view" covers 1001\. Divide its span/u);
+  const receipt = await f.store({ data: { ...processData(), states: [state('In view', 'span.first', 'p4'), state('Still in view', 'span.rest', 'p505')] } });
+  assert.deepEqual((await f.project(receipt.graphHash)).processes[0].states.map((item) => item.status), ['current', 'current']);
+});
+
 test('a longer preceding passage repositions current telling states without changing their evidence', async (t) => {
   const f = await fixture(t);
   const recorded = await f.store();

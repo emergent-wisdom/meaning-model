@@ -91,25 +91,33 @@ function facts(model, view) {
   const weighing = new Set((mm.cause_assessments ?? []).filter((item) => !item.withdrawn).map((item) => item.question_id));
   const holders = [...new Set([...(model?.value_series ?? []).map((series) => series.holder),
     ...(mm.cause_questions ?? []).filter((question) => weighing.has(question.id)).map((question) => question.holder)].filter(Boolean))];
-  const slugs = new Map(people.map((person) => [String(person.id).replace(/^person\./u, ''), person.id]));
-  const personHolders = holders.filter((holder) => personIds.has(holder) || slugs.has(String(holder).replace(/^person\./u, '')));
+  // A person is known by id, by the end of it, or by name, in any case. A name that fits two of them names neither.
+  const bare = (id) => String(id).toLowerCase().replace(/^(?:referent\.)?person\./u, '');
+  const known = new Map();
+  for (const person of people) for (const key of new Set([String(person.id).toLowerCase(), bare(person.id), bare(person.id).split('.').at(-1), label(person).toLowerCase()])) known.set(key, known.has(key) ? null : person.id);
+  const slugs = new Set(people.map((person) => String(person.id).replace(/^person\./u, '')));
+  const byId = (holder) => personIds.has(holder) || slugs.has(String(holder).replace(/^person\./u, ''));
+  const personHolders = holders.filter((holder) => byId(holder) || known.get(String(holder).toLowerCase()) || known.get(bare(holder)));
   const inner = (mm.context_roots ?? []).filter((root) => root.kind === 'inner').length;
-  const toward = own.filter((process) => /\.with\.[a-z0-9_-]+$/u.test(String(process.id)));
-  const pair = (process) => { const match = /^(?:person\.)?([a-z0-9_-]+)\.with\.([a-z0-9_-]+)$/u.exec(String(process.id)); return match ? [match[1], match[2]] : null; };
-  const towardKeys = new Set(toward.map(pair).filter(Boolean).map(([from, to]) => `${from}>${to}`));
-  const bothWays = [...towardKeys].filter((key) => { const [from, to] = key.split('>'); return from < to && towardKeys.has(`${to}>${from}`); }).length;
+  // A pair is read from the people themselves: whom the process is recorded as being toward, or else whom its id names.
+  const toward = own.filter((process) => /\.with\.[^.]+$/u.test(String(process.id)));
+  const recorded = new Map(bindings.filter((binding) => binding.binding_type === 'relationship_other').map((binding) => [binding.target?.process_id, binding.referent_id]));
+  const who = (name) => known.get(name.toLowerCase()) ?? known.get(bare(name)) ?? bare(name);
+  const towardKeys = new Set(toward.map((process) => { const at = String(process.id).lastIndexOf('.with.');
+    return JSON.stringify([who(process.id.slice(0, at)), recorded.get(process.id) ?? process.scale?.about_referent_id ?? who(process.id.slice(at + 6))]); }));
+  const bothWays = [...towardKeys].filter((key) => { const [from, to] = JSON.parse(key); return from < to && towardKeys.has(JSON.stringify([to, from])); }).length;
   const weighed = weighing.size;
   // The graph, when one is given: the thoughts and the text.
   const nodes = view?.nodes ?? [];
   const thoughts = nodes.filter((node) => node.role === 'externalized_reflection');
   const kindOf = (node) => { const type = String(node.node_type ?? ''); return type.slice(type.indexOf('.') + 1); };
   const forward = thoughts.filter((node) => FORWARD_KINDS.has(kindOf(node))).length;
-  const passages = nodes.filter((node) => node.node_type === 'document.passage').length;
+  const passages = nodes.filter((node) => node.node_type === 'document.passage' && node.render !== 'exclude').length;
   const textOf = (node) => String(node.text ?? node.content ?? '');
   const telling = nodes.filter((node) => textOf(node).includes('meaning-model-document-process/v1')).length;
   const voices = nodes.filter((node) => kindOf(node) === 'voice').length;
   const authors = nodes.filter((node) => node.node_type === 'storytelling.author_model').length;
-  return { mm, people, personIds, places, things, thingIds, happenings, placed: placedIds.size, peoplePlaced, spatial, own, world, valuesOn, incomplete, holders, personHolders, inner,
+  return { mm, people, personIds, places, things, thingIds, happenings, placed: placedIds.size, peoplePlaced, spatial, own, world, valuesOn, incomplete, holders, personHolders, holdersById: holders.filter(byId).length, inner,
     toward: toward.length, bothWays, weighed, dependencies: (model?.dependencies ?? []).length, laws: (model?.laws ?? []).length,
     conditioned: (mm.normalized_cuts ?? []).filter((cut) => !cut.withdrawn && cut.conditioning).length,
     // The areas read from the graph are reviewed once the graph holds something to read: a thought or a passage.
@@ -172,6 +180,8 @@ function branches(f) {
       holds: [f.personHolders.length || f.inner ? `${plural(f.personHolders.length, 'person holds', 'people hold')} a number or a weighing of causes of their own${f.inner ? `; ${plural(f.inner, 'inner view')}` : ''}.` : `No person holds a number or a weighing of causes of their own (the values are held by ${names(f.holders) || 'no one'}): nobody in the model believes anything the world does not.`,
         f.toward ? `${plural(f.toward, 'process', 'processes')} of one person toward another; ${count(f.bothWays)} pair${f.bothWays === 1 ? ' is' : 's are'} followed both ways.` : 'No process follows what one person is to another.'],
       empty: !f.personHolders.length && !f.inner,
+      // Its place in the order of asking looks at holders given by id alone, so that a wait goes on naming the area it named.
+      asksFirst: !f.holdersById && !f.inner,
       signals: { holders: f.personHolders.length, inner: f.inner, toward: f.toward, bothWays: f.bothWays },
       ask: ['Who believes something that is not so, or reads another person wrongly? Give that person their own number beside the world\'s.',
         'Who knows what, from when, and from whom?',
@@ -180,17 +190,19 @@ function branches(f) {
       look: 'life_values_query and life_understanding_read',
       write: 'life_values_record with the person as holder (their number for the same process); life_cause_record with the person as holder for what they blame' });
   }
+  const links = `${plural(f.dependencies, 'dependency between processes', 'dependencies between processes')}, ${plural(f.laws, 'law')}, the causes of ${plural(f.weighed, 'Event')} weighed.`;
+  const linkWith = 'life_cause_record; dependencies and laws with life_model_revise';
   list.push({ key: 'world',
-    holds: [`${plural(f.world.length, 'process', 'processes')} of the world${f.people.length ? `, ${count(f.own.length)} of people` : ''}.`,
-      `${plural(f.dependencies, 'dependency between processes', 'dependencies between processes')}, ${plural(f.laws, 'law')}, the causes of ${plural(f.weighed, 'Event')} weighed.`],
-    empty: !f.dependencies && !f.laws && !f.weighed,
+    holds: [`${plural(f.world.length, 'process', 'processes')} of the world${f.people.length ? `, ${count(f.own.length)} of people` : ''}.`, links],
+    // It is empty while nothing depends on anything, however many processes there are: what is missing, and what records it.
+    empty: !f.dependencies && !f.laws && !f.weighed, missing: { what: links, write: linkWith },
     signals: { world: f.world.length, dependencies: f.dependencies, laws: f.laws, weighed: f.weighed },
     ask: ['What kept changing elsewhere while you followed this? What process have you yet to name that could change the answer?',
       'Which short movement has no longer development behind it? Follow a consequence across scales. Where might it return or be absorbed?',
       'What tends to follow what here? Say it as a dependency or a law, and test it against what the model shows.',
       'Where did you weight a choice toward what you had already planned?'],
     look: 'life_model_outline and life_model_questions',
-    write: 'life_carve_record, life_values_record, life_cause_record; dependencies and laws with life_model_revise' });
+    write: `life_carve_record, life_values_record, ${linkWith}` });
   if (f.hasView) {
     list.push({ key: 'thinking',
       holds: [`${plural(f.thoughts, 'thought')} recorded; ${f.forward ? `${count(f.forward)} look ahead` : 'none looks ahead (a question, hypothesis, prediction or tension), so a later round finds nothing left open'}.`],
@@ -263,7 +275,7 @@ export function areasReview(model, { view = null, round = null } = {}) {
   // empty one first), then one answered in an earlier round, then the one answered longest ago.
   const due = plan.filter((area) => area.answer.earlierRound);
   const oldest = (list) => [...list].sort((a, b) => a.answer.revision - b.answer.revision)[0];
-  const next = oldest(due) ?? [...unanswered].sort((a, b) => Number(b.empty) - Number(a.empty))[0] ?? oldest(earlier) ?? oldest(areas) ?? null;
+  const next = oldest(due) ?? [...unanswered].sort((a, b) => Number(b.asksFirst ?? b.empty) - Number(a.asksFirst ?? a.empty))[0] ?? oldest(earlier) ?? oldest(areas) ?? null;
   return { areas, unanswered, earlier, plan, due, next, round };
 }
 

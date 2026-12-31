@@ -27,6 +27,7 @@ import { calendar } from './series-plan.mjs';
 import { isSeriesReadingEvent, isSteadyReading } from './series-mark.mjs';
 import { worldEvents } from './world-events.mjs';
 import { minOf, maxOf } from './arrays.mjs';
+import { textStart } from './paging.mjs';
 
 export const SCHEDULE_BLOCKS = Object.freeze([1, 6, 18, 54]);
 // How many years one unit of the model's clock is: the calendars the viewer and series plan know (years, and civil
@@ -132,7 +133,7 @@ function tracksOf(model, index) {
     if (rootKind && rootKind !== 'accepted_world') continue;
     const readings = list.map((item) => ({ start: start(item.event), end: end(item.event) ?? start(item.event), steady: isSteadyReading(item.event) })).filter((r) => Number.isFinite(r.start));
     if (!readings.length) continue;
-    const track = { kind: 'cuts', id: first.cut.id, label: String(first.cut.question ?? first.cut.id).slice(0, 100), readings };
+    const track = { kind: 'cuts', id: first.cut.id, label: textStart(String(first.cut.question ?? first.cut.id), 100), readings };
     if (list.some((item) => isSeriesReadingEvent(item.event))) tracks.push({ ...track, subject: first.owner });
     else if (readings.length >= 2) { const extent = oneStretch(readings); if (extent) tracks.push({ ...track, subject: null, extent }); }
   }

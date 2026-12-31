@@ -160,6 +160,14 @@ test('the authoring clock uses graph revision even when an earlier sibling is hi
     { rootId, unit: 'authoring_step', at: 3 });
 });
 
+test('what an author record is about keeps the relation and the reason given', async () => {
+  const f = fixture({ nodes: [{ id: 'direction.1', access_scopes: ['author'] }] });
+  const about = { nodeId: 'direction.1', relation: 'answers', why: 'The author is modeled now.' };
+  const stored = await storeAuthorRecord(f.service, { graphHash: initialHash, requestId: 'r', nodeId: 'idea.1', storyRootId: 'book', authorId: 'writer', accessScopes: ['author'], kind: 'idea', text: 'She has a life now.', about: [about, { nodeId: 'direction.1' }] });
+  const edges = f.versions.get(stored.graphHash).edges.filter((edge) => edge.id.startsWith('idea.1.about.'));
+  assert.deepEqual(edges.map(({ relation, explanation }) => [relation, explanation]), [['answers', about.why], ['about', undefined]]);
+});
+
 test('draft records preserve exact text including surrounding whitespace and reject blank drafts', async () => {
   const f = fixture();
   const text = '\n  The ship returned without its pilot.\r\n';
@@ -243,6 +251,27 @@ test('life exploration warns when its first point is after birth, and an added p
   }
 });
 
+test('the warning about a late first life point goes by the birth in the model where the points are in the model\'s time', async () => {
+  const warned = async (born, first, timeUnit = 'year', provenance = []) => {
+    const f = fixture({ source: { source_kind: 'model', source_hash: 'c'.repeat(64), model_hash: 'c'.repeat(64) } });
+    f.service.inspectModel = async () => ({ model: { time_unit: 'year', meaning_model: { referents: [{ id: 'character.fern', lifecycle_event_id: 'fern.life' }],
+      events: [{ id: 'fern.life', interval: { start: born, end: born + 80 }, provenance }] } } });
+    const input = exploration(); const move = first - input.points[0].at;
+    input.definition.timeUnit = timeUnit; input.points = input.points.map((point) => ({ ...point, at: point.at + move }));
+    return (await exploreStoredTrajectory(f.service, { record: record(), exploration: input })).warnings.length > 0;
+  };
+  assert.equal(await warned(1810, 1810), false, 'the first point is the birth itself');
+  assert.equal(await warned(1810, 1810, 'calendar years'), false);
+  assert.equal(await warned(1810, 1815), true);
+  assert.equal(await warned(-60, -45), true, 'a birth before year zero');
+  assert.equal(await warned(-60, -60), false);
+  // Points counted from birth, and points that cannot be in the model's time, are measured from 0 as before.
+  assert.equal(await warned(1810, 8, 'age in years'), true);
+  assert.equal(await warned(-60, 0, 'age in years'), false);
+  assert.equal(await warned(1810, 8), true);
+  assert.equal(await warned(1810, 1810, 'year', ['life_people_record: observedFrom (birth unknown)']), true, 'the model does not know the birth');
+});
+
 test('trajectory exploration persists all numerical proposals and request-derived seeds replay exactly', async () => {
   const f = fixture();
   const input = { record: record({ nodeId: 'life.candidates' }), exploration: exploration() };
@@ -268,6 +297,17 @@ test('trajectory exploration persists all numerical proposals and request-derive
     exploration: exploration() });
   assert.notEqual(alternative.sampling.seed, result.sampling.seed);
   assert.notDeepEqual(alternative.candidates, result.candidates);
+});
+
+test('the stored record says where its seed came from, as the reply does', async () => {
+  const f = fixture();
+  const sources = async (requestId, seed) => {
+    const result = await exploreStoredTrajectory(f.service, { record: record({ requestId, nodeId: requestId }), exploration: { ...exploration(), ...seed } });
+    const stored = JSON.parse(f.versions.get(result.graphHash).nodes.find((item) => item.id === requestId).text).data;
+    return [result.seedSource, result.sampling.source, stored.sampling.source];
+  };
+  assert.deepEqual(await sources('seedless', {}), Array(3).fill('request_derived'));
+  assert.deepEqual(await sources('seeded', { seed: 'my-seed' }), Array(3).fill('caller_supplied'));
 });
 
 test('a stored local revision loads its exact predecessor, preserves it and creates a refines Understanding Node', async () => {

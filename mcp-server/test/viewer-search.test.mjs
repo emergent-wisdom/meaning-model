@@ -104,6 +104,30 @@ test('processes and rows are found under the names the time view shows, and carr
   assert.deepEqual(searchRecords(index, 'tiredness').results.map((item) => item.id), ['laura.exhaustion'], 'and is still found by its model meaning');
 });
 
+test('a process without a curve is listed by the name stored with it, as the views call it, not by its id', async () => {
+  const { processLabel } = await import('../viewer/public/common.js');
+  const processes = [{ id: 'town.p17', scale: { label: 'Price of grain' } }, { id: 'town.p18', scale: { label: 'Wages' } }, { id: 'town.salt_price' }];
+  const data = { inspection: { model: { id: 'town', time_unit: 'year', processes } }, display: { names: { 'town.p18': 'What a day of work pays' } } }, index = buildSearchIndex(data);
+  assert.deepEqual(index.filter((item) => item.kind === 'process').map((item) => item.label), ['Price of grain', 'What a day of work pays', 'town salt price']);
+  assert.deepEqual(processes.map(({ id }) => processLabel(data, id)), ['Price of grain', 'What a day of work pays', 'town salt price'], 'and so on the cards of a time view');
+  assert.deepEqual(searchRecords(index, 'price of grain').results.map((item) => [item.id, item.label]), [['town.p17', 'Price of grain']]);
+  assert.deepEqual(searchRecords(index, 'p17').results.map((item) => item.id), ['town.p17'], 'and still found by its id');
+});
+
+test('where a person is in one Event is listed as that, below what bears their name', async () => {
+  const { processLabel } = await import('../viewer/public/common.js');
+  // As life_events_record stores a position: its label is only the name of what stands there.
+  const position = (id, label, ...support) => ({ id: `position.${id}`, scale: { semantic_role: 'position', label }, support: ['referent:x', 'referent:mill', ...support], provenance: ['sketch: life_events_record by modeler'] });
+  const processes = [...Array.from({ length: 40 }, (_, i) => position(`ev${i}.person.ada`, 'Ada Lovelace', `event:ev${i}`)), position('clock', 'The clock'), { id: 'ada.trust', scale: { label: 'Ada Lovelace: trust' } }];
+  const events = [...Array.from({ length: 40 }, (_, i) => ({ id: `ev${i}`, boundary: `She signs sheet ${i}. The mill is loud.` })), { id: 'ada.life', boundary: "Ada Lovelace's life" }];
+  const data = { inspection: { model: { id: 'mill', time_unit: 'year', processes, meaning_model: { events, referents: [{ id: 'ada', boundary: 'Ada Lovelace, a mathematician' }] } } } };
+  assert.deepEqual(['position.ev7.person.ada', 'position.clock'].map((id) => processLabel(data, id)), ['Where Ada Lovelace is: She signs sheet 7', 'Where the clock is']);
+  const own = { inspection: { model: { processes: [{ ...position('ship', 'Latitude of the ship'), provenance: ['invented: registered with the model'] }] } } };
+  assert.equal(processLabel(own, 'position.ship'), 'Latitude of the ship', 'a name a modeler gave a position stays as it is');
+  const { total, results } = searchRecords(buildSearchIndex(data), 'Ada Lovelace');
+  assert.equal(total, 43); assert.deepEqual(results.slice(0, 3).map((item) => item.id), ['ada', 'ada.life', 'ada.trust']);
+});
+
 test('a process drawn as several series keeps one result per series, named by whose it is', () => {
   const series = (holder) => ({ id: `typed-scalar:temp~${holder}`, kind: 'typed-scalar', processId: 'town.temp', label: 'Temperature', holder,
     interpolation: { kind: 'linear-visual-guide' }, points: [{ t: 1990, v: 12 }, { t: 2010, v: 14 }] });
@@ -147,4 +171,13 @@ test('a place or a person named by the whole query comes first, above a process 
   assert.equal(first('ada lovelace work').id, 'ev.ada.work', 'a query that is more than the name finds what it says');
   // Without the viewer's names, a referent ranks by its label as before.
   assert.equal(searchRecords(buildSearchIndex({ inspection: places, display: data.display }), 'Africa').results[0].id, 'h.region.africa');
+});
+
+test('the piece of text beside a result holds the match, also after characters that folding makes longer or shorter', () => {
+  const beside = (text, query) => searchRecords(buildSearchIndex({ inspection: { model: inspection.model, graph: { nodes: [{ id: 'long', node_type: 'story_passage', text }], edges: [] } } }), query).results[0].snippet;
+  const river = 'The river ran on… '.repeat(60);
+  for (const [before, sought, found] of [[river, 'a brass needle lay in the reeds', 'brass needle'], ['강가에서 물이 흘렀다. '.repeat(40), '바늘 하나가 있었다', '바늘'], ['𝐀𝐁𝐂 ﬁ ½ '.repeat(40), 'a brass needle', 'brass needle'], ['The river ran on. '.repeat(60), 'a brass needle', 'brass needle']]) {
+    const piece = beside(`${before}${sought}. ${before}`, found);
+    assert.ok(piece.includes(found), `${piece} holds ${found}`); assert.ok(piece.startsWith('…') && piece.endsWith('…') && piece.length <= 142, 'and is as short as before');
+  }
 });

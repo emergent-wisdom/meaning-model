@@ -4,7 +4,7 @@
 // them by now, never the model's future, another person's inner state or an Event's description.
 import * as z from 'zod/v4';
 import { birthOfLife } from './process-root.mjs';
-import { resolveAppendHead } from './graph-head.mjs';
+import { inTurn, resolveAppendHead } from './graph-head.mjs';
 import { cutKind, displayName, eventDescendants, indexModel, modeledPeople, processValuesAt, readPerson } from './model-questions.mjs';
 import { viewpointAvailability } from './storytelling-disclosure.mjs';
 import { minOf, maxOf } from './arrays.mjs';
@@ -15,7 +15,10 @@ const time = z.number().finite();
 const scopes = z.array(id).min(1).max(64);
 const text = z.string().min(1).max(64_000).refine((value) => value.trim().length > 0, 'Chat text must not be blank.');
 const MAX_INPUT_BYTES = 256 * 1024;
-const VOICE = /speech|speak|voice|diction|register|dialect|accent|talk|phrasing/iu;
+// At the start of a word only, also within an id such as benVoice: "addiction", "invoices" and "stalking" are not about
+// how someone speaks.
+const VOICE_START = /(?<!\p{L})(?:speech|speak|voice|diction|register|dialect|accent|talk|phrasing)/iu;
+const VOICE_WITHIN = /(?<=\p{Ll})(?:Speech|Speak|Voice|Diction|Register|Dialect|Accent|Talk|Phrasing)/u;
 const SETUP_SCHEMA = 'meaning-model-story-chat/v1';
 const TURN_SCHEMA = 'meaning-model-story-chat-turn/v1';
 const MESSAGE_SCHEMA = 'meaning-model-story-chat-message/v1';
@@ -105,6 +108,23 @@ async function boundModel(service, modelHash) {
   return inspected.model;
 }
 
+// The name the model holds for someone: the one life_people_record wrote, or the lead of the line that says who they are
+// where that reads as a name. Otherwise one is made from the id.
+function nameIn(index, personId) {
+  const referent = index.referents.get(personId);
+  const line = String(referent?.boundary ?? '').trim();
+  const life = index.events.get(referent?.lifecycle_event_id);
+  const recorded = /^The life of /u.test(life?.description ?? '') ? /^(.+)'s life$/su.exec(life.boundary ?? '')?.[1] : null;
+  if (recorded && line.startsWith(recorded)) return recorded;
+  const [first, ...rest] = line.split(/[,;(，、；（،؛]| - | — /u); const lead = first.trim().replace(/(?<!\b\p{L}{1,2})\.$/u, '');
+  const words = lead.split(/\s+/u);
+  // A script without capitals does not show which words are a name: there the lead is one when the line goes on to say who.
+  const begins = rest.length ? /^[\p{Lu}\p{Lt}\p{Lo}]/u : /^[\p{Lu}\p{Lt}]/u;
+  const isName = words.length <= 4 && !/^(?:the|an?)$/iu.test(words[0])
+    && words.every((word, i) => begins.test(word) || (i > 0 && i < words.length - 1 && word.length <= 3));
+  return isName ? lead : displayName(personId);
+}
+
 // The person's own life must hold the moment: nobody plays or meets someone before birth or after death.
 function lifeAt(index, personId, t) {
   const referent = index.referents.get(personId);
@@ -113,7 +133,7 @@ function lifeAt(index, personId, t) {
   if (!life) return { life: null, alive: false, reason: `${personId} has no life Event in the model.` };
   const born = start(life), died = end(life);
   const alive = (born === null || born <= t) && (died === null || died >= t);
-  return { life, alive, reason: alive ? null : `${displayName(personId)}'s modeled life (${born ?? '?'} to ${died ?? '?'}) does not contain ${t}.` };
+  return { life, alive, reason: alive ? null : `${nameIn(index, personId)}'s modeled life (${born ?? '?'} to ${died ?? '?'}) does not contain ${t}.` };
 }
 
 // The chat's record node, its knowledge declarations and its turns, from the chat graph.
@@ -152,9 +172,14 @@ function modelSpan(index) {
 }
 export function hideLaterTimes(label, t, span) {
   if (typeof label !== 'string' || !span) return label;
-  return label.replace(/(?<!\d|\d\.)\d+(?:\.\d+)?(?!\d|\.\d)/gu, (number) => {
-    const value = Number(number);
-    return value > t && value >= span.from && value <= span.to ? '…' : number;
+  const inSpan = (value) => value >= span.from && value <= span.to;
+  return label.replace(/((?<![\p{L}\d])[-−])?(?<!\d|\d\.)(\d+(?:\.\d+)?)(?!\d|\.\d)/gu, (number, sign, digits, at) => {
+    // A minus sign belongs to the number where the model has such a time; otherwise, and right after another number
+    // ("1914 -1918"), it is a dash.
+    const dash = sign !== undefined && inSpan(Number(digits)) && /\d[)\]]?\s?$/u.test(label.slice(0, at));
+    const negative = sign !== undefined && !dash && inSpan(-Number(digits));
+    const value = negative ? -Number(digits) : Number(digits);
+    return value > t && inSpan(value) ? `${negative ? '' : sign ?? ''}…` : number;
   });
 }
 
@@ -192,19 +217,27 @@ function characterPacket({ model, index, chat, personId, t, draws }) {
   for (const process of index.processList) if (process.scale?.subject_referent_id === personId) ownProcesses.add(process.id);
   for (const eventId of own) for (const processId of index.events.get(eventId)?.process_ids ?? []) ownProcesses.add(processId);
   for (const event of lived) if (soleSubject(event)) for (const processId of event.process_ids ?? []) ownProcesses.add(processId);
-  const values = processValuesAt(model, index, person, t, 200).values.filter((item) => ownProcesses.has(item.processId));
+  const values = processValuesAt(model, index, person, t, Infinity).values.filter((item) => ownProcesses.has(item.processId));
   // A series held by another modeled person is their belief, not this person's state.
   const heldHere = (holder) => holder === personId || !index.referents.has(holder);
+  const mine = new Set([...lived.map((event) => event.id), ...(life ? [life.id] : [])]);
   const value = (item) => {
-    const held = (item.recorded ?? []).filter((series) => heldHere(series.holder)).map((series) => series.held)
-      .filter((point) => point && point.at <= t).sort((a, b) => b.at - a.at)[0] ?? null;
+    // What is held throughout an Event that covers t stands then, before any value dated earlier. Its Event is named
+    // only where the person lived it, and never its end.
+    const throughout = (item.levels ?? []).filter((level) => level.level === 'throughout').map((level) => ({ ...level, at: level.from }));
+    const held = [...throughout, ...(item.recorded ?? []).map((series) => ({ ...series.held, holder: series.holder }))]
+      .filter((point) => heldHere(point.holder) && point.at <= t).sort((a, b) => b.at - a.at)[0] ?? null;
     const ownAccounts = (item.accounts ?? []).filter((account) => account.holder === personId)
       .map(({ value: stated, at, uncertainty }) => ({ value: stated, at, ...(uncertainty ? { uncertainty } : {}) }));
     return { processId: item.processId, meaning: label(item.meaning), unit: item.unit,
-      ...(held ? { held: { at: held.at, ...(held.state !== undefined ? { state: held.state } : { value: held.value }) } } : { initialValue: item.state?.initialValue ?? null }),
+      ...(held ? { held: { at: held.at, ...(held.state !== undefined ? { state: held.state } : { value: held.value }), ...(mine.has(held.eventId) ? { throughout: label(held.event) } : {}) } } : { initialValue: item.state?.initialValue ?? null }),
       ...(ownAccounts.length ? { ownAccounts } : {}) };
   };
-  const voice = values.filter((item) => VOICE.test(`${item.processId} ${item.meaning ?? ''}`)).map(value);
+  const isVoice = (item) => [VOICE_START, VOICE_WITHIN].some((words) => words.test(`${item.processId} ${item.meaning ?? ''}`));
+  const voice = values.filter(isVoice).map(value);
+  // Those with a value recorded by now come first: there is room for twelve.
+  const recorded = (item) => (item.held || item.ownAccounts ? 1 : 0);
+  const states = values.filter((item) => !isVoice(item)).map(value).sort((a, b) => recorded(b) - recorded(a));
   const knows = chat.knows.filter((item) => item.personId === personId).flatMap((item) => {
     const node = chat.nodes.get(item.factId);
     if (!node || !viewpointAvailability({ viewpointKnownAt: item.at }, node, { worldTime: t, worldTimeEnd: null }).available) return [];
@@ -217,14 +250,16 @@ function characterPacket({ model, index, chat, personId, t, draws }) {
   const inPeriods = new Set(periods.map(([, event]) => event.id));
   const livedNamed = named(lived.filter((event) => !inPeriods.has(event.id)));
   return {
-    personId, name: displayName(personId),
+    personId, name: nameIn(index, personId),
     age: birthOfLife(life) === null ? null : t - birthOfLife(life),
     periods: periods.map(([period, event]) => ({ period, since: start(event) })),
     lived: livedNamed.slice(0, 12).map(([what, event]) => ({ eventId: event.id, what, at: start(event) })),
     ...(livedNamed.length > 12 ? { livedOmitted: livedNamed.length - 12 } : {}),
     inner: [...inner.values()].slice(0, 12),
+    ...(inner.size > 12 ? { innerOmitted: inner.size - 12 } : {}),
     decided,
-    values: values.filter((item) => !VOICE.test(`${item.processId} ${item.meaning ?? ''}`)).slice(0, 12).map(value),
+    values: states.slice(0, 12),
+    ...(states.length > 12 ? { valuesOmitted: states.length - 12 } : {}),
     voice,
     knows: knowsUnique,
   };
@@ -256,7 +291,7 @@ export async function openStoryChat(service, raw) {
   const provenance = [PROVENANCE, `agent:${input.agentId}`, `player:${input.playerId}`];
   const common = { access_scopes: accessScopes, uncertainty: { kind: 'unknown' }, provenance };
   const setup = { schema: SETUP_SCHEMA, chatId: input.chatId, title: input.title, storyRootId, modelHash,
-    forkedFrom: input.fromStory, player: { personId: input.player.personId, name: displayName(input.player.personId) },
+    forkedFrom: input.fromStory, player: { personId: input.player.personId, name: nameIn(index, input.player.personId) },
     playerId: input.playerId, agentId: input.agentId, startTime: input.startTime, book: input.book, knows: input.knows };
   const nodes = [
     { ...common, id: storyRootId, node_type: 'story', role: 'document_root', text: `# ${input.title}`, render: 'include', training: 'exclude',
@@ -269,7 +304,7 @@ export async function openStoryChat(service, raw) {
   const edges = knowledge.edges(input.chatId, accessScopes, provenance, 0);
   const registered = await service.registerNarrativeGraph({ requestId: input.requestId, narrativeGraph: {
     schema: 'life-sim-rust-narrative-graph/v1', id: `story-chat.${input.chatId}`,
-    revision: { number: 0, reason: `Open story chat ${input.chatId}: ${displayName(input.player.personId)} played by ${input.playerId}.`, provenance },
+    revision: { number: 0, reason: `Open story chat ${input.chatId}: ${nameIn(index, input.player.personId)} played by ${input.playerId}.`, provenance },
     source: { kind: 'model', model_hash: modelHash }, roots: [storyRootId, input.chatId], nodes, edges } });
   return { schema: 'meaning-model-story-chat-open/v1', graphHash: registered.graphHash, chatId: input.chatId, storyRootId, modelHash,
     forkedFrom: input.fromStory, player: setup.player, book: input.book, graphMutation: true, worldMutation: false,
@@ -289,8 +324,8 @@ function checkKnowledge({ index, facts, learned, existing, until, taken }) {
     const node = existing.get(item.factId);
     const holds = created.get(item.factId) ?? (Number.isFinite(node?.evidence_cutoff) ? node.evidence_cutoff : null);
     if (holds === null) throw new Error(`${item.factId} is not a fact in this chat graph (a node with a time it holds from).`);
-    if (item.at < holds) throw new Error(`${displayName(item.personId)} cannot know ${item.factId} at ${item.at}; it holds only from ${holds}.`);
-    if (item.at > until) throw new Error(`${displayName(item.personId)} learns ${item.factId} at ${item.at}, after this record's time ${until}.`);
+    if (item.at < holds) throw new Error(`${nameIn(index, item.personId)} cannot know ${item.factId} at ${item.at}; it holds only from ${holds}.`);
+    if (item.at > until) throw new Error(`${nameIn(index, item.personId)} learns ${item.factId} at ${item.at}, after this record's time ${until}.`);
   }
   return {
     nodes: (common, holder) => facts.map((fact) => ({ ...common, id: fact.id, node_type: 'authored_fact', role: 'metadata', text: fact.text,
@@ -341,7 +376,7 @@ export async function prepareStoryChat(service, raw) {
   const realizedInModel = new Map(index.relations.filter((relation) => relation.kind === 'realizes_forecast' && relation.forecast_answer?.cut_id)
     .map((relation) => [relation.forecast_answer.cut_id, relation.forecast_answer.answer_key]));
   const choiceCuts = index.cuts.filter((cut) => cutKind(cut) === 'decision').map((cut) => ({ cut, event: index.events.get(cut.parent_event_id) }))
-    .filter(({ event }) => event && start(event) !== null && start(event) >= t && start(event) <= t + input.horizon && involves(event));
+    .filter(({ event }) => event && start(event) !== null && (end(event) ?? start(event)) >= t && start(event) <= t + input.horizon && involves(event));
   const settingEvent = input.settingEventId ? index.events.get(input.settingEventId) : null;
   const questions = [];
   // The user voices their own character; the others are yours to voice.
@@ -357,7 +392,7 @@ export async function prepareStoryChat(service, raw) {
     question: `${turnsWithoutEvents} turns have passed without an Event in the model. Did anything happen that a later chat should find? Put it in the model, or go on if nothing did.` });
   for (const [cutId, entry] of draws) if (entry.rerolls.length) questions.push({ kind: 'reroll-present', subject: cutId,
     question: `This chat graph holds a reroll over ${cutId} (${entry.rerolls.join(', ')}). The chat plays only the first draw (${entry.first?.realized ?? 'none'}).` });
-  const recent = chat.turns.slice(-input.recent).map((turn) => ({ turn: turn.turn, worldTime: turn.worldTime,
+  const recent = (input.recent ? chat.turns.slice(-input.recent) : []).map((turn) => ({ turn: turn.turn, worldTime: turn.worldTime,
     player: chat.messages.get(turn.playerMessageId)?.text ?? null, reply: chat.messages.get(turn.replyMessageId)?.text ?? null }));
   return {
     schema: 'meaning-model-story-chat-turn-packet/v1',
@@ -372,7 +407,8 @@ export async function prepareStoryChat(service, raw) {
       setting: settingEvent ? { eventId: settingEvent.id, what: settingEvent.boundary ?? settingEvent.id, description: settingEvent.description ?? null,
         from: start(settingEvent), to: end(settingEvent) } : null,
       course: ahead.slice(0, 20).map((event) => ({ eventId: event.id, what: event.boundary ?? event.id, description: event.description ?? null, at: start(event),
-        people: [...new Set(Object.values(event.participants ?? {}).flat())].map(displayName) })),
+        people: [...new Set(Object.values(event.participants ?? {}).flat())].map((personId) => nameIn(index, personId)) })),
+      ...(ahead.length > 20 ? { courseOmitted: ahead.length - 20 } : {}),
       courseSource: chat.setup.forkedFrom ? 'what the book had after this point; the play may change it' : 'what the model holds after this point; the play may change it',
       openChoices: choiceCuts.filter(({ cut }) => !draws.get(cut.id)?.first).map(({ cut, event }) => ({ cutId: cut.id, question: cut.question, at: start(event),
         answers: (cut.answers ?? []).map(({ key, weight, meaning }) => ({ key, weight, ...(meaning ? { meaning } : {}) })),
@@ -386,7 +422,11 @@ export async function prepareStoryChat(service, raw) {
   };
 }
 
-export async function recordStoryChat(service, raw) {
+export function recordStoryChat(service, raw) {
+  return inTurn(service, raw?.graphHash, () => storeStoryChat(service, raw));
+}
+
+async function storeStoryChat(service, raw) {
   bounded(raw, 'Story chat record');
   const parsed = chatRecordSchema.parse(raw);
   const head = await resolveAppendHead(service, parsed.graphHash, parsed.requestId);

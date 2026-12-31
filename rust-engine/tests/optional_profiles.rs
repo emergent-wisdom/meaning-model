@@ -403,6 +403,25 @@ fn all_profiles_compile_to_one_model_and_roll_in_one_candidate_transaction() {
 
     let model = compile_model(definition).unwrap();
     let parent = model.genesis_world("combined-world").unwrap();
+    // The new world already shows what the wants, fears and habits come to: the decision's own laws find it so.
+    let first = roll_model_transition(&model, &parent, query(0.1, 0.1))
+        .unwrap()
+        .candidate
+        .successor_state;
+    for (option, side) in [
+        ("act", "attraction"),
+        ("act", "avoidance"),
+        ("wait", "attraction"),
+        ("wait", "avoidance"),
+    ] {
+        let id = format!("profile.choice.decision.option.{option}.{side}");
+        assert!(
+            (scalar(&parent.state, &id) - scalar(&first, &id)).abs() < 1e-12,
+            "{id}: {} at first, {} after a step",
+            scalar(&parent.state, &id),
+            scalar(&first, &id)
+        );
+    }
     let result = roll_model_transition(&model, &parent, query(1.2, 0.1)).unwrap();
     assert_eq!(result.candidate.expected_parent_version, 0);
     assert_eq!(result.proposed_head.version, 1);

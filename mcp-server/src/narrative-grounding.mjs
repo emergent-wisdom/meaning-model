@@ -1,6 +1,7 @@
 // Depiction is an author's declaration, never inferred from a passage's vocabulary.
 // Keep explicit exceptions on the native node and bind them to its exact text.
 import { createHash } from 'node:crypto';
+import { surfaceModes } from './addon-config.mjs';
 
 export const NO_EVENT_LINK_PREFIX = 'meaning-model:no-event-link/v1:';
 // Private capability used only after construction import validates a portable history.
@@ -57,6 +58,10 @@ export function passageGrounding(graph) {
 
 // Old immutable graphs remain readable and can be repaired incrementally. New prose,
 // changed prose and removal of a previously declared dependency must satisfy the rule.
+// The archive has a pair of tools for passages without a link. Where they are missing, the edit itself links a passage.
+export const linkingAdvice = (withThePair) => surfaceModes().has('life_narrative_grounding_propose') ? withThePair
+  : 'Use life_narrative_edit (replace_text, with renders or noLinkReason) for existing prose; its text may stay as it is.';
+
 export function assertPassageGrounding(graph, { previous = null, nodeIds = null } = {}) {
   let selected = nodeIds === null ? null : new Set(nodeIds);
   if (previous && selected === null) {
@@ -71,7 +76,7 @@ export function assertPassageGrounding(graph, { previous = null, nodeIds = null 
     }
   }
   const missing = passageGrounding(graph).filter((item) => (!selected || selected.has(item.nodeId)) && !item.eventIds.length && !item.noLink);
-  if (missing.length) throw new Error(`Rendered passages need explicit grounding/renders Event links or a current per-passage noLinkReason: ${missing.map((item) => item.nodeId).join(', ')}. Use life_narrative_grounding_propose and life_narrative_grounding_apply for existing prose. Nothing was written.`);
+  if (missing.length) throw new Error(`Rendered passages need explicit grounding/renders Event links or a current per-passage noLinkReason: ${missing.map((item) => item.nodeId).join(', ')}. ${linkingAdvice('Use life_narrative_grounding_propose and life_narrative_grounding_apply for existing prose.')} Nothing was written.`);
 }
 
 // Used by authoring helpers. An explicit mapping replaces only Event/renders links;

@@ -172,6 +172,19 @@ test('merge retains original IDs and semantic evidence as history without render
   assert.equal((await f.render(split.graphHash, [])).text, publicBefore.text);
 });
 
+test('passages written into different parts merge once they lie side by side; records about different subjects do not', async (t) => {
+  // life_passage_write gives a passage the part it was written into as its subject, and a move leaves it.
+  const wrote = (node_type) => (graph) => { for (const [id, subject] of [['p2', 'chapter.one'], ['q1', 'chapter.two']]) Object.assign(byId(graph.nodes, id), { node_type, subject }); };
+  const operations = [{ kind: 'move', nodeId: 'q1', parentNodeId: 'chapter.one', index: 2 }, { kind: 'merge', nodeIds: ['p2', 'q1'], mergedNodeId: 'p2.q1' }];
+  const f = await fixture(t, wrote('document.passage'));
+  const result = await editNarrativeGraph(f.service, f.input(operations));
+  const merged = byId((await f.read(result.graphHash)).nodes, 'p2.q1');
+  assert.deepEqual([merged.text, merged.subject], ['Third.\n\nElsewhere.', 'chapter.one']);
+  assert.equal((await f.render(result.graphHash)).text, 'First.\n\nSecond.\n\nThird.\n\nElsewhere.\n\nFourth.');
+  const other = await fixture(t, wrote('paragraph'));
+  await assert.rejects(editNarrativeGraph(other.service, other.input(operations)), /Merge requires compatible roles/u);
+});
+
 test('move, reorder and replacement compose into one successor while preserving IDs and subtrees', async (t) => {
   const f = await fixture(t, (graph) => {
     graph.nodes.push(leaf('nested.a', 'Nested A.'), leaf('nested.b', 'Nested B.'));

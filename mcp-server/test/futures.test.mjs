@@ -744,3 +744,133 @@ test('a series reworded in one branch is still compared as one series, with the 
   assert.deepEqual(Object.values(compared.series[0].branches).map((branch) => branch.readings.length), [2, 2]);
   assert.deepEqual(compared.seriesAsymmetries, []);
 });
+
+test('a forecast that holds only under another forecast\'s answer carries its probability only where that answer holds', async (t) => {
+  const { service, trunk: start } = await setup(t);
+  const trunk = await revise(service, start, { reason: 'A forecast for the case that an outbreak starts.', provenance: prov, upsert: { normalized_cuts: [{ id: 'cut.if.outbreak', parent_event_id: 'forecast.recovery',
+    question: 'If an outbreak starts by 2030, how fast does the town recover?', unit: 'one unit of the modeler\'s belief', conditioning: { cut_id: 'cut.outbreak', answer_key: 'yes' },
+    answers: [{ key: 'fast', weight: 0.5 }, { key: 'slow', weight: 0.4 }, { key: 'remainder', weight: 0.1 }], provenance: declared(2025, 2034) }] } }, 'conditional-forecast');
+  const recovery = (stageId, trunkModelHash) => forkStage(service, forecastStage(trunkModelHash, { requestId: `fork.${stageId}`, stageId, title: 'How fast, if it starts?', horizon: 2034,
+    forecast: { cutId: 'cut.if.outbreak', window: { start: 2025, end: 2034 } }, branches: ['fast', 'slow'].map((key) => ({ key, premise: { boundary: `The town recovers ${key} from the outbreak.`, description: 'Over the window.' } })) }));
+  const chances = (stage) => stage.branches.map((branch) => [branch.probability, branch.jointProbability]);
+  const outbreak = await forkStage(service, forecastStage(trunk));
+
+  const alone = await recovery('alone', trunk);
+  assert.deepEqual(chances(alone), [[null, undefined], [null, undefined]]);
+  assert.match(alone.warnings.join(' '), /cut\.if\.outbreak holds only if yes of cut\.outbreak happens/);
+  const inside = await recovery('inside', outbreak.branches[0].modelHash);
+  assert.deepEqual(chances(inside), [[0.5, 0.15], [0.4, 0.12]]);
+  assert.ok(!inside.warnings.some((warning) => /independent/.test(warning)), 'it is conditioned on exactly that premise');
+  const against = await recovery('against', outbreak.branches[1].modelHash);
+  assert.deepEqual(chances(against), [[null, undefined], [null, undefined]]);
+  assert.match(against.warnings.join(' '), /takes no instead/);
+});
+
+test('with two accepted worlds a premise goes into the one whose time it lies in, whatever the worlds are called', async (t) => {
+  for (const story of ['story', 'z.story']) {
+    const { service, trunk: start } = await setup(t);
+    const trunk = await revise(service, start, { reason: 'A story set in the same model.', provenance: prov, upsert: { events: [event(story, 'The accepted world of the story.', { start: 1850, end: 1900 })],
+      context_roots: [{ event_id: story, kind: 'accepted_world', provenance: prov }] } }, 'story-world');
+    const placed = async (stageId, extra, interval) => {
+      const stage = await forkStage(service, { requestId: `fork.${stageId}`, stageId, title: stageId, trunkModelHash: trunk, ...extra, branches: [{ key: 'it', premise: { boundary: `${stageId}.`, description: 'Assumed.', interval } }], agentId: 'modeler', accessScopes: scopes });
+      const { events, event_relations: relations } = (await definitionOf(service, stage.branches[0].modelHash)).meaning_model;
+      return { world: relations.find((relation) => relation.kind === 'contains' && relation.target_event_id === `future.${stageId}.it.premise`).source_event_id,
+        ends: [story, 'world'].map((id) => events.find((item) => item.id === id).interval.end) };
+    };
+    assert.deepEqual(await placed('flood', { kind: 'assumption', cutoff: 2025, horizon: 2030 }, { start: 2026, end: 2027 }), { world: 'world', ends: [1900, 2030] }, `story world ${story}`);
+    assert.deepEqual(await placed('no-fire', { kind: 'counterfactual', cutoff: 1900, horizon: 1900, counterfactual: { at: 1870 } }, { start: 1870, end: 1871 }), { world: story, ends: [1900, 2025] });
+  }
+});
+
+test('answers of a forecast forked one after another leave the same mass unnamed as answers forked together', async (t) => {
+  const { service, trunk } = await setup(t);
+  const whole = forecastStage(trunk);
+  const only = (key, trunkModelHash = trunk) => forkStage(service, { ...whole, trunkModelHash, requestId: `fork.${key}`, branches: whole.branches.filter((branch) => branch.key === key) });
+  const first = await only('yes');
+  assert.equal(first.unnamedMass, 0.7);
+  assert.ok(first.warnings.some((warning) => /^Only yes is followed/u.test(warning)));
+  const moved = await revise(service, trunk, { reason: 'A market day.', upsert: { events: [event('market.day', 'A market day', { start: 2024, end: 2024 })], event_relations: [contains('world', 'market.day')] } }, 'market');
+  const second = await only('no', moved);
+  assert.equal(second.unnamedMass, 0.1);
+  assert.ok(!second.warnings.some((warning) => /^Only /u.test(warning)), 'yes is followed too');
+  const load = async (key) => (await loadFuture(service, { branch: { stageId: 'outbreak', key }, accessScopes: scopes })).unnamedMass;
+  const compare = async (branches) => (await compareFutures(service, { stageId: 'outbreak', branches, accessScopes: scopes })).unnamedMass;
+  assert.deepEqual([(await listFutures(service, { accessScopes: scopes })).stages[0].unnamedMass, await compare([]), await compare(['yes']), await load('yes'), await load('no')], [0.1, 0.1, 0.1, 0.1, 0.1]);
+  assert.deepEqual((await only('yes')).branches, first.branches, 'a retry of the first call finds its branch');
+  // With every answer branched and nothing left to a remainder, nothing is unnamed: no rounding error is shown.
+  const cut = (await definitionOf(service, trunk)).meaning_model.normalized_cuts.find((item) => item.id === 'cut.outbreak');
+  const counts = await revise(service, trunk, { reason: 'How many?', upsert: { normalized_cuts: [{ ...cut, answers: [['none', 0.7], ['one', 0.2], ['several', 0.1], ['remainder', 0]].map(([key, weight]) => ({ key, weight })) }] } }, 'counts');
+  const all = await forkStage(service, { ...whole, trunkModelHash: counts, requestId: 'fork.counts', stageId: 'counts', branches: ['none', 'one', 'several'].map((key) => ({ key, premise: { boundary: `${key}.`, description: key } })) });
+  assert.equal(all.unnamedMass, 0);
+  assert.equal((await compareFutures(service, { stageId: 'counts', accessScopes: scopes })).unnamedMass, 0);
+});
+
+test('a forecast whose outcomes are described at length is frozen by their first words, and a full copy that is too long is refused by name', async (t) => {
+  const { service, trunk } = await setup(t);
+  const original = (await definitionOf(service, trunk)).meaning_model.normalized_cuts.find((cut) => cut.id === 'cut.outbreak');
+  const told = 'as the town register writes it down on the day it is reported by the clinic, the school or the harbour office, whoever sees it first, and whatever is learned about it afterwards';
+  const cut = { ...original, answers: original.answers.map((answer) => (answer.key === 'remainder' ? answer : { ...answer, meaning: `${answer.key}: ${told}, ${told}.` })) };
+  const frozen = (answers) => ({ ...cut, provenance: [`${FORECAST_METADATA_MARK} ${JSON.stringify({ probabilities: true, cutoff: 2025, window: { start: 2025, end: 2030 }, question: cut.question, unit: cut.unit, answers, settledBy: 'the town register' })}`] });
+  await assert.rejects(revise(service, trunk, { reason: 'Freeze it whole.', upsert: { normalized_cuts: [frozen(cut.answers)] } }, 'freeze.whole'), /cut\.outbreak: its meaning-model-forecast\/v1 entry has 1,\d{3} bytes, and a provenance entry holds 1,024/u);
+  const short = cut.answers.map((answer) => (answer.meaning ? { ...answer, meaning: `${answer.meaning.slice(0, 60)}…` } : answer));
+  const bound = await revise(service, trunk, { reason: 'Freeze it by its first words.', upsert: { normalized_cuts: [frozen(short)] } }, 'freeze.short');
+  const forked = await forkStage(service, forecastStage(bound));
+  assert.deepEqual(forked.branches.map((branch) => [branch.probability, branch.windowStated]), [[0.3, undefined], [0.6, undefined]]);
+  const other = { ...frozen(short), answers: cut.answers.map((answer) => (answer.key === 'yes' ? { ...answer, meaning: 'yes: any illness at all.' } : answer)) };
+  const changed = await revise(service, bound, { reason: 'Another outcome.', upsert: { normalized_cuts: [other] } }, 'freeze.changed');
+  assert.ok((await forkStage(service, forecastStage(changed, { requestId: 'fork.changed', stageId: 'changed' }))).warnings.some((warning) => /no longer matches/u.test(warning)));
+});
+
+test('a comparison too long to show whole says how much is left, and still names what only one sibling follows', async (t) => {
+  const { service, trunk: start } = await setup(t);
+  const ids = Array.from({ length: 20 }, (_, index) => `p.${String(index + 1).padStart(2, '0')}`);
+  const trunk = await revise(service, start, { reason: 'Twenty measures.', upsert: { processes: ids.map((id) => process_(id, `measure ${id}`)) } }, 'measures');
+  const forked = await forkStage(service, forecastStage(trunk));
+  const follow = (key, processes, points, questions) => revise(service, forked.branches.find((branch) => branch.key === key).modelHash, { reason: 'Continue the branch.', upsert: {
+    value_series: processes.map((id) => ({ id: `values.${id}~modeler`, process_id: id, holder: 'modeler', points: Array.from({ length: points }, (_, index) => ({ time: 2026 + index / 4, value: 40 + index, tag: 'exploring' })) })),
+    normalized_cuts: Array.from({ length: questions }, (_, index) => ({ id: `cut.series.${key}.${index}`, parent_event_id: `future.outbreak.${key}.premise`, question: `What of matter ${String(index).padStart(2, '0')}?`, unit: 'share', answers: [{ key: 'some', weight: 0.9 }, { key: 'remainder', weight: 0.1 }], provenance: prov })) } }, `follow.${key}`);
+  await follow('yes', ids, 15, 18); await follow('no', ids.slice(0, 16), 1, 16);
+  const compared = await compareFutures(service, { stageId: 'outbreak', accessScopes: scopes });
+  assert.deepEqual([compared.trajectories.length, compared.moreProcesses, compared.series.length, compared.moreSeries], [16, 4, 16, 2]);
+  assert.deepEqual(compared.asymmetries, ids.slice(16).map((processId) => ({ processId, followedIn: ['yes'], notIn: ['no'] })));
+  assert.deepEqual(compared.seriesAsymmetries.map((item) => [item.question, item.followedIn, item.notIn]), [['What of matter 16?', ['yes'], ['no']], ['What of matter 17?', ['yes'], ['no']]]);
+  const { yes, no } = compared.trajectories[0].branches;
+  assert.deepEqual([yes[0].points.length, yes[0].morePoints, no[0].points.length, no[0].morePoints], [12, 3, 1, undefined]);
+  const loaded = await loadFuture(service, { branch: { stageId: 'outbreak', key: 'yes' }, accessScopes: scopes });
+  assert.deepEqual([loaded.values.length, loaded.moreValues, loaded.series.length, loaded.moreSeries], [16, 4, 16, 2]);
+});
+
+test('each sibling is measured against the trunk it was forked from, so what the trunk learned between two forks is nobody\'s addition', async (t) => {
+  const { service, trunk } = await setup(t);
+  const only = (key, trunkModelHash) => { const stage = forecastStage(trunkModelHash, { requestId: `fork.${key}` }); stage.branches = stage.branches.filter((branch) => branch.key === key); return forkStage(service, stage); };
+  await only('no', trunk);
+  const [values] = (await definitionOf(service, trunk)).value_series;
+  const newer = await revise(service, trunk, { reason: 'What the trunk learned.', upsert: { value_series: [{ ...values, points: [...values.points, { time: 2025, value: 515, tag: 'sketch' }] }],
+    events: [event('market.2025', 'The 2025 market', { start: 2025, end: 2025 })], event_relations: [contains('world', 'market.2025')] } }, 'learned');
+  await only('yes', newer);
+  const compared = await compareFutures(service, { stageId: 'outbreak', accessScopes: scopes });
+  assert.deepEqual(compared.branches.map((branch) => [branch.key, branch.added, branch.eventsHere, branch.trunk?.modelHash]), [['no', { events: 0, cuts: 0, valuePoints: 0 }, [], trunk], ['yes', { events: 0, cuts: 0, valuePoints: 0 }, [], newer]]);
+  assert.deepEqual([compared.trajectories, compared.asymmetries, compared.underdeveloped], [[], [], []]);
+  const no = await loadFuture(service, { branch: { stageId: 'outbreak', key: 'no' }, accessScopes: scopes });
+  assert.ok(!no.agenda.open.some((item) => item.kind === 'sibling-asymmetry'), 'the sibling is not said to follow what its trunk already held');
+});
+
+test('the waiting option can be forked beside the options of a decision that lacked it, and the stage then has it', async (t) => {
+  const { service, trunk } = await setup(t);
+  const option = (key, extra = {}) => ({ key, premise: { boundary: `The council chooses ${key}.`, description: key, interval: { start: 2026, end: 2026 } }, ...extra });
+  const fork = (requestId, branches, stageId = 'wells') => forkStage(service, { requestId, stageId, title: 'Close the wells?', trunkModelHash: trunk, kind: 'decision', cutoff: 2025, horizon: 2030,
+    decision: { at: 2026, deciderId: 'referent.ben' }, branches, agentId: 'modeler', accessScopes: scopes });
+  const asked = async (key) => (await loadFuture(service, { branch: { stageId: 'wells', key }, accessScopes: scopes })).agenda.open.some((item) => item.kind === 'baseline-absent');
+  const first = await fork('d.1', [option('close'), option('filter')]);
+  assert.ok(first.warnings.some((warning) => /Fork that option beside them/u.test(warning)));
+  assert.equal(await asked('close'), true);
+  const wait = await fork('d.2', [option('wait', { baseline: true })]);
+  assert.deepEqual(wait.warnings.filter((warning) => /^(?:Only|No option)/u.test(warning)), []);
+  assert.deepEqual((await compareFutures(service, { stageId: 'wells', accessScopes: scopes })).branches.map((branch) => [branch.key, branch.baseline]), [['close', undefined], ['filter', undefined], ['wait', true]]);
+  assert.deepEqual([await asked('close'), await asked('filter')], [false, false]);
+  const pump = await fork('d.3', [option('pump')]);
+  assert.ok(!pump.warnings.some((warning) => /No option waits/u.test(warning)), 'the stage has a waiting option');
+  assert.equal(await asked('pump'), false);
+  assert.deepEqual((await fork('d.1', [option('close'), option('filter')])).branches, first.branches, 'the first call can still be repeated');
+  await assert.rejects(fork('d.4', [option('close')], 'alone'), /compares at least two options/u);
+});

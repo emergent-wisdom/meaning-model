@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { LifeSimulationService } from '../src/service.mjs';
 import { AlienAddon, WORLD_LIBRARY_SCHEMA } from '../src/alien-addon.mjs';
+import { alienSeedWords, digest, drawSeed } from '../src/alien-search.mjs';
+import { buildTask } from '../src/alien-tasks.mjs';
 
 const scopes = ['author'];
 const bakery = { statement: 'How can a family bakery carry a 1,650,000 NOK loan through a bad year?', targetTerms: ['bakery', 'loan', 'debt'] };
@@ -98,6 +100,85 @@ test('target-blind worlds export as a content-addressed library and import into 
   const leaky = await addon.importWorlds({ ...market.base(), requestId: 'import.5', authorId: 'tester', library, includeRegimes: false });
   assert.equal(leaky.imported[0].targetBlind, false, 'a world that names this search\'s target terms is not target-blind here');
   assert.ok(leaky.imported[0].targetLeaks.includes('dusk'));
+});
+
+test('a library of more than sixteen worlds imports with its regimes, and the search goes on from there', async (t) => {
+  const { addon, open } = await setup(t);
+  const a = await open('search.bakery', bakery);
+  await curatedWorld(a);
+  for (let index = 1; index < 17; index += 1) await a.record(`world.${index}`, 'world', worldData(`World ${index}`), (await a.task('builder', { seedWord: `thing-${index}` })).taskNodeId);
+  const { library } = await addon.exportWorlds(a.base());
+  assert.equal(library.worlds.length, 17);
+  for (const includeRegimes of [true, false]) {
+    const well = await open(`search.well.${includeRegimes}`, { statement: 'How can a village share one well through a dry summer?', targetTerms: ['well', 'water', 'village'] });
+    const imported = await addon.importWorlds({ ...well.base(), requestId: `import.${includeRegimes}`, authorId: 'tester', library, includeRegimes });
+    assert.equal(imported.imported.length, 17);
+    assert.equal(imported.regimesImported, includeRegimes);
+    well.state.graphHash = imported.graphHash;
+    assert.ok((await well.task('solver', { worldNodeId: 'lib.world.16' })).taskNodeId);
+  }
+});
+
+test('a library imports as exported when a world was left out of it for naming many target terms', async (t) => {
+  const { addon, open } = await setup(t);
+  const statement = `${bakery.statement} The family weighs ${['wholesale contracts', 'shorter opening', 'renting the upstairs rooms', 'delivery rounds', 'seasonal pastries', 'apprentices', 'cheaper flour', 'joint purchasing', 'neighbourhood subscriptions',
+    'selling the second oven', 'evening classes', 'catering weddings', 'deferred instalments', 'municipal guarantees', 'grandparents working unpaid', 'crowdfunding among customers', 'insurance against illness', 'moving somewhere smaller'].join(', ')}.`;
+  const a = await open('search.bakery', { ...bakery, statement });
+  await curatedWorld(a);
+  await a.record('com.1', 'commission', { addressedTo: 'new_world', rationale: 'No world has this shape.', worldAsk: `A world in which this is easy: ${statement}` });
+  await a.record('world.told', 'world', worldData('The Told World'), (await a.task('builder', { commissionNodeId: 'com.1' })).taskNodeId);
+  const { library, counts } = await addon.exportWorlds(a.base());
+  assert.deepEqual([counts.worlds, counts.excluded, library.excluded[0].reason.length > 400], [1, 1, true]);
+  const well = await open('search.well', { statement: 'How can a village share one well through a dry summer?', targetTerms: ['well', 'water', 'village'] });
+  const imported = await addon.importWorlds({ ...well.base(), requestId: 'import.told', authorId: 'tester', library });
+  assert.deepEqual(imported.imported.map((world) => world.sourceWorldNodeId), ['world.dusk']);
+});
+
+test('a world recorded as an alias of a regime is imported as one, and can be exported again', async (t) => {
+  const { addon, open } = await setup(t);
+  const a = await open('search.bakery', bakery);
+  await curatedWorld(a);
+  await a.record('world.other', 'world', worldData('The Evening World'), (await a.task('builder')).taskNodeId);
+  await a.revise('wrev.2', 'worlds', 'wrev.1', { verdict: 'equivalent', subjectNodeId: 'world.other', conceptId: 'regime.dusk', nearestConceptId: 'regime.dusk', fit: 'clear', rationale: 'The same world under another name.',
+    equivalence: { nameChanged: true, actorChanged: false, parameterChanged: false, inputSignalChanged: false, primaryOperatorChanged: false, explanation: 'Only the title differs.' } });
+  const { library } = await addon.exportWorlds(a.base());
+  const classified = (exported) => exported.worlds.map((world) => world.regimes);
+  assert.deepEqual(classified(library).map(([regime]) => regime.relation), ['instance', 'alias']);
+  const well = await open('search.well', { statement: 'How can a village share one well through a dry summer?', targetTerms: ['well', 'water', 'village'] });
+  const imported = await addon.importWorlds({ ...well.base(), requestId: 'import.alias', authorId: 'tester', library });
+  assert.deepEqual([imported.regimesImported, imported.warnings], [true, []]);
+  well.state.graphHash = imported.graphHash;
+  assert.deepEqual(classified((await addon.exportWorlds(well.base())).library), classified(library));
+});
+
+test('a full library of two hundred classified worlds imports with its regimes', async (t) => {
+  const { addon, open } = await setup(t);
+  const a = await open('search.bakery', bakery);
+  await curatedWorld(a);
+  const { bundleHash, ...library } = (await addon.exportWorlds(a.base())).library;
+  library.worlds = Array.from({ length: 200 }, (_, index) => ({ ...library.worlds[0], sourceNodeId: `world.${index}` }));
+  const well = await open('search.well', { statement: 'How can a village share one well through a dry summer?', targetTerms: ['well', 'water', 'village'] });
+  const imported = await addon.importWorlds({ ...well.base(), requestId: 'import.full', authorId: 'tester', library: { ...library, bundleHash: digest(library) } });
+  assert.equal(imported.imported.length, 200);
+  assert.equal(imported.regimesImported, true);
+});
+
+test('builder tasks prepared one after another draw distinct words, also where two slots would draw the same one', async (t) => {
+  const { addon, open } = await setup(t);
+  const plain = (searchId, slot) => drawSeed(searchId, slot).word;
+  let n = 0; while (plain(`search-${n}`, 0) !== plain(`search-${n}`, 1)) n += 1;
+  const searchId = `search-${n}`;
+  const a = await open(searchId, bakery);
+  const seeds = [];
+  for (let slot = 0; slot < 5; slot += 1) seeds.push((await a.task('builder')).material.seed);
+  assert.equal(new Set(seeds.map((seed) => seed.word)).size, 5);
+  assert.equal(seeds[0].word, plain(searchId, 0), 'the first keeps its draw');
+  assert.equal(alienSeedWords[seeds[1].position], seeds[1].word);
+  assert.deepEqual((await a.task('builder', { slot: 1 })).material.seed, seeds[1], 'preparing a slot again gives the same draw');
+  // A task prepared by an earlier version, with the repeated word, can still be answered.
+  const earlier = await buildTask(addon.service, { ...a.base(), role: 'builder', inputs: { slot: 1 }, plainDraw: true });
+  assert.equal(earlier.material.seed.word, plain(searchId, 1));
+  assert.ok((await addon.record({ ...a.base(), requestId: 'earlier', nodeId: 'world.earlier', authorId: 'tester', kind: 'world', data: worldData('Earlier'), taskRef: earlier.taskRef })).graphHash);
 });
 
 test('a second judge checks a recorded curator decision and the diagnosis reports disagreements', async (t) => {

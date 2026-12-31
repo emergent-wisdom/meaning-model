@@ -801,17 +801,14 @@ fn narrative_render_sequence(
     for children in contains.values_mut().chain(next.values_mut()) {
         children.sort();
     }
-    fn visit(
-        id: &str,
-        graph: &CompiledNarrativeGraph,
-        visible: &BTreeSet<String>,
-        contains: &BTreeMap<String, Vec<(u64, String, String)>>,
-        next: &BTreeMap<String, Vec<(u64, String, String)>>,
-        seen: &mut BTreeSet<String>,
-        output: &mut Vec<String>,
-    ) {
+    // The nodes still to visit are kept in a list, the next one last: a chain of `next` links can be as long as a graph
+    // may be, which is more than one call for each link can go.
+    let mut seen = BTreeSet::new();
+    let mut output = Vec::new();
+    let mut waiting: Vec<&str> = roots.iter().rev().map(String::as_str).collect();
+    while let Some(id) = waiting.pop() {
         if !visible.contains(id) || !seen.insert(id.to_owned()) {
-            return;
+            continue;
         }
         let node = graph
             .nodes
@@ -820,28 +817,9 @@ fn narrative_render_sequence(
         if node.render == NarrativeInclusionPolicy::Include {
             output.push(id.to_owned());
         }
-        if let Some(children) = contains.get(id) {
-            for (_, _, child) in children {
-                visit(child, graph, visible, contains, next, seen, output);
-            }
-        } else if let Some(successors) = next.get(id) {
-            for (_, _, successor) in successors {
-                visit(successor, graph, visible, contains, next, seen, output);
-            }
+        if let Some(following) = contains.get(id).or_else(|| next.get(id)) {
+            waiting.extend(following.iter().rev().map(|(_, _, target)| target.as_str()));
         }
-    }
-    let mut seen = BTreeSet::new();
-    let mut output = Vec::new();
-    for root in roots {
-        visit(
-            root,
-            graph,
-            &visible,
-            &contains,
-            &next,
-            &mut seen,
-            &mut output,
-        );
     }
     output
 }

@@ -29,6 +29,7 @@ import { BRIEF_QUESTIONS, briefRepliesEnabled } from './lean-results.mjs';
 import { cutFamily } from './cut-family.mjs';
 import { birthOfLife, filedByDefault, isLife } from './process-root.mjs';
 import { BREADTH_ANSWER_LINE, BREADTH_CANDIDATE_LINE, BREADTH_SIGNALS_LINE, KEPT_WHOLE_LINE, processOfLine } from './carve-lines.mjs';
+import { textStart } from './paging.mjs';
 
 export const SLOW_PROCESSES = Object.freeze(['body', 'kin', 'partnership', 'work', 'place', 'means', 'knowledge', 'standing', 'meaning']);
 // How a person responds, followed across the life: the starting carve life_people_record opens (people-record.mjs).
@@ -156,7 +157,11 @@ export function indexModel(model) {
   const regularities = (mm.abstract_relations ?? []).filter((relation) => !relation.withdrawn && relation.kind !== 'specialization'
     && !(relation.provenance ?? []).some((line) => String(line).startsWith(KEPT_WHOLE_LINE))).length;
   const filedEdges = filedByDefault(model?.processes ?? [], model?.decomposition ?? model?.decompositions ?? []);
-  const abstractions = { concepts: (mm.concepts ?? []).length, abstractRelations: (mm.abstract_relations ?? []).length, regularities, abstractCuts: (mm.abstract_cuts ?? []).length,
+  // An answer to the breadth check or the review of areas is kept as a concept (breadth.mjs). It says what was looked at,
+  // and counts among the model's concepts only once something realizes it.
+  const realized = new Set((mm.realizations ?? []).map((item) => item.concept_id));
+  const concepts = (mm.concepts ?? []).filter((concept) => realized.has(concept.id) || !(concept.provenance ?? []).some((line) => String(line).startsWith(BREADTH_CANDIDATE_LINE))).length;
+  const abstractions = { concepts, abstractRelations: (mm.abstract_relations ?? []).length, regularities, abstractCuts: (mm.abstract_cuts ?? []).length,
     laws: (model?.laws ?? []).length, claims: (model?.initial_claims ?? []).length, realizations: (mm.realizations ?? []).length,
     dependencies: (model?.dependencies ?? []).length, decompositions: (model?.decomposition ?? model?.decompositions ?? []).length,
     // The edges the modeler chose: not what the quick tools file on their own under a life or under the whole.
@@ -297,15 +302,27 @@ export function readPerson(index, personId) {
   return { personId, referent, life, lifeLength: span(life), slow, processes, periods, cuts, arcs, own };
 }
 
-const describe = (event) => (event?.description ?? event?.boundary ?? event?.id ?? '').toString().slice(0, 160);
-const title = (event) => (event?.boundary ?? event?.id ?? '').toString().slice(0, 160).replace(/\.$/u, '');
+const describe = (event) => textStart((event?.description ?? event?.boundary ?? event?.id ?? '').toString(), 160);
+const title = (event) => textStart((event?.boundary ?? event?.id ?? '').toString(), 160).replace(/\.$/u, '');
 const when = (event) => (start(event) === null ? 'at an untimed moment' : end(event) !== null && end(event) !== start(event) ? `from ${start(event)} to ${end(event)}` : `at ${start(event)}`);
+
+// Whose account a person's reading belongs to: a belief or an inner view lies in a root of its own, and what lies in
+// the accepted world's, or in none, is what the world holds. Two accounts are never read as one line.
+const accountOf = (index, eventId) => { const root = contextRootOf(index, eventId); return root && index.rootKinds.get(root) !== 'accepted_world' ? root : ''; };
+// The readings of one question level by level, each level in order of time: a reading over a stretch is the average
+// over it and those inside it are its detail, so a reading is compared with others of its level, never with either.
+function readingLevels(list) {
+  const levels = new Map();
+  const inside = (item, other) => other !== item && start(other.event) <= start(item.event) && start(item.event) < end(other.event)
+    && end(other.event) >= (end(item.event) ?? start(item.event)) && span(other.event) > (span(item.event) ?? 0);
+  for (const item of list) push(levels, list.filter((other) => inside(item, other)).length, item);
+  return [...levels.values()].map((level) => level.sort((a, b) => start(a.event) - start(b.event)));
+}
 
 // Consecutive Cuts asking the same question can prompt a review of a large shift and its explanation.
 function uncausedShifts(series, causes, subjectLabel, causedBy = () => false) {
   const found = [];
-  for (const list of series.values()) {
-    list.sort((a, b) => start(a.event) - start(b.event));
+  for (const list of [...series.values()].flatMap(readingLevels)) {
     for (let i = 1; i < list.length; i += 1) {
       const [before, after] = [list[i - 1], list[i]];
       const weights = (cut) => Object.fromEntries(answersOf(cut).map((answer) => [answer.key, answer.weight]));
@@ -342,24 +359,35 @@ function contextRootOf(index, eventId) {
   return null;
 }
 
+// The tools a question names, chosen from what the surface offers (surfaceModes), so that a question does not send
+// anyone to a tool that is not there. Asked without a server, where no surface is known, a question names them all.
+const everyTool = () => true;
+const inspectThenRevise = (offered) => `${offered('life_meaning_query') ? 'life_meaning_query or ' : ''}life_model_inspect, then life_model_revise if needed`;
+const inspectOrRevise = (offered) => `${offered('life_meaning_query') ? 'life_meaning_query' : 'life_model_inspect'} or life_model_revise`;
+const giveLife = (offered) => (offered('life_profile_compile') ? 'life_people_record, or life_profile_compile (person_scaffold) or life_model_revise' : 'life_people_record or life_model_revise');
+
 // A person's open questions, most structural first.
-function personQuestions(index, person, name, principal, wholeLives = storyProfile(), drawn = null) {
+function personQuestions(index, person, name, principal, wholeLives = storyProfile(), drawn = null, offered = everyTool, sufficient = null) {
   const questions = [];
   const ask = (kind, question, tool, extra = {}) => { if (asked(kind, wholeLives)) questions.push({ kind, subject: person.personId, principal, question, tool, ...extra }); };
   if (!person.referent) {
-    ask('life-missing', `${name} is not in the model. Who are they? Give them a referent and a whole life: life_people_record in one call, or from the person template (person_scaffold) or from processes of your own.`, 'life_people_record, or life_profile_compile (person_scaffold) or life_model_revise');
+    ask('life-missing', `${name} is not in the model. Who are they? Give them a referent and a whole life: life_people_record in one call, or from the person template (person_scaffold) or from processes of your own.`, giveLife(offered));
     return questions;
   }
   if (!person.life) {
-    ask('life-missing', `${name} has no life in the model, only a name. Give them a lifecycle Event over their whole life, from birth to death or to now, holding the processes their life runs through: life_people_record does this in one call, the person template (person_scaffold) is another starting point, processes of your own another.`, 'life_people_record, or life_profile_compile (person_scaffold) or life_model_revise');
+    ask('life-missing', `${name} has no life in the model, only a name. Give them a lifecycle Event over their whole life, from birth to death or to now, holding the processes their life runs through: life_people_record does this in one call, the person template (person_scaffold) is another starting point, processes of your own another.`, giveLife(offered));
     return questions;
   }
   if (person.lifeLength === null) ask('life-untimed', `${name}'s life has no interval. When were they born, and when does the life end or the work leave it? Without time the model cannot keep their states consistent.`, 'life_model_revise');
-  if (person.processes.length < 3) ask('processes-few', `This recognizer found ${person.processes.length} long-running process${person.processes.length === 1 ? '' : 'es'} directly within ${name}'s life Event. Read the existing descriptions and other model structure before concluding that a process is missing. What would explain this life better? The person template suggests body, kin, partnership, work, place, means, knowledge, standing and meaning; use these, your own processes or fewer of them where relevant. A recognized process count is not a depth requirement.`, 'life_meaning_query or life_model_inspect, then life_model_revise if needed');
-  const empty = person.processes.filter((item) => item.opened === 0).map((item) => item.eventId.match(/\.is\.([a-z]+)$/u)?.[1] ?? item.what);
-  if (empty.length) ask('process-empty', `${name}'s ${empty.join(', ')} ${empty.length === 1 ? 'has' : 'have'} no recognized child Events or Cuts. Read their descriptions and other related records before treating them as unexplained. Which episodes or changes matter to the current question? Open a process where the causality needs it; a useful qualitative account does not require numerical Cuts.`, 'life_meaning_query or life_model_inspect, then life_model_revise if needed', { processes: empty });
+  if (person.processes.length < 3) ask('processes-few', `This recognizer found ${person.processes.length} long-running process${person.processes.length === 1 ? '' : 'es'} directly within ${name}'s life Event. Read the existing descriptions and other model structure before concluding that a process is missing. What would explain this life better? The person template suggests body, kin, partnership, work, place, means, knowledge, standing and meaning; use these, your own processes or fewer of them where relevant. A recognized process count is not a depth requirement.`, inspectThenRevise(offered));
+  // A note about one of them, its Event or a number it holds, answers the question for that one. With every one of them
+  // noted the question names their Events, so that it counts as answered (modelQuestions).
+  const unopened = person.processes.filter((item) => item.opened === 0), idsIn = (item) => [item.eventId, ...(index.events.get(item.eventId)?.process_ids ?? [])];
+  const left = unopened.filter((item) => !sufficient?.covers({ kind: 'process-empty', eventIds: idsIn(item) }));
+  const empty = (left.length ? left : unopened).map((item) => item.eventId.match(/\.is\.([a-z]+)$/u)?.[1] ?? item.what);
+  if (empty.length) ask('process-empty', `${name}'s ${empty.join(', ')} ${empty.length === 1 ? 'has' : 'have'} no recognized child Events or Cuts. Read their descriptions and other related records before treating them as unexplained. Which episodes or changes matter to the current question? Open a process where the causality needs it; a useful qualitative account does not require numerical Cuts.`, inspectThenRevise(offered), { processes: empty, ...(left.length ? {} : { eventIds: unopened.flatMap(idsIn) }) });
   if (!person.periods.length) {
-    ask('periods-missing', `No bounded life periods were recognized directly within ${name}'s life Event. Read the existing life descriptions, dossier and other model structure first. Which periods explain the current choices, and is any relevant history still unresolved? Add or link the needed periods; a complete partition of the life is optional, not a requirement to invent its unneeded remainder.`, 'life_meaning_query or life_model_inspect, then life_model_revise if needed');
+    ask('periods-missing', `No bounded life periods were recognized directly within ${name}'s life Event. Read the existing life descriptions, dossier and other model structure first. Which periods explain the current choices, and is any relevant history still unresolved? Add or link the needed periods; a complete partition of the life is optional, not a requirement to invent its unneeded remainder.`, inspectThenRevise(offered));
   } else if (start(person.life) !== null) {
     let cursor = start(person.life);
     const tolerance = (person.lifeLength ?? 0) * 0.02;
@@ -380,7 +408,7 @@ function personQuestions(index, person, name, principal, wholeLives = storyProfi
     for (const period of person.periods) {
       const inside = [period.id, ...descendants(index, period.id)];
       if (!inside.some((eventId) => (index.cutsByEvent.get(eventId) ?? []).some((cut) => !readingCut(index, cut))) && !innerWithin(period)) {
-        ask('period-uncut', `No Cut was recognized in ${name}'s period "${describe(period)}" (${when(period)}). Their outlook may already be described qualitatively; read it first. What did they expect, what was at risk, and does this explain the relevant choices? Add an outlook or conditional threat Cut only if a meaningful comparison and declared unit call for numerical shares.`, 'life_meaning_query or life_model_inspect, then life_model_revise if needed', { at: [start(period), end(period)] });
+        ask('period-uncut', `No Cut was recognized in ${name}'s period "${describe(period)}" (${when(period)}). Their outlook may already be described qualitatively; read it first. What did they expect, what was at risk, and does this explain the relevant choices? Add an outlook or conditional threat Cut only if a meaningful comparison and declared unit call for numerical shares.`, inspectThenRevise(offered), { at: [start(period), end(period)] });
       }
     }
   }
@@ -410,12 +438,12 @@ function personQuestions(index, person, name, principal, wholeLives = storyProfi
   // reads it: the question must not say that none was recognized.
   const wantCuts = person.cuts.filter((item) => cutKind(item.cut) === 'wants' || cutFamily(item.cut) === 'wants');
   if (!wantCuts.length) {
-    ask('wants-missing', `No motivational-attention Cut was recognized for ${name}. Their wants may already be expressed in descriptions or other records. Read those first: what do they most deeply want, which learned wants serve it, and how do these explain their choices? Refine a missing distinction where useful; add a Cut only when a declared comparison and unit call for one.`, 'life_meaning_query or life_model_inspect, then life_model_revise if needed');
+    ask('wants-missing', `No motivational-attention Cut was recognized for ${name}. Their wants may already be expressed in descriptions or other records. Read those first: what do they most deeply want, which learned wants serve it, and how do these explain their choices? Refine a missing distinction where useful; add a Cut only when a declared comparison and unit call for one.`, inspectThenRevise(offered));
   } else if (wantCuts.every((item) => answersOf(item.cut).every((answer) => SHARED_WANTS.has(answer.key)))) {
-    ask('wants-generic', `${name}'s recognized motivational-attention Cuts use only the shared vocabulary (belonging, competence, autonomy, understanding, well-being). Their particular wants may already be described elsewhere. What does ${name} most deeply want, which learned want serves or displaces it, and where do two conflict? Inspect that account before adding categories.`, 'life_meaning_query or life_model_revise');
+    ask('wants-generic', `${name}'s recognized motivational-attention Cuts use only the shared vocabulary (belonging, competence, autonomy, understanding, well-being). Their particular wants may already be described elsewhere. What does ${name} most deeply want, which learned want serves or displaces it, and where do two conflict? Inspect that account before adding categories.`, inspectOrRevise(offered));
   }
   if (person.arcs.length < 2) {
-    ask('shocks-few', `This recognizer found ${person.arcs.length} change arcs for ${name}; changes may already be described elsewhere. Read those records first. Which changes, if any, explain their anticipation, adaptation and current choices? Use a change arc or another structure where it clarifies the account. Do not invent shocks to meet a count; a stable process can also explain a life.`, 'life_meaning_query or life_model_inspect, then life_model_revise if needed');
+    ask('shocks-few', `This recognizer found ${person.arcs.length} change arcs for ${name}; changes may already be described elsewhere. Read those records first. Which changes, if any, explain their anticipation, adaptation and current choices? Use a change arc or another structure where it clarifies the account. Do not invent shocks to meet a count; a stable process can also explain a life.`, inspectThenRevise(offered));
   }
   for (const item of person.arcs) {
     if (!item.adaptation) continue;
@@ -426,12 +454,12 @@ function personQuestions(index, person, name, principal, wholeLives = storyProfi
   const series = new Map();
   for (const item of person.cuts) {
     if (start(item.event) === null || cutKind(item.cut) === 'decision' || readingCut(index, item.cut)) continue;
-    push(series, `${questionOf(item.cut).toLowerCase().trim()}|${item.cut.unit}`, item);
+    push(series, `${accountOf(index, item.event.id)}|${questionOf(item.cut).toLowerCase().trim()}|${item.cut.unit}`, item);
   }
   // Nothing about this person followed over time: no question about them read at two dated times. The series checks
   // see only series that exist, so a person with none needs asking here.
   if (![...series.values()].some((list) => list.length >= 2)) {
-    ask('development-missing', `Nothing about ${name} is followed over time: no question about them has two dated readings. Which of their processes does the work lean on: an outlook, a belief about themselves, a relationship, their work? Carve it into its exclusive categories and record its readings across their life with life_series_record, one for each stretch it holds steady. ${changeQuestions}`, 'life_series_record');
+    ask('development-missing', `Nothing about ${name} is followed over time as shares (dated values do not count). Which of their processes does the work lean on: an outlook, a belief about themselves, a relationship, their work? Carve it into its exclusive categories and record its readings across their life with life_series_record, one for each stretch it holds steady. ${changeQuestions}`, 'life_series_record');
   }
   // Two questions of a principal, not part of the least a life needs: a life with values and nothing that happened in
   // it, and a life whose way of responding nothing follows.
@@ -473,9 +501,9 @@ function personQuestions(index, person, name, principal, wholeLives = storyProfi
     const tolerance = Math.max(length, container / 20, (person.lifeLength ?? 0) / 1_000);
     const around = person.cuts.filter((entry) => entry !== item && ['wants', 'feels', 'how'].includes(cutKind(entry.cut))
       && start(entry.event) !== null && t !== null && start(entry.event) >= t - tolerance && start(entry.event) <= (end(item.event) ?? t) + tolerance);
-    if (!around.length) ask('moment-unmodeled', `At "${describe(item.event)}" (${when(item.event)}), before ${name} decides "${item.cut.question}", no nearby wants, feelings or problem-solving Cuts were recognized. What circumstances, wants, knowledge, feelings and constraints explain this choice? Read existing descriptions and other records first; refine the causal account if needed. Numerical Cuts are useful only for declared comparisons, not required scores for a choice.`, 'life_meaning_query or life_model_revise', { at: [t, end(item.event)], cuts: [item.cut.id] });
+    if (!around.length) ask('moment-unmodeled', `At "${describe(item.event)}" (${when(item.event)}), before ${name} decides "${item.cut.question}", no nearby wants, feelings or problem-solving Cuts were recognized. What circumstances, wants, knowledge, feelings and constraints explain this choice? Read existing descriptions and other records first; refine the causal account if needed. Numerical Cuts are useful only for declared comparisons, not required scores for a choice.`, inspectOrRevise(offered), { at: [t, end(item.event)], cuts: [item.cut.id] });
     const outside = [...ancestors(index, item.event.id)].filter((eventId) => !person.own.has(eventId));
-    if (!outside.length) ask('why-local', `Why does "${item.cut.question}" arise for ${name}? No enclosing Event outside this person's recognized life was found through contains links. That does not rule out causes in other relations or descriptions. Inspect those first, then model any relevant wider developments (institutions, money, technology, family history or place) that the explanation still needs, at their own resolution.`, 'life_meaning_query or life_model_revise', { cuts: [item.cut.id] });
+    if (!outside.length) ask('why-local', `Why does "${item.cut.question}" arise for ${name}? No enclosing Event outside this person's recognized life was found through contains links. That does not rule out causes in other relations or descriptions. Inspect those first, then model any relevant wider developments (institutions, money, technology, family history or place) that the explanation still needs, at their own resolution.`, inspectOrRevise(offered), { cuts: [item.cut.id] });
   }
   // Lack of a recognized decision Cut does not mean that a person makes no choices. A choice set up through the small
   // tools has no unit that names it a decision: it is a Cut a draw is recorded on, or a weighed question asked once
@@ -484,7 +512,7 @@ function personQuestions(index, person, name, principal, wholeLives = storyProfi
   const fork = (item) => cutKind(item.cut) === 'other' && cutFamily(item.cut) === null && !readingCut(index, item.cut) && !item.cut.conditioning
     && answersOf(item.cut).filter((answer) => answer.key !== 'remainder').length >= 2 && askedOnce(item);
   if (principal && !person.cuts.some((entry) => cutKind(entry.cut) === 'decision' || drawn?.has(entry.cut.id) || fork(entry))) {
-    ask('choices-missing', `No decision Cut was recognized for ${name}; their choices may already be recorded as Events or in descriptions. What do they choose, between which options, and why? Read and preserve accepted outcomes, then refine any missing causal account. A decision Cut and recorded draw are optional for a still-open fictional choice whose quantitative question and uncertainty are delegated to you; never redraw retrospective history.`, 'life_meaning_query or life_model_revise');
+    ask('choices-missing', `No decision Cut was recognized for ${name}; their choices may already be recorded as Events or in descriptions. What do they choose, between which options, and why? Read and preserve accepted outcomes, then refine any missing causal account. A decision Cut and recorded draw are optional for a still-open fictional choice whose quantitative question and uncertainty are delegated to you; never redraw retrospective history.`, inspectOrRevise(offered));
   }
   return questions;
 }
@@ -554,7 +582,7 @@ export function flatStretches(model, subject, limit = 3, { world = false } = {})
   const order = (x, y) => (rank.get(x.id) ?? Infinity) - (rank.get(y.id) ?? Infinity) || (span(x) ?? 0) - (span(y) ?? 0);
   return unopenedStretches(index, readingSeries(index), { subject, world }).slice(0, limit)
     .map(({ item, a, b, happenings }) => ({ question: questionOf(item.cut), from: a, to: b, events: happenings.length,
-      examples: [...happenings].sort(order).slice(0, 3).map((event) => String(event.boundary ?? event.id).replace(/\s+/gu, ' ').slice(0, 60)), cut: item.cut.id }));
+      examples: [...happenings].sort(order).slice(0, 3).map((event) => textStart(String(event.boundary ?? event.id).replace(/\s+/gu, ' '), 60)), cut: item.cut.id }));
 }
 const sharesText = (values) => Object.entries(values).filter(([key, value]) => key !== 'remainder' || Math.abs(value) > 1e-9)
   .map(([key, value]) => `${key} ${(Math.round(value * 100) / 100).toFixed(2)}`).join(', ');
@@ -617,11 +645,14 @@ function processEvidence(index, id) {
     (index.model.value_series ?? []).filter((item) => related.has(item.process_id))];
 }
 
-function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(), shown = null, sufficient = null) {
+function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(), shown = null, sufficient = null, offered = everyTool) {
   const questions = [];
   const ask = (kind, question, tool, extra = {}) => { if (asked(kind, wholeLives)) questions.push({ kind, subject: null, principal: false, question, tool, ...extra }); };
+  // A question that lists records, each of them answerable alone, is asked about those that no note answers. With every
+  // one of them noted the list stays whole, and the question counts as answered (modelQuestions).
+  const left = (kind, field, list) => { const open = sufficient ? list.filter((item) => !sufficient.covers({ kind, [field]: [item.id] })) : list; return open.length ? open : list; };
   const timed = [...index.events.values()].filter((event) => span(event) !== null);
-  if (index.events.size && !timed.length) ask('time-missing', 'No explicit Event interval was found. Does this model need to answer temporal questions? Inspect any ordering, descriptions and declared clock first; add intervals at the supported resolution where needed. A timeless conceptual model need not acquire invented dates.', 'life_meaning_query or life_model_revise');
+  if (index.events.size && !timed.length) ask('time-missing', 'No explicit Event interval was found. Does this model need to answer temporal questions? Inspect any ordering, descriptions and declared clock first; add intervals at the supported resolution where needed. A timeless conceptual model need not acquire invented dates.', inspectOrRevise(offered));
   if (timed.length) {
     const first = minOf(timed.map(start));
     const last = maxOf(timed.map(end));
@@ -633,7 +664,7 @@ function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(
     const hasEnclosure = targetAncestors.length > 0 && [...targetAncestors[0]].some((eventId) =>
       targetAncestors.every((parents) => parents.has(eventId)));
     if (!hasEnclosure && (longest < (last - first) * 0.8 || (lives.length && longest <= longestLife * 1.2))) {
-      ask('macro-missing', `Recorded intervals span ${first} to ${last}, and no shared enclosing Event was recognized through contains links. Bounded intervals do not establish that a wider world or its explanation is absent. Read the existing context, relations and descriptions: which longer or wider developments actually explain this situation, and does any consequential gap remain? Model only the relevant missing context at its own resolution.`, 'life_meaning_query or life_model_revise');
+      ask('macro-missing', `Recorded intervals span ${first} to ${last}, and no shared enclosing Event was recognized through contains links. Bounded intervals do not establish that a wider world or its explanation is absent. Read the existing context, relations and descriptions: which longer or wider developments actually explain this situation, and does any consequential gap remain? Model only the relevant missing context at its own resolution.`, inspectOrRevise(offered));
     }
   }
   // A driver nobody has opened: a process that is one number, with nothing beneath it, that the Events keep moving. It
@@ -646,13 +677,13 @@ function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(
   const forNow = filedByDefault(index.model?.processes ?? [], index.model?.decomposition ?? index.model?.decompositions ?? []);
   for (const edge of index.model?.decomposition ?? index.model?.decompositions ?? []) if (!forNow.underWhole(edge)) divided.add(edge.parent);
   const lifeIds = lives.map((item) => item.id);
-  const ofPerson = (process) => lifeIds.includes(process.subject) || lifeIds.some((lifeId) => String(process.id).startsWith(`${lifeId}.`));
+  const ofPerson = (process) => lifeIds.includes(process.scale?.subject_referent_id) || lifeIds.some((lifeId) => String(process.id).startsWith(`${lifeId}.`));
   const movedBy = new Map();
   for (const event of index.events.values()) {
     for (const processId of new Set([...(event.levels ?? []).map((level) => level.process_id), ...(event.process_ids ?? [])])) movedBy.set(processId, (movedBy.get(processId) ?? 0) + 1);
   }
-  const drivers = (index.processList ?? []).filter((process) => !divided.has(process.id) && !ofPerson(process)
-    && !String(process.id).startsWith('concept-index.') && (movedBy.get(process.id) ?? 0) >= 2)
+  const drivers = left('driver-undivided', 'processes', (index.processList ?? []).filter((process) => !divided.has(process.id) && !ofPerson(process)
+    && !String(process.id).startsWith('concept-index.') && (movedBy.get(process.id) ?? 0) >= 2))
     .sort((a, b) => movedBy.get(b.id) - movedBy.get(a.id) || String(a.id).localeCompare(String(b.id)));
   // In the replies to writes (shown), a driver is named a few times and then left to the full read: the least named
   // come first, so the names change from one reply to the next, and a driver passed over DRIVER_SHOWINGS times is not
@@ -682,7 +713,7 @@ function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(
   const people = new Set(lives.flatMap((item) => [...item.read.own]));
   for (const cut of index.cuts.filter((item) => cutKind(item) === 'decision')) {
     if (people.has(cut.parent_event_id)) continue;
-    if (!ancestors(index, cut.parent_event_id).size) ask('why-local', `Why does "${cut.question}" arise? No contains ancestor was found for its Event. Causes or context may be expressed through other relations or descriptions; inspect them before adding anything. Which relevant circumstances explain the choice, and is that account sufficient?`, 'life_meaning_query or life_model_revise', { cuts: [cut.id] });
+    if (!ancestors(index, cut.parent_event_id).size) ask('why-local', `Why does "${cut.question}" arise? No contains ancestor was found for its Event. Causes or context may be expressed through other relations or descriptions; inspect them before adding anything. Which relevant circumstances explain the choice, and is that account sufficient?`, inspectOrRevise(offered), { cuts: [cut.id] });
   }
   // Up the ladder: the model's Events should instantiate concepts, and regularities should link them.
   const { concepts, abstractRelations, laws, claims, regularities } = index.abstractions;
@@ -702,8 +733,8 @@ function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(
   // carries Cuts or that someone takes part in, so a model built with the small tools is asked too.
   const taken = (index.model?.meaning_model?.event_referent_bindings ?? []).filter((binding) => binding.binding_type === 'participant' && binding.target?.kind === 'event' && !binding.withdrawn)
     .map((binding) => binding.target.event_id);
-  const unplaced = unplacedEvents(index, [...new Set([...index.cutsByEvent.keys(), ...taken])]);
-  if (unplaced.length) ask('place-missing', `${unplaced.length} moment${unplaced.length === 1 ? '' : 's'} that ${unplaced.length === 1 ? 'carries' : 'carry'} Cuts or that someone takes part in ${unplaced.length === 1 ? 'has' : 'have'} no place (for example ${unplaced.slice(0, 3).map((event) => event.id).join(', ')}). Where does each happen, where is each person and Thing in it, and in what physical state? Record the places (life_events_record: things with kind place, each within the larger place), give each Event its place, and model the physical processes of the Things taking part. Where reach, movement, sightlines or access matter, say where each one stands (at, in the frame its place declares). Use numerical coordinates only when they help answer the question; a named place alone does not establish those relations.`, 'life_events_record');
+  const unplaced = left('place-missing', 'eventIds', unplacedEvents(index, [...new Set([...index.cutsByEvent.keys(), ...taken])]));
+  if (unplaced.length) ask('place-missing', `${unplaced.length} moment${unplaced.length === 1 ? '' : 's'} that ${unplaced.length === 1 ? 'carries' : 'carry'} Cuts or that someone takes part in ${unplaced.length === 1 ? 'has' : 'have'} no place (for example ${unplaced.slice(0, 3).map((event) => event.id).join(', ')}). Where does each happen, where is each person and Thing in it, and in what physical state? Record the places (life_events_record: things with kind place, each within the larger place), give each Event its place, and model the physical processes of the Things taking part. Where reach, movement, sightlines or access matter, say where each one stands (at, in the frame its place declares). Use numerical coordinates only when they help answer the question; a named place alone does not establish those relations.`, 'life_events_record', { eventIds: unplaced.slice(0, 12).map((event) => event.id) });
   if (spatial.incompletePositionProcesses) ask('spatial-declaration-incomplete', `${spatial.incompletePositionProcesses} declared position processes lack a recognized valid value, frame, units, subject binding or native spatial_entity support, or provenance. Inspect depth.spatial for the specific gaps and the original records for other conventions before changing anything. Complete declarations needed for the intended physical reasoning or view; do not invent measurements or call the presence of a number complete geometry.`, 'life_model_inspect, then life_model_revise if needed');
   else if (spatial.status === 'qualitative_locations_only') ask('spatial-resolution', `Named regions or setting bindings are present, but no usable native numerical positions were recognized. Does the intended physical view or reasoning need distances, drawable placement or motion? If so, declare useful positions with frame, axes, units, stable subjects, evidence and precision. Sourced geographical representative points and explicitly authored fictional local layouts are both valid; distinguish them. Otherwise keep the qualitative account and say why it is sufficient once, in ${sufficientNote('spatial-resolution')}. Do not report qualitative placement as coordinates, or infer geography from names.`, 'life_model_inspect, life_understanding_record; life_model_revise when useful');
   if (spatial.placeHistory.withoutCoarseHistory) ask('spatial-history-unopened', `${spatial.placeHistory.withoutCoarseHistory} declared place-process indexes are empty and have no recognized coarse location episodes. Town markers and isolated room positions do not establish a subject's location history. Inspect linked Events and other conventions first. When movement through a life or process matters, connect dated home bases, workplaces, visits and transitions to that same subject; keep unknown periods visible and use one compatible frame for a drawable sequence. Distinguish a base from continuous bodily presence. Explore how access, privacy, distance or material conditions affect the subject's actions and understanding, linking the relevant thoughts to the actual places and Events. Do not manufacture journeys, memories, numerical precision or extra thought nodes merely to satisfy this question; record when the current resolution is sufficient.`, 'life_model_inspect, life_model_revise, life_understanding_record');
@@ -730,13 +761,14 @@ function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(
       ask('decision-undrawn', `No recorded draw was found for "${cut.question}" in the supplied graph. Inspect its accepted outcome and provenance before treating it as open; retrospective or already authored outcomes must be preserved, not redrawn. Only for a still-open fictional choice with a meaningful quantitative question and delegated uncertainty may you choose a recorded draw.`, `${outcomeReaders}; life_direction_draw only for delegated open choices`, { cuts: [cut.id] });
     }
   } else if (undrawnCuts.length) {
-    ask('decision-undrawn', `No recorded draw was found for ${cutList(undrawnCuts)}. ${openOnly}`, `${outcomeReaders}; life_direction_draw only for open choices`, { cuts: undrawnCuts.slice(0, 12).map((cut) => cut.id) });
+    const open = left('decision-undrawn', 'cuts', undrawnCuts);
+    ask('decision-undrawn', `No recorded draw was found for ${cutList(open)}. ${openOnly}`, `${outcomeReaders}; life_direction_draw only for open choices`, { cuts: open.slice(0, 12).map((cut) => cut.id) });
   }
   // A drawn remainder may need an opening; its later resolution can also be recorded in another form.
   for (const draw of (draws ?? []).filter((item) => item.realized === 'remainder')) {
     const cut = index.cuts.find((item) => item.id === draw.cutId);
     if (!cut || index.cuts.some((item) => item.conditioning?.cut_id === draw.cutId && item.conditioning?.answer_key === 'remainder')) continue;
-    ask('remainder-unopened', `The draw on "${cut.question}" landed on the remainder, and no Cut conditioned on that answer was recognized. Read any subsequent Events and accepted outcome first. If it remains unresolved, model the admissible continuations; a conditioned Cut and further draw are optional when their quantitative question and uncertainty are delegated. Preserve a resolution already recorded in another form.`, 'life_meaning_query or life_model_revise; optional conditioned Cut and recorded draw', { cuts: [cut.id] });
+    ask('remainder-unopened', `The draw on "${cut.question}" landed on the remainder, and no Cut conditioned on that answer was recognized. Read any subsequent Events and accepted outcome first. If it remains unresolved, model the admissible continuations; a conditioned Cut and further draw are optional when their quantitative question and uncertainty are delegated. Preserve a resolution already recorded in another form.`, `${inspectOrRevise(offered)}; optional conditioned Cut and recorded draw`, { cuts: [cut.id] });
   }
   // An explicitly static process already declares intentional constancy; do not demand manufactured movement.
   // A process with a dated value trajectory (>= 2 points) or Event levels does not hold "only a starting value".
@@ -744,7 +776,7 @@ function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(
     ...(event.process_ids ?? []), ...(event.observation_process_ids ?? []), ...(event.levels ?? []).map((level) => level.process_id),
   ]));
   const valuedSeries = new Set((index.model?.value_series ?? []).filter((series) => (series.points?.length ?? 0) >= 2).map((series) => series.process_id));
-  const still = (index.processList ?? []).filter((process) => process.update_mode !== 'static' && !observed.has(process.id) && !valuedSeries.has(process.id) && !String(process.id).startsWith('concept-index.'));
+  const still = left('process-unobserved', 'processes', (index.processList ?? []).filter((process) => process.update_mode !== 'static' && !observed.has(process.id) && !valuedSeries.has(process.id) && !String(process.id).startsWith('concept-index.')));
   if (still.length) ask('process-unobserved', `${still.length} process${still.length === 1 ? ' holds' : 'es hold'} only a starting value, and no Event observes ${still.length === 1 ? 'it' : 'them'} (for example ${still.slice(0, 4).map((process) => `${process.id}${typeof process.initial_value?.value === 'number' ? ` ${process.initial_value.value}` : ''}`).join(', ')}). Give each a dated trajectory, observed at the Events where it matters, and the thresholds at which what depends on it fails.`, 'life_values_record, life_events_record', { processes: still.map((process) => process.id) });
   // A process whose recorded values change while no Event moves or observes it: the number moved, and nothing in the
   // model happened to move it. It is asked apart from process-unobserved, which is for a process with no trajectory at
@@ -771,9 +803,9 @@ function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(
       if (size > 0 && (!best || size > best.size || (size === best.size && took < best.took))) largestStep.set(series.process_id, { size, took, from, to });
     }
   }
-  const unmoved = (index.processList ?? []).filter((process) => process.update_mode !== 'static' && largestStep.has(process.id) && !movedByEvents.has(process.id)
-    && !driven.has(process.id) && !String(process.id).startsWith('concept-index.'))
-    .sort((a, b) => largestStep.get(b.id).size - largestStep.get(a.id).size || largestStep.get(a.id).took - largestStep.get(b.id).took || String(a.id).localeCompare(String(b.id)));
+  const unmoved = left('process-unmoved', 'processes', (index.processList ?? []).filter((process) => process.update_mode !== 'static' && largestStep.has(process.id) && !movedByEvents.has(process.id)
+    && !driven.has(process.id) && !isLife(process) && !String(process.id).startsWith('concept-index.'))
+    .sort((a, b) => largestStep.get(b.id).size - largestStep.get(a.id).size || largestStep.get(a.id).took - largestStep.get(b.id).took || String(a.id).localeCompare(String(b.id))));
   if (unmoved.length) {
     // Two decimals, and for the two times as many more as it takes to tell them apart: two values a day apart are
     // otherwise shown at the same time.
@@ -788,19 +820,19 @@ function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(
   }
   // A life that is one Event with nothing inside is a name with dates.
   const principalIds = new Set(lives.filter((item) => item.principal !== false).map((item) => item.id));
-  const thin = [...index.referents.values()].filter((referent) => referent.lifecycle_event_id && !principalIds.has(referent.id)
-    && !(index.children.get(referent.lifecycle_event_id) ?? []).length && !(index.cutsByEvent.get(referent.lifecycle_event_id) ?? []).length);
-  if (thin.length) ask('life-thin', `${thin.length} li${thin.length === 1 ? 'fe is' : 'ves are'} one Event with nothing inside (${thin.slice(0, 8).map((referent) => displayName(referent.id)).join(', ')}${thin.length > 8 ? ', and more' : ''}). For a person: a want, a shock and the periods their part in the world needs. For a Thing (a machine, a document, an institution): its parts, capacities, limits and failure modes, and its history.`, 'life_profile_compile (person_scaffold or thing_scaffold) or life_model_revise', { referents: thin.map((referent) => referent.id) });
-  const unestimated = index.cuts.filter((cut) => !estimated(cut) && cutKind(cut) !== 'other');
-  if (unestimated.length) ask('weights-unestimated', `${unestimated.length} Cut${unestimated.length === 1 ? '' : 's'} carry weights nobody estimated (for example ${unestimated.slice(0, 3).map((cut) => cut.id).join(', ')}). Estimate them from their described situations, or record whose distribution they are: begin each Cut\'s provenance with estimator:, supplied: or a tag and why (sketch: …), as life_series_record does.`, 'life_estimate_cut_shares or life_process_estimate', { cuts: unestimated.slice(0, 12).map((cut) => cut.id) });
-  const undescribed = [...index.cutsByEvent.keys()].map((eventId) => index.events.get(eventId)).filter((event) => event && !index.readings?.has(event.id) && !String(event.description ?? '').trim());
-  if (undescribed.length) ask('event-undescribed', `${undescribed.length} Event${undescribed.length === 1 ? '' : 's'} carrying Cuts ${undescribed.length === 1 ? 'has' : 'have'} no description (for example ${undescribed.slice(0, 3).map((event) => event.id).join(', ')}). What happens in each? Describe it, so its numbers mean something.`, 'life_model_revise');
+  const thin = left('life-thin', 'referents', [...index.referents.values()].filter((referent) => referent.lifecycle_event_id && !principalIds.has(referent.id)
+    && !(index.children.get(referent.lifecycle_event_id) ?? []).length && !(index.cutsByEvent.get(referent.lifecycle_event_id) ?? []).length));
+  if (thin.length) ask('life-thin', `${thin.length} li${thin.length === 1 ? 'fe is' : 'ves are'} one Event with nothing inside (${thin.slice(0, 8).map((referent) => displayName(referent.id)).join(', ')}${thin.length > 8 ? ', and more' : ''}). For a person: a want, a shock and the periods their part in the world needs. For a Thing (a machine, a document, an institution): its parts, capacities, limits and failure modes, and its history.`, offered('life_profile_compile') ? 'life_profile_compile (person_scaffold or thing_scaffold) or life_model_revise' : 'life_people_record for a person; life_model_revise for a thing', { referents: thin.map((referent) => referent.id) });
+  const unestimated = left('weights-unestimated', 'cuts', index.cuts.filter((cut) => !estimated(cut) && cutKind(cut) !== 'other'));
+  if (unestimated.length) ask('weights-unestimated', `${unestimated.length} Cut${unestimated.length === 1 ? '' : 's'} carry weights nobody estimated (for example ${unestimated.slice(0, 3).map((cut) => cut.id).join(', ')}). Estimate them from their described situations, or record whose distribution they are: begin each Cut\'s provenance with estimator:, supplied: or a tag and why (sketch: …), as life_series_record does.`, offered('life_estimate_cut_shares') ? 'life_estimate_cut_shares or life_process_estimate' : 'life_model_revise', { cuts: unestimated.slice(0, 12).map((cut) => cut.id) });
+  const undescribed = left('event-undescribed', 'eventIds', [...index.cutsByEvent.keys()].map((eventId) => index.events.get(eventId)).filter((event) => event && !index.readings?.has(event.id) && !String(event.description ?? '').trim()));
+  if (undescribed.length) ask('event-undescribed', `${undescribed.length} Event${undescribed.length === 1 ? '' : 's'} carrying Cuts ${undescribed.length === 1 ? 'has' : 'have'} no description (for example ${undescribed.slice(0, 3).map((event) => event.id).join(', ')}). What happens in each? Describe it, so its numbers mean something.`, 'life_model_revise', { eventIds: undescribed.slice(0, 12).map((event) => event.id) });
   if (lives.length) {
     const personIds = new Set(lives.map((item) => item.id));
     for (const [referentId, eventIds] of index.eventsOf) {
       const referent = index.referents.get(referentId);
       if (personIds.has(referentId) || eventIds.length < 2 || !referent || referent.lifecycle_event_id) continue;
-      ask('secondary-without-life', `${referentId} takes part in ${eventIds.length} Events but has no life. If it is a person: who are they, what do they want, and what happened to them? Give them a life. If it is a thing (a machine, a house, an institution, a document), how does it work: its parts, capacities, limits and failure modes, its history, and how does it constrain what people can do?`, 'life_people_record for a person; life_profile_compile (thing_scaffold), then life_model_revise, for a thing');
+      ask('secondary-without-life', `${referentId} takes part in ${eventIds.length} Events but has no life. If it is a person: who are they, what do they want, and what happened to them? Give them a life. If it is a thing (a machine, a house, an institution, a document), how does it work: its parts, capacities, limits and failure modes, its history, and how does it constrain what people can do?`, offered('life_profile_compile') ? 'life_people_record for a person; life_profile_compile (thing_scaffold), then life_model_revise, for a thing' : 'life_people_record for a person; life_model_revise for a thing', { referents: [referentId] });
     }
   }
   // Readings over time: the long view and the detail must agree, a long stretch in which things happen needs readings
@@ -812,8 +844,8 @@ function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(
       if (n >= cap) return;
       const fields = evidence ? { ...extra, evidenceHash: evidenceHash(kind, evidence()) } : extra;
       ask(kind, question, tool, fields);
-      // A reviewed candidate still counts as answered in the report. Leave room for the next open one.
-      if (!evidence || !sufficient?.covers({ kind, ...fields })) n += 1;
+      // An answered candidate still counts as answered in the report. Leave room for the next open one.
+      if (!sufficient?.covers({ kind, ...fields })) n += 1;
     };
   };
   const average = capped('reading-average', 8);
@@ -829,9 +861,10 @@ function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(
     }
   }
   const stretch = capped('reading-stretch-unopened', 8);
+  const planned = offered('life_series_plan');
   for (const { item, a, b, happenings } of unopenedStretches(index, series)) {
-    stretch(`${item.owner ? `${displayName(item.owner)}: ` : ''}"${questionOf(item.cut)}" is read once ${when(item.event)}: one average for the whole stretch, though ${happenings.length} Events happen inside it (for example "${describe(happenings[0]).slice(0, 90)}"). Open the stretch at those Events: what was it like after each? life_series_plan lays out the readings at a step you choose (quarterly where the work needs detail), each nested in this reading with the average it must keep. One reading per stretch is a sketch, not a life.`,
-      'life_series_plan', { at: [a, b], cuts: [item.cut.id], ...(item.owner ? { subject: item.owner } : {}) }, () => [item.cut, item.event, happenings]);
+    stretch(`${item.owner ? `${displayName(item.owner)}: ` : ''}"${questionOf(item.cut)}" is read once ${when(item.event)}: one average for the whole stretch, though ${happenings.length} Events happen inside it (for example "${textStart(describe(happenings[0]), 90)}"). Open the stretch at those Events: what was it like after each? ${planned ? 'life_series_plan lays out the readings at a step you choose (quarterly where the work needs detail), each nested in this reading with the average it must keep.' : 'Record finer readings inside this one with life_series_record, at a step you choose (quarterly where the work needs detail), so that together they keep its average.'} One reading per stretch is a sketch, not a life.`,
+      planned ? 'life_series_plan' : 'life_series_record', { at: [a, b], cuts: [item.cut.id], ...(item.owner ? { subject: item.owner } : {}) }, () => [item.cut, item.event, happenings]);
   }
   // One question about one subject the viewer cannot draw as one curve: some of its readings sit in Events that name
   // processes the others do not, so they count as a separate series and drop out of the curve.
@@ -879,7 +912,7 @@ function worldQuestions(index, lives, draws, spatial, wholeLives = storyProfile(
     for (const [a, b] of stretches) {
       if (!(b - a >= span(life) / 20)) continue;
       const happening = inLife.filter((event) => start(event) >= a && start(event) < b && !(span(event) !== null && start(event) <= a && end(event) >= b));
-      if (happening.length) gap(`${first.owner ? `${displayName(first.owner)}: ` : ''}"${questionOf(first.cut)}" has no reading from ${timeText(a)} to ${timeText(b)}, though ${happening.length} Event${happening.length === 1 ? ' happens' : 's happen'} then (for example "${describe(happening[0]).slice(0, 90)}"). What was it then? Record readings for that stretch (life_series_record), or say why it does not matter here.`,
+      if (happening.length) gap(`${first.owner ? `${displayName(first.owner)}: ` : ''}"${questionOf(first.cut)}" has no reading from ${timeText(a)} to ${timeText(b)}, though ${happening.length} Event${happening.length === 1 ? ' happens' : 's happen'} then (for example "${textStart(describe(happening[0]), 90)}"). What was it then? Record readings for that stretch (life_series_record), or say why it does not matter here.`,
         'life_series_record', { at: [a, b], cuts: [first.cut.id] });
     }
   }
@@ -986,7 +1019,7 @@ function visible(questions, limit, kindsShown = null) {
   return [...lead, ...leastShown(shown.filter((item) => item.kind !== 'driver-undivided'))];
 }
 
-export function modelQuestions(model, { people = null, draws = null, limit = 12, focus = {}, author = null, sufficient = null, accessScopes = [], shown = null, kindsShown = null } = {}) {
+export function modelQuestions(model, { people = null, draws = null, limit = 12, focus = {}, author = null, sufficient = null, accessScopes = [], shown = null, kindsShown = null, offered = everyTool } = {}) {
   const unscoped = model;
   model = questionModel(model, accessScopes);
   const partial = model.processes.length !== (unscoped?.processes ?? []).length
@@ -998,14 +1031,14 @@ export function modelQuestions(model, { people = null, draws = null, limit = 12,
   const lives = named.map((item) => ({ ...item, name: item.name ?? displayName(item.id), read: readPerson(index, item.id) }));
   const wholeLives = storyProfile() || scaffolded.length > 0;
   const drawn = new Set((draws ?? []).map((item) => item.cutId));
-  const own = lives.flatMap((item) => personQuestions(index, item.read, item.name, item.principal !== false, wholeLives, drawn));
+  const own = lives.flatMap((item) => personQuestions(index, item.read, item.name, item.principal !== false, wholeLives, drawn, offered, sufficient));
   // Someone the model gives a mind counts as a person here too, though built without the person template: their
   // development is asked about like anyone's.
   const followed = followedSubjects(model);
   for (const id of innerHolders(model)) {
     if (named.some((item) => item.id === id) || followed.has(id) || !index.referents.get(id)?.lifecycle_event_id) continue;
     own.push({ kind: 'development-missing', subject: id, principal: true, tool: 'life_series_record',
-      question: `Nothing about ${displayName(id)} is followed over time: no question about them has two dated readings. Which of their processes does the work lean on: an outlook, a belief about themselves, a relationship, their work? Carve it into its exclusive categories and record its readings across their life with life_series_record, one for each stretch it holds steady. ${changeQuestions}` });
+      question: `Nothing about ${displayName(id)} is followed over time as shares (dated values do not count). Which of their processes does the work lean on: an outlook, a belief about themselves, a relationship, their work? Carve it into its exclusive categories and record its readings across their life with life_series_record, one for each stretch it holds steady. ${changeQuestions}` });
   }
   if (author && author.sameModel !== false) {
     const links = authorLinks(index, author.id);
@@ -1015,11 +1048,13 @@ export function modelQuestions(model, { people = null, draws = null, limit = 12,
   // Secondary people's questions of one kind become one question naming them all, so the principals come first.
   const grouped = new Map();
   for (const item of own.filter((entry) => !entry.principal)) push(grouped, item.kind, item);
-  const secondary = [...grouped.values()].map((list) => (list.length === 1 ? list[0] : { ...list[0], subject: list.map((item) => item.subject),
+  // A note about one of them answers it for that one, and the question stays open for the others.
+  const unanswered = (list) => { const open = sufficient ? list.filter((item) => !sufficient.covers(item)) : list; return open.length ? open : list; };
+  const secondary = [...grouped.values()].map(unanswered).map((list) => (list.length === 1 ? list[0] : { ...list[0], subject: list.map((item) => item.subject),
     question: `${list.length} secondary people share this question (${list.map((item) => displayName(item.subject)).join(', ')}): ${list[0].question}` }));
   const scopeSensitive = new Set(['structure-flat', 'dependencies-missing', 'laws-missing', 'readings-over-processes']);
   const asked = [...own.filter((entry) => entry.principal), ...secondary,
-    ...worldQuestions(index, lives, draws, spatial, wholeLives, shown, sufficient).filter((question) => !partial || !scopeSensitive.has(question.kind))];
+    ...worldQuestions(index, lives, draws, spatial, wholeLives, shown, sufficient, offered).filter((question) => !partial || !scopeSensitive.has(question.kind))];
   // A question the modeler has judged sufficient here is not asked again while that judgment stands.
   const questions = sufficient ? asked.filter((item) => !sufficient.covers(item)) : asked;
   // The driver nobody has opened leads, ahead of the principals: it is the world they act in, and with several
@@ -1067,7 +1102,7 @@ export function modelQuestions(model, { people = null, draws = null, limit = 12,
 // reaches past the moment is not yet known. Values a running world computes as it advances are not read here; the world
 // holds those. Comparisons between things are Cuts.
 const plainValue = (value) => (value?.kind === 'scalar' ? value.value : value ?? null);
-const clipped = (text, limit) => (typeof text === 'string' && text.length > limit ? `${text.slice(0, limit - 1).trimEnd()}…` : text ?? null);
+const clipped = (text, limit) => (typeof text === 'string' && text.length > limit ? `${textStart(text, limit - 1).trimEnd()}…` : text ?? null);
 function rubricOf(process) {
   let question = null;
   try { question = JSON.parse(process?.scale?.authored_judgment_question ?? 'null'); } catch { return null; }
@@ -1075,6 +1110,19 @@ function rubricOf(process) {
   return { type: question.type ?? null, instructions: clipped(question.instructions, 400),
     ...(Array.isArray(question.levels) ? { levels: question.levels.map(({ value, description }) => ({ value, description: clipped(description, 200) })) } : {}),
     ...(question.criteria ? { criteria: question.criteria } : {}) };
+}
+// The levels of accepted-world Events that cover a time, or any of the times from..to, by process. A level reads its
+// process over the whole of its Event, whose interval is half-open, as everywhere in the grammar.
+export function levelsDuring(index, from, to = from) {
+  const found = new Map();
+  for (const event of index.events.values()) {
+    if (!event.levels?.length || !(Number.isFinite(start(event)) && start(event) <= to && end(event) > from)) continue;
+    const kind = contextKindOf(index, event.id);
+    if (kind && kind !== 'accepted_world') continue;
+    for (const { process_id: processId, ...level } of event.levels) push(found, processId, { ...level, eventId: event.id, event: clipped(event.boundary, 160), from: start(event), to: end(event) });
+  }
+  for (const levels of found.values()) levels.sort((a, b) => a.from - b.from || a.to - b.to);
+  return found;
 }
 export function processValuesAt(model, index, person, t, limit = 12) {
   // A process concerns the person now when it is declared about them or bound to them, within the binding's interval,
@@ -1099,14 +1147,18 @@ export function processValuesAt(model, index, person, t, limit = 12) {
   // it) and the next recorded point, so the agent reads what it recorded rather than the initial value.
   const seriesOf = new Map();
   for (const series of model?.value_series ?? []) if (relevant.has(series.process_id)) push(seriesOf, series.process_id, series);
+  const levelsAt = levelsDuring(index, t);
   const pointText = (point) => (point ? { at: point.time, ...(point.state !== undefined ? { state: point.state } : { value: point.value }),
     ...(Number.isFinite(point.lower) ? { lower: point.lower } : {}), ...(Number.isFinite(point.upper) ? { upper: point.upper } : {}), tag: point.tag, ...(point.note ? { note: point.note } : {}) } : null);
   const recordedAt = (processId) => (seriesOf.get(processId) ?? []).map((series) => {
     const points = series.points ?? [];
     const before = points.filter((point) => point.time <= t).at(-1) ?? null;
     const after = points.find((point) => point.time > t) ?? null;
+    // What the same holder holds throughout an Event that covers the time answers for it.
+    const throughout = (levelsAt.get(processId) ?? []).filter((level) => level.level === 'throughout' && level.holder === series.holder).at(-1);
     return { holder: series.holder, held: pointText(before), next: pointText(after),
-      ...(before && before.time !== t ? { atThisTime: 'not recorded: held and next are the recorded values around it; any value in between is an estimate still to make' } : {}) };
+      ...(before && before.time !== t ? { atThisTime: throughout ? `held throughout ${throughout.eventId}, which covers it: see levels`
+        : 'not recorded: held and next are the recorded values around it; any value in between is an estimate still to make' } : {}) };
   }).filter((entry) => entry.held || entry.next);
   const cutoff = (claim) => (Number.isFinite(claim.evidence_cutoff) ? claim.evidence_cutoff : -Infinity);
   const items = index.processList.filter((process) => relevant.has(process.id)).map((process) => {
@@ -1117,6 +1169,7 @@ export function processValuesAt(model, index, person, t, limit = 12) {
       ...(rubric ? { rubric } : {}),
       state: { initialValue: plainValue(process.initial_value), updateMode: process.update_mode ?? null },
       ...(recordedAt(process.id).length ? { recorded: recordedAt(process.id) } : {}),
+      ...(levelsAt.has(process.id) ? { levels: levelsAt.get(process.id) } : {}),
       accounts: known.slice(-4).map((claim) => ({ holder: claim.holder ?? null, value: plainValue(claim.value), at: claim.value_time ?? null,
         evidenceType: claim.evidence_type ?? null, evidenceCutoff: claim.evidence_cutoff ?? null, uncertainty: claim.uncertainty ?? null, ...(claim.mode ? { mode: claim.mode } : {}) })),
       ...(known.length > 4 ? { earlierAccounts: known.length - 4 } : {}) } };
@@ -1127,16 +1180,23 @@ export function processValuesAt(model, index, person, t, limit = 12) {
 
 // A person's state at a moment, read from the model: their sense of time at that point.
 export function personStateAt(model, personId, t, { draws = [], accessScopes = null } = {}) {
+  const everyProcess = model?.processes ?? [];
   if (accessScopes !== null) model = questionModel(model, accessScopes);
+  // An answer that stands for a process outside the reader's scopes keeps its share, without the link that names it.
+  const seen = new Set((model?.processes ?? []).map((process) => process.id));
+  const hidden = new Set(everyProcess.map((process) => process.id).filter((id) => !seen.has(id)));
+  const shown = (answer) => { if (!hidden.has(answer.refers_to?.process_id)) return answer; const { refers_to, ...rest } = answer; return rest; };
   const index = indexModel(model);
   const person = readPerson(index, personId);
   const { values, omitted: valuesOmitted } = processValuesAt(model, index, person, t);
   const contains = (event) => start(event) !== null && start(event) <= t && (end(event) ?? start(event)) >= t;
-  const latest = new Map();
+  // The latest reading of each question begun by then, one that covers the moment before one that has ended: the
+  // world's, and another account's (a belief, an inner view) only where the world holds none.
+  const latest = new Map(); const held = (item) => (accountOf(index, item.event.id) ? 0 : 2) + contains(item.event);
   for (const item of person.cuts) {
     if (start(item.event) === null || start(item.event) > t || cutKind(item.cut) === 'decision') continue;
-    const key = `${item.cut.question}|${item.cut.unit}`;
-    if (!latest.has(key) || start(latest.get(key).event) <= start(item.event)) latest.set(key, item);
+    const key = `${item.cut.question}|${item.cut.unit}`; const other = latest.get(key);
+    if (!other || (held(item) - held(other) || start(item.event) - start(other.event)) >= 0) latest.set(key, item);
   }
   // Without the story graph the draws are unknown: which decisions were drawn by this time cannot be said, and saying
   // none were would be a claim the model does not make.
@@ -1156,7 +1216,7 @@ export function personStateAt(model, personId, t, { draws = [], accessScopes = n
     life: person.life ? { eventId: person.life.id, start: start(person.life), end: end(person.life), age: birthOfLife(person.life) === null ? null : t - birthOfLife(person.life) } : null,
     periods: person.periods.filter(contains).map((event) => ({ eventId: event.id, what: describe(event), start: start(event), end: end(event) })),
     latest: [...latest.values()].map((item) => ({ cutId: item.cut.id, kind: cutKind(item.cut), question: item.cut.question, at: start(item.event),
-      until: end(item.event) ?? start(item.event), covers: contains(item.event), answers: answersOf(item.cut).slice().sort((x, y) => y.weight - x.weight).slice(0, 4) })),
+      until: end(item.event) ?? start(item.event), covers: contains(item.event), answers: answersOf(item.cut).slice().sort((x, y) => y.weight - x.weight).slice(0, 4).map(shown) })),
     ...(values.length ? { values, ...(valuesOmitted ? { valuesOmitted } : {}) } : {}),
     ...(speech ? { speech } : {}),
     adapting: person.arcs.filter((item) => start(item.focal ?? item.arc) !== null && start(item.focal ?? item.arc) <= t
@@ -1175,6 +1235,19 @@ export function personStateAt(model, personId, t, { draws = [], accessScopes = n
     }),
   };
 }
+
+// Each holder's account of a process at the time processValuesAt was asked for. What a holder holds throughout an Event
+// that covers the time stands then, before any value of theirs dated earlier.
+export function accountsThen({ recorded = [], levels = [] }) {
+  const throughout = new Map(levels.filter((level) => level.level === 'throughout').map((level) => [level.holder, { ...level, at: level.from }]));
+  return recorded.map((account) => {
+    const level = throughout.get(account.holder);
+    throughout.delete(account.holder);
+    return level && !(account.held?.at > level.at) ? { ...account, held: level } : account;
+  }).concat([...throughout].map(([holder, held]) => ({ holder, held, next: null })));
+}
+// Since when such an account holds, in words: from its date, or throughout its Event.
+export const heldSince = (held, time) => (held.eventId ? `throughout ${held.event} (${time(held.from)} to ${time(held.to)})` : `since ${time(held.at)}`);
 
 // What stands at a moment, in short form: what is colliding then, and each person in a few lines, the values nearest
 // a change first and how they speak. The read to make before an output about that moment, whatever the output is: a
@@ -1195,14 +1268,15 @@ export function momentRead(model, { at, colliding = [], states = [] }) {
     // Their recorded values, the ones nearest a change first: what is moving for them around this moment. A process
     // an Event of theirs carries but that is about someone else is that person's to show.
     const moving = [];
-    for (const { processId, recorded } of processValuesAt(model, index, readPerson(index, state.personId), at, 1_000).values) {
-      if (!recorded?.length || ![null, state.personId].includes(subjectOf.get(processId) ?? null)) continue;
+    for (const { processId, ...item } of processValuesAt(model, index, readPerson(index, state.personId), at, 1_000).values) {
+      const accounts = accountsThen(item);
+      if (!accounts.length || ![null, state.personId].includes(subjectOf.get(processId) ?? null)) continue;
       // As before, rank the process by the most recently held account. Another holder's
       // next entry must not displace a value from the five shown.
-      const { held, next } = recorded.reduce((last, account) =>
+      const { held, next } = accounts.reduce((last, account) =>
         (account.held?.at ?? -Infinity) > (last.held?.at ?? -Infinity) ? account : last);
       const near = Math.min(held ? at - held.at : Infinity, next ? next.at - at : Infinity);
-      moving.push({ processId, accounts: recorded, near });
+      moving.push({ processId, accounts, near });
     }
     moving.sort((a, b) => a.near - b.near || a.processId.localeCompare(b.processId));
     const shown = moving.slice(0, 5);
@@ -1213,7 +1287,7 @@ export function momentRead(model, { at, colliding = [], states = [] }) {
       const ordered = accounts.slice().sort((a, b) => (b.held?.at ?? -Infinity) - (a.held?.at ?? -Infinity)
         || (a.next?.at ?? Infinity) - (b.next?.at ?? Infinity) || a.holder.localeCompare(b.holder));
       const readings = ordered.slice(0, MOMENT_HOLDERS).map(({ holder, held, next }) => {
-        const reading = held ? `${text(held)} since ${time(held.at)}${next ? `, ${text(next)} by ${time(next.at)}` : ''}` : `${text(next)} from ${time(next.at)}`;
+        const reading = held ? `${text(held)} ${heldSince(held, time)}${next ? `, ${text(next)} by ${time(next.at)}` : ''}` : `${text(next)} from ${time(next.at)}`;
         return holders.size === 1 ? reading : `[${holder}] ${reading}`;
       });
       const more = accounts.length - readings.length;
@@ -1580,7 +1654,7 @@ export function largestJumps(jumps, limit) {
 // change the most, the decisions whose outcome is least certain, the moments where two people read the same
 // Event most differently, and where plain numbers collide. Given the graph's draws, a draw that landed on its least
 // likely answer is one. numbers false leaves the collisions of plain numbers out.
-export function modelJumps(model, { people = null, limit = 12, draws = null, numbers = true } = {}) {
+export function modelJumps(model, { people = null, limit = 12, draws = null, numbers = true, oneLine = false } = {}) {
   const index = indexModel(model);
   const named = people ?? modeledPeople(index);
   const jumps = [];
@@ -1590,10 +1664,10 @@ export function modelJumps(model, { people = null, limit = 12, draws = null, num
     const series = new Map();
     for (const entry of person.cuts) {
       if (start(entry.event) === null || cutKind(entry.cut) === 'decision' || readingCut(index, entry.cut)) continue;
-      push(series, `${questionOf(entry.cut).toLowerCase().trim()}|${entry.cut.unit}`, entry);
+      push(series, `${oneLine ? '' : accountOf(index, entry.event.id)}|${questionOf(entry.cut).toLowerCase().trim()}|${entry.cut.unit}`, entry);
     }
-    for (const list of series.values()) {
-      list.sort((a, b) => start(a.event) - start(b.event));
+    // With oneLine, every reading of a question in one line by date, whatever its account and level (routeJumps).
+    for (const list of oneLine ? [...series.values()].map((all) => all.sort((a, b) => start(a.event) - start(b.event))) : [...series.values()].flatMap(readingLevels)) {
       for (let i = 1; i < list.length; i += 1) {
         const [a, b] = [list[i - 1], list[i]];
         const weights = (cut) => Object.fromEntries(answersOf(cut).map((answer) => [answer.key, answer.weight]));
@@ -1695,7 +1769,8 @@ export function readSufficientHere(view) {
       writtenAgainstModel: (node.provenance ?? []).find((item) => String(item).startsWith('written-against-model:'))?.slice(22) ?? null,
       everywhere: !review && nodes.some((nodeId) => roots.has(nodeId)) });
   }
-  const idsOf = (item) => [item.subject, item.cutId, item.eventId, ...(item.cuts ?? []), ...(item.eventIds ?? []), ...(item.processes ?? []), ...(item.referents ?? [])].flat().filter((value) => typeof value === 'string');
+  // A question that only counts the processes names none of them: its `processes` is a number.
+  const idsOf = (item) => [item.subject, item.cutId, item.eventId, item.event, ...(item.cuts ?? []), ...(item.eventIds ?? []), ...(Array.isArray(item.processes) ? item.processes : []), ...(item.referents ?? [])].flat().filter((value) => typeof value === 'string');
   return { count: stops.length,
     notes: stops.map(({ records, typed, ...note }) => ({ ...note, records: [...records] })),
     covers: (item) => stops.some((stop) => {
@@ -1779,7 +1854,7 @@ export async function readQuestionsWithView(service, { modelHash, model: read = 
   const authors = author ? (explicitRoots.length ? explicitRoots.map((root) => ({ ...author, storyRootId: root })) : [author]) : [...declaredAuthors.values()];
   const declaredRootIds = new Set([...declaredAuthors.keys(), ...(author ? explicitRoots : [])]);
   const soleAuthor = authors.length === 1 && storyRoots.size <= 1 ? authors[0] : null;
-  const questions = modelQuestions(model, { people, draws, limit, focus, accessScopes, shown, kindsShown,
+  const questions = modelQuestions(model, { people, draws, limit, focus, accessScopes, shown, kindsShown, offered: surface.has,
     author: soleAuthor ? { ...soleAuthor, sameModel: soleAuthor.lifeModelHash ? soleAuthor.lifeModelHash === modelHash : soleAuthor.sameModel } : null, sufficient });
   const addQuestion = (item) => {
     if (sufficient?.covers(item)) return;
@@ -1871,8 +1946,8 @@ export async function readQuestionsWithView(service, { modelHash, model: read = 
   if (view) {
     const thoughts = view.nodes.filter((node) => node.role === 'externalized_reflection').length;
     const revisions = model?.revision?.number ?? 0;
-    if (revisions >= 1 && thoughts < revisions * 2) {
-      questions.questions.unshift({ kind: 'understanding-outside', subject: null, principal: false, tool: 'life_understanding_record, life_story_author_record, life_understanding_read',
+    if (revisions >= 1 && thoughts < revisions * 2 && !sufficient?.covers({ kind: 'understanding-outside' })) {
+      questions.questions.unshift({ kind: 'understanding-outside', subject: null, principal: false, tool: `life_understanding_record, ${surface.has('life_story_author_record') ? 'life_story_author_record, ' : ''}life_understanding_read`,
         question: `The model has changed ${revisions} time${revisions === 1 ? '' : 's'} and its record holds ${thoughts} thought${thoughts === 1 ? '' : 's'}${accessScopes.length ? '' : ' visible without access scopes: if your notes were recorded under a scope, read the questions with that accessScopes'}. Where is your understanding? Use the model as your mind: inspect whether consequential ideas, findings, decisions and their reasons, predictions and open questions are recorded and linked to what they concern, then build on that understanding. Batch related durable findings rather than writing a separate note for each thought or reply. The count is a prompt to inspect, not a semantic test or a quota for notes.` });
       questions.total += 1;
       questions.counts['understanding-outside'] = 1;
@@ -1884,7 +1959,14 @@ export async function readQuestionsWithView(service, { modelHash, model: read = 
   const jumps = { jumps: largestJumps(everyJump, 8) };
   // What is colliding at the moment asked about: the jumps in whose stretch it lies, the largest first.
   const colliding = at === null ? null : largestJumps(everyJump.filter((jump) => jump.at[0] !== null && jump.at[0] <= at && (jump.at[1] ?? jump.at[0]) >= at), 6);
-  const states = at === null ? [] : named.filter((person) => person.principal !== false).map((person) => ({ name: person.name ?? displayName(person.id), ...personStateAt(model, person.id, at, { draws, accessScopes }) }));
+  // Everyone the work is about, and whoever the call names in its focus: by id, by the name made from it, or by the name
+  // that leads the model's line about them ("Åsa Öberg, a clerk").
+  const spelled = (text) => String(text ?? '').normalize('NFC').trim().toLowerCase();
+  const inFocus = (focus?.people ?? []).map(spelled).filter(Boolean);
+  const lineAbout = new Map(inFocus.length ? (model?.meaning_model?.referents ?? []).map((item) => [item.id, spelled(item.boundary)]) : []);
+  const leads = (line, who) => line.startsWith(who) && /^(?:$|\s*[,;(.]|\s+[-–—]\s)/u.test(line.slice(who.length));
+  const shownThen = (person) => person.principal !== false || inFocus.some((who) => who === spelled(person.id) || who === spelled(person.name ?? displayName(person.id)) || leads(lineAbout.get(person.id) ?? '', who));
+  const states = at === null ? [] : named.filter(shownThen).map((person) => ({ name: person.name ?? displayName(person.id), ...personStateAt(model, person.id, at, { draws, accessScopes }) }));
   // Before a scene at this moment: a person whose readings all ended earlier, or who has none, is written from memory of
   // an older state. Ask for a reading of this stretch first.
   // Only a reading of their inner life answers it: what they want, how they see their wants' fulfilment, what they see
@@ -1945,7 +2027,13 @@ export async function holdsOnReturn(service, modelHash, model = null) {
   }
   if (modelsAnswered.has(known)) return null;
   modelsAnswered.add(known);
-  if ((number ?? 0) < RETURNING_REVISION) return null;
+  if ((number ?? 0) < RETURNING_REVISION) {
+    // Nothing to give yet. A model with no revision after its first is begun in this process, so its round (areas.mjs)
+    // starts here, and not at the first write that asks about the round.
+    const heads = number ? null : await service.modelHeads?.({ descendingFrom: modelHash }).catch(() => null);
+    if (heads?.every((head) => !head.number)) (await import('./areas.mjs')).roundStart({ id: known, revision: { number: 0 } });
+    return null;
+  }
   model ??= (await service.inspectModel({ modelHash, includeDefinition: true })).model;
   const { workHolds } = await import('./work-holds.mjs');
   const counted = workHolds(questionModel(model, []));

@@ -2,6 +2,7 @@
 // and the bound model's Event descriptions. Found by the 2026-09-23 instruction test, where Events and writer's
 // notes kept quoting sentences that later revisions had cut, and no tool said so. This is a mechanical text
 // match: it finds quoted or copied sentences, not paraphrases, and says nothing about whether a record is wrong.
+import { textStart } from './paging.mjs';
 
 const MIN_WORDS = 4;
 const normalize = (text) => String(text ?? '').replace(/[‘’]/gu, "'").replace(/[“”]/gu, '"').replace(/[–—]/gu, '-')
@@ -19,10 +20,15 @@ function hasFragment(text, fragment) {
   return false;
 }
 
+// Where a sentence also ends: at the closing quotation mark or bracket after its mark (unless the sentence goes on in
+// lower case, as in “Stop!” she said), at a blank line and at the end of a heading. A single line break is a wrapped line.
+const SENTENCE_END = /(?<=[.!?…]["'”’)\]]{1,3})\s+(?![\s\p{Ll}])|\n\s*\n|\n(?<=^[^\S\n]*#{1,6}[^\S\n][^\n]*\n)/mu;
+
 // Sentences, and quoted phrases inside them, long enough to be distinctive.
 export function distinctiveFragments(text) {
   const plain = String(text ?? '').replace(/\s+/gu, ' ');
-  const sentences = plain.split(/(?<=[.!?…])\s+|\n+/u).map((item) => item.replace(/^["'“‘(]+|["'”’)]+$/gu, '').trim());
+  // What stands between two marks is kept whole as well, so that a piece too short to be distinctive is found with its neighbour.
+  const sentences = String(text ?? '').split(/(?<=[.!?…])\s+/u).flatMap((item) => [item, ...item.split(SENTENCE_END)]).map((item) => item.replace(/^["'“‘(]+|["'”’)]+$/gu, '').trim());
   const quoted = [...plain.matchAll(/["“]([^"”]{8,400})["”]/gu)].map((match) => match[1].trim());
   // Trim quotation marks and end punctuation, so a quoted line matches however a note punctuates it.
   const trimmed = (item) => normalize(item).replace(/^[\s"'(\[]+|[\s"',.;:!?…)\]-]+$/gu, '');
@@ -32,7 +38,9 @@ export function distinctiveFragments(text) {
 // Fragments of the old prose that are gone from the new prose.
 export function removedFragments(beforeTexts, afterTexts) {
   const after = normalize(afterTexts.join(' \n '));
-  return distinctiveFragments(beforeTexts.join('\n')).filter((fragment) => !hasFragment(after, fragment));
+  // A fragment that the new prose has as one of its own is there: only the others are searched for in the whole text.
+  const still = new Set(distinctiveFragments(afterTexts.join('\n\n')));
+  return distinctiveFragments(beforeTexts.join('\n\n')).filter((fragment) => !still.has(fragment) && !hasFragment(after, fragment));
 }
 
 // Records whose text still contains a removed fragment. Records are {kind, id, text, holder?}.
@@ -43,7 +51,7 @@ export function recordsQuoting(records, fragments, { limit = 40 } = {}) {
     const text = normalize(record.text);
     if (!text) continue;
     const quotes = fragments.filter((fragment) => hasFragment(text, fragment));
-    if (quotes.length) found.push({ kind: record.kind, id: record.id, ...(record.holder ? { holder: record.holder } : {}), quotes: quotes.slice(0, 3).map((quote) => quote.slice(0, 160)) });
+    if (quotes.length) found.push({ kind: record.kind, id: record.id, ...(record.holder ? { holder: record.holder } : {}), quotes: quotes.slice(0, 3).map((quote) => textStart(quote, 160)) });
     if (found.length >= limit) break;
   }
   return found;

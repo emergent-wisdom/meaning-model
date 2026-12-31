@@ -2,7 +2,8 @@
 // the values report's line about divisions that rest on no recorded carve.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
@@ -12,6 +13,7 @@ import { LifeSimulationService } from '../src/service.mjs';
 import { applyModelChange } from '../src/model-change.mjs';
 import { carveChange, carveRecordSchema, clipBytes, openTemplates, outcomeOf, recordCarve } from '../src/carve-record.mjs';
 import { carveReport, carvesOf } from '../src/carve-index.mjs';
+import { seriesChange } from '../src/series-record.mjs';
 import { valuesChange, valuesReport } from '../src/values-record.mjs';
 import { toolResult } from '../src/tool-result.mjs';
 
@@ -116,6 +118,18 @@ test('the parts are not opened: each comes back as a template that says what it 
   assert.deepEqual(series.series.answers.map((answer) => answer.key), ['cash', 'debt', 'customers']);
 });
 
+test('the series a carve gives back can be completed and sent, whatever keys its candidates had', () => {
+  const input = carveInput({ form: 'cut', routing: undefined, candidates: ['Work', 'well-being', 'work', 'work_2', '1840s', 'remainder', `h-${'o'.repeat(62)}`].map((key) => candidate(key, `Part ${key}`)) });
+  const model = baseModel(); model.meaning_model = { ...model.meaning_model, referents: [{ id: 'ada', label: 'Ada', kind: 'person', provenance: ['sketch: test'] }],
+    events: [{ id: 'ada.life', boundary: 'Ada\'s life', interval: { start: 1815, end: 1852 }, participants: { subject: ['ada'] }, process_ids: [], provenance: ['sketch: test'] }] };
+  const [{ series }] = openTemplates(carveChange(model, input).plan, input);
+  const keys = series.answers.map((answer) => answer.key);
+  assert.deepEqual(keys, ['work_3', 'well_being', 'work', 'work_2', 'part_1840s', 'remainder_2', `h_${'o'.repeat(62)}`], 'a key a series takes stays as it is');
+  assert.deepEqual(series.answers.map((answer) => answer.meaning), input.candidates.map((item) => item.meaning));
+  const readings = [{ start: 1840, end: 1841, weights: Object.fromEntries(keys.map((key, i) => [key, i ? 0.1 : 0.4])), tag: 'sketch', why: 'a working year' }];
+  assert.doesNotThrow(() => seriesChange(model, { subject: 'ada', parentEventId: 'ada.life', reason: 'r', series: { ...series, id: 'wants', question: 'How do her waking hours divide?', unit: 'waking hours' }, readings }));
+});
+
 test('a part that sits somewhere only for now is filed under the whole; a part of another process is moved by a revision', () => {
   const input = carveInput();
   const whole = { id: 'town', value_type: { kind: 'scalar', bounds: { minimum: 0, maximum: 10 } }, initial_value: { kind: 'scalar', value: 5 }, provenance: ['sketch'], support: ['s'],
@@ -125,6 +139,14 @@ test('a part that sits somewhere only for now is filed under the whole; a part o
   const forNow = carveChange(filed('membership_view'), input).plan;
   assert.deepEqual(forNow.parts.map((part) => [part.key, part.process]), [['cash', 'to open'], ['debt', 'to file'], ['customers', 'to open']]);
   assert.deepEqual(openTemplates(forNow, input)[2], { processId: 'bakery.debt_nok', process: { parent: 'bakery.standing' }, needs: [] });
+  // The same when the place it sits in for now is the whole being carved: it is not yet a part of it.
+  const under = { ...baseModel(), processes: [...baseModel().processes, { ...whole, id: 'bakery.standing' }], decomposition: [{ id: 'd.bakery.debt_nok', parent: 'bakery.standing', child: 'bakery.debt_nok', kind: 'membership_view' }] };
+  const inWhole = carveChange(under, input).plan;
+  assert.deepEqual(inWhole.parts.map((item) => [item.key, item.process]), [['cash', 'to open'], ['debt', 'to file'], ['customers', 'to open']]);
+  const filing = openTemplates(inWhole, input).find((item) => item.processId === 'bakery.debt_nok');
+  assert.deepEqual(filing, { processId: 'bakery.debt_nok', process: { parent: 'bakery.standing' }, needs: [] });
+  const { decomposition } = valuesChange(under, { holder: 'modeler', reason: 'File the part.', values: [{ processId: filing.processId, process: filing.process }] }).upsert;
+  assert.deepEqual(decomposition.map((edge) => [edge.parent, edge.child, edge.kind]), [['bakery.standing', 'bakery.debt_nok', 'functional_refinement']], 'sending the template makes it a part');
   // Filed as a part of another process, it is moved only by a revision, as before.
   const part = carveChange(filed('functional_refinement'), input).plan;
   assert.equal(part.parts[1].process, 'to move');
@@ -215,10 +237,10 @@ test('the values report names divisions without a recorded carve, parts not yet 
   assert.ok(!valuesReport(model).next.some((line) => /divided without a recorded carve/.test(line)));
 });
 
-async function setup(t) {
+async function setup(t, options) {
   const markdown = await readFile(new URL('../../docs/examples/MINIMAL-MODEL-AND-GRAPH.md', import.meta.url), 'utf8');
   const [, registerRequest, graphRequest] = [...markdown.matchAll(/```json\n([\s\S]*?)```/g)].map((match) => JSON.parse(match[1]));
-  const service = new LifeSimulationService();
+  const service = new LifeSimulationService(options);
   t.after(() => service.close());
   await service.initialize();
   const registered = await service.registerModel({ requestId: 'model', model: registerRequest.model });
@@ -479,6 +501,40 @@ test('on the engine: a second attempt that changes nothing in the model records 
   }
 });
 
+test('on the engine: a carve sent again under its request id with a text corrected is told to take a new one, and with it is stored', async (t) => {
+  const { service, modelHash, graphHash } = await setup(t);
+  const carve = (requestId, synthesis) => recordCarve(service, { ...carveInput(), requestId, synthesis, previousModelHash: modelHash, graph: { graphHash, accessScopes: ['author'] } });
+  const first = await carve('carve', 'Cash and debt decide it.');
+  const again = await carve('carve', 'Customers decide it.');
+  assert.equal(again.partial, true);
+  assert.match(again.next[0], /new requestId/u);
+  assert.doesNotMatch(again.next[0], /exactly the same input/u);
+  assert.equal(again.retry, undefined, 'the notes to send by hand have the ids of the stored ones');
+  const corrected = await carve('carve-2', 'Customers decide it.');
+  assert.ok(!corrected.partial, JSON.stringify(corrected.failure));
+  assert.equal(corrected.modelHash, first.modelHash, 'no second branch of the model');
+});
+
+test('on the engine: an attempt that records no carve leaves the notes of the carve that stands; the next carve supersedes both', async (t) => {
+  const { service, modelHash, graphHash } = await setup(t);
+  const superseded = async (result) => {
+    assert.ok(!result.partial, JSON.stringify(result.failure));
+    const view = await service.queryNarrativeGraph({ graphHash: result.graph.graphHash, mode: 'full', includeContent: true, accessScopes: ['author'] });
+    return new Set(view.edges.filter((edge) => edge.relation === 'supersedes').map((edge) => edge.target.node_id));
+  };
+  const after = (result, input) => recordCarve(service, { ...input, previousModelHash: result.modelHash, graph: { graphHash: result.graph.graphHash, accessScopes: ['author'] } });
+  const standing = await recordCarve(service, { ...carveInput(), previousModelHash: modelHash, graph: { graphHash, accessScopes: ['author'] } });
+  const tried = await after(standing, carveInput({ requestId: 'try-1', candidates: noParts() }));
+  assert.deepEqual([tried.carve.recorded, tried.next.some((line) => /stands unchanged/u.test(line))], [false, true]);
+  assert.deepEqual([...await superseded(tried)], [], 'the carve stands, and so do its reasons');
+  // The same when the attempt has an id of its own and names the carve it would have replaced: nothing was replaced.
+  const elsewhere = await after(tried, { ...carveInput({ requestId: 'try-2', candidates: noParts() }), cutId: 'carve.elsewhere', supersedes: standing.carve.cutId });
+  assert.deepEqual([...await superseded(elsewhere)].sort(), [...tried.graph.noteIds].sort(), 'only the attempt before it');
+  const next = await after(elsewhere, carveInput({ requestId: 'carve-2' }));
+  const gone = await superseded(next);
+  assert.deepEqual([...standing.graph.noteIds, ...tried.graph.noteIds].filter((id) => !gone.has(id)), [], 'a carve recorded later replaces the carve and the attempt after it');
+});
+
 test('on the engine: a long climb is recorded across as many frame notes as it needs, each within a note\'s limit', async (t) => {
   const { service, modelHash, graphHash } = await setup(t);
   const sibling = (step, n) => `a sibling kind ${step}.${n} ${'with a long name '.repeat(16)}`.slice(0, 300);
@@ -548,6 +604,30 @@ test('on the engine: a large carve whose notes fail to write returns a result wi
   assert.ok(!replayed.partial, JSON.stringify(replayed.failure));
   assert.equal(replayed.modelHash, failed.modelHash, 'the stored revision');
   assert.ok(replayed.graph.noteIds.some((id) => id.endsWith('.synthesis')));
+});
+
+test('on the engine: after a restart, a carve cut off between its two writes of notes says what is missing, and a new request records it whole', async (t) => {
+  const { RustEngineProcess } = await import('../src/rust-engine-process.mjs');
+  const directory = await mkdtemp(join(tmpdir(), 'carve-two-writes-')); t.after(() => rm(directory, { recursive: true, force: true }));
+  const options = () => { const backend = new RustEngineProcess(); backend.childEnvironment = { ...process.env, LIFE_SIM_STATE_FILE: join(directory, 'state.sqlite') }; return { backend }; };
+  const { service, modelHash, graphHash } = await setup(t, options());
+  const earlier = await recordCarve(service, { ...carveInput({ requestId: 'earlier' }), previousModelHash: modelHash, graph: { graphHash, accessScopes: ['author'] } });
+  const input = { ...largeCarve('cut-off', 16, 48), previousModelHash: earlier.modelHash, graph: { graphHash: earlier.graph.graphHash, accessScopes: ['author'] } };
+  const cut = await recordCarve(failingOnce(service, ':notes-2'), structuredClone(input));
+  assert.deepEqual([cut.partial, cut.failure.stage], [true, 'notes']);
+  await service.close();
+  const later = new LifeSimulationService(options()); t.after(() => later.close()); await later.initialize();
+  const again = await recordCarve(later, structuredClone(input));
+  assert.deepEqual([again.partial, again.graph.graphHash, again.graph.noteIds], [true, cut.graph.graphHash, []], 'nothing is added');
+  // The new request writes every note, with one time of its own, and leaves none of the two before it current.
+  const whole = await recordCarve(later, { ...largeCarve('once-more', 16, 48), previousModelHash: again.modelHash, graph: { graphHash: again.graph.graphHash, accessScopes: ['author'] } });
+  assert.ok(!whole.partial, JSON.stringify(whole.failure));
+  assert.ok(cut.graph.noteIds.length < whole.graph.noteIds.length);
+  assert.ok(again.next[0].includes(`But ${whole.graph.noteIds.length - cut.graph.noteIds.length} of its ${whole.graph.noteIds.length} notes were never recorded: call life_carve_record again with a new requestId`), again.next[0]);
+  const view = await later.queryNarrativeGraph({ graphHash: whole.graph.graphHash, mode: 'full', includeContent: true, accessScopes: ['author'] });
+  assert.equal(new Set(view.nodes.filter((node) => whole.graph.noteIds.includes(node.id)).map((node) => node.value_time)).size, 1);
+  const superseded = new Set(view.edges.filter((edge) => edge.relation === 'supersedes').map((edge) => edge.target.node_id));
+  assert.deepEqual([...earlier.graph.noteIds, ...cut.graph.noteIds, ...whole.graph.noteIds].filter((id) => !superseded.has(id)).sort(), [...whole.graph.noteIds].sort());
 });
 
 test('on the engine: a carve too large for one note write is written in batches that the next carve supersedes whole', async (t) => {

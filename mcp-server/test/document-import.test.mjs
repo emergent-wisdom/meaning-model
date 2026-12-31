@@ -218,6 +218,19 @@ test('ordinary later splits retain source text, import revision, excluded status
   assert.equal((await f.history(imported.summary.id)).revisions.length, 2);
 });
 
+test('the reply advises no split at blank lines that cannot be split at, but a smaller targetBytes', async (t) => {
+  const f = await fixture(t), paragraphs = ['First paragraph.', 'Second paragraph.', 'Third paragraph.'];
+  const unix = await importDocument(f.service, f.input({ text: `${paragraphs.join('\n\n')}\n` }));
+  assert.match(unix.nextStep, /life_narrative_edit can split a segment at blank lines\./u);
+  // The parts of a split are joined by one blank line, two line feeds, which a text with Windows line ends does not have.
+  const windows = await importDocument(f.service, f.input({ requestId: 'windows', documentId: 'windows', text: paragraphs.join('\r\n\r\n').repeat(6) }));
+  assert.equal(windows.segmentCount, 1);
+  assert.doesNotMatch(windows.nextStep, /can split/u);
+  assert.match(windows.nextStep, /import the text again under a new documentId with a smaller targetBytes \(256 or more\)/u);
+  const finer = await importDocument(f.service, f.input({ requestId: 'finer', documentId: 'windows.finer', text: paragraphs.join('\r\n\r\n').repeat(6), targetBytes: 256 }));
+  assert.ok(finer.segmentCount > 1);
+});
+
 test('retries reuse receipts, changed requests fail, and duplicate attachment IDs fail atomically', async (t) => {
   const f = await fixture(t), input = f.input();
   const imported = await importDocument(f.service, input);

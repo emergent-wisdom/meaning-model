@@ -500,3 +500,19 @@ test('a long chart reserves every row and draws unseen series only as they appro
     chart.destroy();
   } finally { globalThis.IntersectionObserver = old; }
 });
+
+test('given back its kept state after a live update, the Chart has the same Events in its rows and names the scale they are ranked for', () => withAddress('https://example.test/?view=chart&focus=war', () => {
+  const event = (id, label, start, end, parent = null) => ({ id, label, start, end, parent, context: 'accepted_world' });
+  const events = [event('war', 'The war', 0, 10), event('p1', 'The first year', 0, 4, 'war'), event('p2', 'The last year', 4, 10, 'war'), event('a', 'A strike', 5, 6), event('b', 'A letter', 7, 8)];
+  const rated = (scale_id, level) => events.map(({ id }) => ({ scale_id, event_id: id, level })), levels = [{ key: 'major', rank: 1 }, { key: 'minor', rank: 2 }];
+  const snapshot = { ...data, events, importance: { scales: [{ id: 'historian', audience: 'a historian', levels }, { id: 'family', audience: 'the family', levels }] }, inspection: { model: { ...model, meaning_model: {
+    events: events.map((item) => ({ id: item.id, boundary: item.label, interval: { start: item.start, end: item.end } })), event_importance: [...rated('historian', 'minor'), ...rated('family', 'major')] } } } };
+  const see = ({ host, tools }) => ({ ranked: tools.querySelector('select').value, across: host.querySelectorAll('.cv-band').map((node) => node.textContent), rows: host.querySelectorAll('.cv-hs-events').map((node) => node.textContent),
+    marks: [...new Set(host.querySelectorAll('.cv-mark').map((node) => node.getAttribute('aria-label').split(',')[0]))].sort() });
+  const first = mount(snapshot); first.chart.activate('chart', { chart: { top: true } });
+  const select = first.tools.querySelector('select'); select.value = 'family'; select.fire('change');
+  const before = see(first);
+  assert.equal(before.ranked, 'family'); assert.deepEqual(before.marks, ['A letter', 'A strike'], 'what runs across the top is not in the rows');
+  const second = mount(snapshot); second.chart.activate('chart', structuredClone(first.chart.getState()));
+  assert.deepEqual(see(second), before);
+}));

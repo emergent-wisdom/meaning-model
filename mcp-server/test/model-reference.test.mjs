@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { LifeSimulationService } from '../src/service.mjs';
-import { recordUnderstanding } from '../src/construction-record.mjs';
+import { recordReview, recordUnderstanding } from '../src/construction-record.mjs';
 import { readOpenQuestions } from '../src/model-questions.mjs';
+import { rebindNarrativeGraph } from '../src/narrative-rebind.mjs';
 import { storeAuthorRecord } from '../src/storytelling-authoring.mjs';
 
 const provenance = ['model reference test'];
@@ -82,4 +83,59 @@ test('a note about the author\'s life and the story\'s characters joins them, no
     kind: 'idea', text: 'Brita stands where Åsa\'s father stood.', about: [{ record: 'referent:asa', modelHash: life.modelHash }, { record: 'referent:skipper' }] });
   const open = await readOpenQuestions(service, { modelHash: story.modelHash, graphHash: noted.graphHash, accessScopes: ['author'], author, limit: 30 });
   assert.ok(!open.questions.some((item) => item.kind === 'understanding-unjoined'), 'the author\'s referent and a character are enough');
+});
+
+test('records, parts and readings whose reference ids would meet stay apart, and each is named by one reference', async (t) => {
+  const service = new LifeSimulationService();
+  t.after(() => service.close());
+  await service.initialize();
+  const readings = [['Анна', 0.9], ['Борис', 0.1]].map(([holder, value], index) => ({ id: `home.${index}`, process_id: 'life.clock', holder,
+    points: [{ time: 0.5, value, tag: 'sketch' }], provenance }));
+  const life = await service.registerModel({ requestId: 'life', model: { ...model('life', [['ev.смерть', 'Her father dies.'], ['ev.победа', 'The war is won.']]), value_series: readings } });
+  const story = await service.registerModel({ requestId: 'story', model: model('story-world', [['ev.crack', 'The strip is torn.']]) });
+  const targets = [{ record: 'event:ev.смерть' }, { record: 'event:ev.победа' }, { record: 'event:ev.смерть', path: '/interval/start' }, { record: 'event:ev.смерть', path: '/boundary' },
+    { record: 'process:life.clock', at: 0.5, holder: 'Анна' }, { record: 'process:life.clock', at: 0.5, holder: 'Борис' }];
+  const note = (round) => ({ requestId: round, accessScopes: ['author'], holder: 'writer', notes: targets.map((target, index) => ({ nodeId: `${round}.${index}`, kind: 'idea', text: 'It enters the book.', about: [{ ...target, modelHash: life.modelHash }] })) });
+  const first = await recordUnderstanding(service, { ...note('first'), modelHash: story.modelHash });
+  const second = await recordUnderstanding(service, { ...note('second'), graphHash: first.graphHash });
+  const view = await service.queryNarrativeGraph({ graphHash: second.graphHash, mode: 'full', includeContent: true, accessScopes: ['author'] });
+  const references = new Map(view.nodes.filter((node) => node.node_type === 'model_reference').map((node) => [node.id, JSON.parse(node.text)]));
+  for (const round of ['first', 'second']) {
+    assert.deepEqual(targets.map((_, index) => {
+      const { record, path, valuePoint } = references.get(view.edges.find((edge) => edge.id === `${round}.${index}.about.0`).target.node_id);
+      return { record, ...(path ? { path } : {}), ...(valuePoint ? { at: valuePoint.at, holder: valuePoint.holder } : {}) };
+    }), targets, `each note of the ${round} round is linked to what it named`);
+  }
+  assert.equal(references.size, targets.length, 'a target named again keeps its reference');
+  assert.ok(references.has(`ref.${life.modelHash.slice(0, 16)}.event_ev.______`), 'the first of those that meet keeps the id it always had');
+});
+
+test('the first note and the first review of a holder can be about another model alone', async (t) => {
+  const service = new LifeSimulationService();
+  t.after(() => service.close());
+  await service.initialize();
+  const life = await service.registerModel({ requestId: 'life', model: model('siv-life', [['ev.train', 'She takes the night train.'], ['ev.letter', 'She writes home.']]) });
+  const story = await service.registerModel({ requestId: 'story', model: model('harbor-world', [['ev.debt', 'The debt is called in.']]) });
+  const graph = await service.registerNarrativeGraph({ requestId: 'graph', narrativeGraph: { schema: 'life-sim-rust-narrative-graph/v1', id: 'harbor-graph',
+    revision: { number: 0, reason: 'Reference test.', provenance }, source: { kind: 'model', model_hash: story.modelHash }, roots: ['book'],
+    nodes: [{ id: 'book', node_type: 'story', role: 'document_root', epistemic_status: 'fictional_artifact', evidence_type: 'fictional_canon', access_scopes: [], provenance }], edges: [] } });
+  const about = [{ record: 'event:ev.train', modelHash: life.modelHash }]; const accessScopes = ['author'];
+  const author = { id: 'siv', name: 'Siv', lifeModelHash: life.modelHash };
+  const unjoined = async (graphHash) => (await readOpenQuestions(service, { modelHash: story.modelHash, graphHash, accessScopes, author, limit: 20 })).questions.some((item) => item.kind === 'understanding-unjoined');
+  const note = (graphHash, nodeId) => recordUnderstanding(service, { graphHash, requestId: nodeId, accessScopes, holder: 'siv', notes: [{ nodeId, kind: 'idea', text: 'Leaving is quieter than people think.', about }] });
+  const first = await note(graph.graphHash, 'note.first');
+  assert.ok(await unjoined(first.graphHash), 'a note about the life alone does not hold it and the story together');
+  const second = await note(first.graphHash, 'note.second');
+  const review = await recordReview(service, { graphHash: second.graphHash, requestId: 'review', accessScopes, nodeId: 'review.life', reviewer: { id: 'reader', kind: 'human' }, recordedBy: 'siv',
+    independence: 'informed', reviewed: { materials: 'external', description: 'The life of the author.' }, review: { text: 'The letter comes too early.' }, about: [{ record: 'event:ev.letter', modelHash: life.modelHash }] });
+  const view = await service.queryNarrativeGraph({ graphHash: review.graphHash, mode: 'full', includeContent: true, accessScopes });
+  const toBook = view.edges.filter((edge) => edge.target.node_id === 'book').map((edge) => edge.source.node_id);
+  assert.deepEqual(toBook.sort(), [first.understandingRootId, review.reviewerRootId].sort(), 'each new root is linked to the graph once');
+
+  // The same where the scopes show nothing of the graph, and the graph still follows its model.
+  const { graphHash } = await recordUnderstanding(service, { modelHash: story.modelHash, graphId: 'notes', requestId: 'notes', accessScopes, holder: 'writer', notes: [{ nodeId: 'note.debt', kind: 'idea', text: 'Who called it in?', about: [{ record: 'event:ev.debt' }] }] });
+  const apart = await recordUnderstanding(service, { graphHash, requestId: 'apart', accessScopes: ['editor'], holder: 'siv', notes: [{ nodeId: 'note.apart', kind: 'idea', text: 'Leaving is quieter than people think.', about }] });
+  const next = { ...model('harbor-world', [['ev.debt', 'The debt is called in at last.']]), revision: { number: 1, previous_model_hash: story.modelHash, reason: 'Reference test.', provenance } };
+  const { modelHash } = await service.reviseModel({ requestId: 'next', previousModelHash: story.modelHash, model: next });
+  assert.equal((await rebindNarrativeGraph(service, { requestId: 'rebind', graphHash: apart.graphHash, modelHash, accessScopes: ['author', 'editor'] })).retainedNodeCount, 5);
 });

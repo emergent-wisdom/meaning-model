@@ -5,12 +5,13 @@
 // nothing else made the files. This writes them from the graph: one Markdown file for the whole document and one for
 // each top-level part, numbered in reading order, in a folder the caller names.
 //
-// The folder keeps a small record of what was written here (life-narrative-save.json: each file's part and digest).
-// A later save replaces a file only if it is in that record and unchanged since, removes a recorded file whose part is
-// gone or renumbered, and leaves every other file as it is, named in the reply: a file someone edited by hand, or one
-// this tool did not write, is never overwritten.
+// The folder keeps a small record of what was written here (life-narrative-save.json: each file's document, part and
+// digest). A later save replaces a file only if it is in that record and unchanged since, removes a recorded file of the
+// same document whose part is gone or renumbered, and leaves every other file as it is, named in the reply: a file
+// someone edited by hand, or one this tool did not write, is never overwritten. Texts saved into one folder keep their
+// own files.
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import * as z from 'zod/v4';
 import { absoluteHistoryPath } from './construction-files.mjs';
@@ -32,6 +33,9 @@ export const narrativeSaveSchema = z.object({
   parts: z.boolean().default(true).describe('Also one file for each top-level part (a chapter, a section), besides the whole document.'),
 }).strict();
 
+// What is at a path, seen through a link: on a Mac /tmp is one itself. A link that leads nowhere is seen as the link.
+export const whatIsAt = (path) => stat(path).catch(() => lstat(path)).catch(() => null);
+
 async function readRecord(folder) {
   try {
     const record = JSON.parse(await readFile(join(folder, RECORD), 'utf8'));
@@ -41,7 +45,11 @@ async function readRecord(folder) {
 const digestOf = async (path) => { try { return sha(await readFile(path, 'utf8')); } catch { return null; } };
 
 // The files a graph renders to: the whole of each document, and each part directly under it that holds something.
-export async function narrativeFiles(service, { graphHash, accessScopes = [], parts = true }) {
+export const narrativeFiles = async (service, input) => (await documentFiles(service, input)).files;
+
+// Those files, and `another`: whether a file recorded in the folder belongs to a document this graph does not hold. The
+// name of such a file is taken. An entry of an earlier version names no document, so it counts as this graph's.
+async function documentFiles(service, { graphHash, accessScopes = [], parts = true }, recorded = {}) {
   const scopes = [...new Set(accessScopes)].sort();
   const view = await service.queryNarrativeGraph({ graphHash, expectedGraphHash: graphHash, mode: 'full', includeContent: true, accessScopes: scopes });
   const nodes = new Map(view.nodes.map((node) => [node.id, node]));
@@ -55,14 +63,16 @@ export async function narrativeFiles(service, { graphHash, accessScopes = [], pa
     return Boolean(node) && ((node.role === 'story_passage' && node.render === 'include' && String(node.text ?? '').trim()) || children(nodeId).some((childId) => rendered(childId, seen)));
   };
   const render = async (nodeId) => String((await service.renderNarrativeGraph({ graphHash, expectedGraphHash: graphHash, rootIds: [nodeId], accessScopes: scopes })).text ?? '');
-  const files = []; const names = new Set();
+  const documents = new Set(view.roots ?? []);
+  const another = (entry) => Boolean(entry?.documentId) && !documents.has(entry.documentId);
+  const files = []; const names = new Set(Object.keys(recorded).filter((file) => another(recorded[file])));
   const unique = (base) => { let name = `${base}.md`; for (let n = 2; names.has(name); n += 1) name = `${base}-${n}.md`; names.add(name); return name; };
   for (const rootId of view.roots ?? []) {
     const root = nodes.get(rootId);
     if (root?.role !== 'document_root' || !rendered(rootId)) continue;
     const whole = await render(rootId);
     if (!whole.trim()) continue;
-    files.push({ file: unique(slug(root.title ?? root.id) || 'document'), nodeId: rootId, text: whole });
+    files.push({ file: unique(slug(root.title ?? root.id) || 'document'), nodeId: rootId, documentId: rootId, text: whole });
     if (!parts) continue;
     const holding = children(rootId).filter((childId) => nodes.get(childId).role === 'story_passage' && children(childId).length && rendered(childId));
     const width = Math.max(2, String(holding.length).length);
@@ -71,28 +81,28 @@ export async function narrativeFiles(service, { graphHash, accessScopes = [], pa
       const text = await render(partId);
       if (!text.trim()) continue;
       const part = nodes.get(partId);
-      files.push({ file: unique(`${String(index + 1).padStart(width, '0')}-${slug(part.title ?? part.id) || 'part'}`), nodeId: partId, text });
+      files.push({ file: unique(`${String(index + 1).padStart(width, '0')}-${slug(part.title ?? part.id) || 'part'}`), nodeId: partId, documentId: rootId, text });
     }
   }
-  return files;
+  return { files, another };
 }
 
 export async function saveNarrative(service, raw) {
   const input = narrativeSaveSchema.parse(raw);
   const folder = resolve(input.folder);
-  const files = await narrativeFiles(service, input);
+  const before = await readRecord(folder);
+  const { files, another } = await documentFiles(service, input, before.files);
   if (!files.length) throw new Error('The graph renders no text to save: write passages with life_passage_write first.');
-  const stat = await lstat(folder).catch(() => null);
-  if (stat && !stat.isDirectory()) throw new Error(`${folder} is a file, not a folder: name a folder to save into.`);
-  if (!stat) {
-    const parent = await lstat(dirname(folder)).catch(() => null);
+  const there = await whatIsAt(folder);
+  if (there && !there.isDirectory()) throw new Error(`${folder} is a file, not a folder: name a folder to save into.`);
+  if (!there) {
+    const parent = await whatIsAt(dirname(folder));
     if (!parent?.isDirectory()) throw new Error(`${folder} cannot be created, since ${dirname(folder)} is not a folder: name a folder whose parent exists.`);
     await mkdir(folder);
   }
-  const before = await readRecord(folder);
   const record = { schema: RECORD_SCHEMA, graphHash: input.graphHash, files: {} };
   const written = []; const kept = [];
-  for (const { file, nodeId, text } of files) {
+  for (const { file, nodeId, documentId, text } of files) {
     const body = `${text.replace(/\s+$/u, '')}\n`;
     const digest = sha(body);
     const path = join(folder, file);
@@ -105,13 +115,15 @@ export async function saveNarrative(service, raw) {
       continue;
     }
     if (now !== digest) { await writeFile(`${path}.saving`, body, { mode: 0o644 }); await rename(`${path}.saving`, path); }
-    record.files[file] = { nodeId, sha256: digest };
+    record.files[file] = { nodeId, documentId, sha256: digest };
     written.push({ file, words: countProseWords(text), ...(now === digest ? { unchanged: true } : {}) });
   }
   // Files written here before whose part is gone or renumbered: removed if unchanged since, kept if someone edited them.
+  // The files of another text stay, and stay recorded.
   const removed = [];
   for (const [file, entry] of Object.entries(before.files)) {
     if (record.files[file] || !/^[a-z0-9][a-z0-9-]*\.md$/u.test(file)) continue;
+    if (another(entry)) { record.files[file] = entry; continue; }
     const now = await digestOf(join(folder, file));
     if (now === null) continue;
     if (now === entry.sha256) { await unlink(join(folder, file)).catch(() => {}); removed.push(file); }

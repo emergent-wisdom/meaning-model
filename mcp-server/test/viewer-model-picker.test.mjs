@@ -94,6 +94,13 @@ test('from a view the model chose, the next model opens with its own view; a rea
   assert.deepEqual(Object.fromEntries(new URL(modelSwitchURL(own, target)).searchParams), { view: 'together', camera: 'free' });
 });
 
+test('switching models keeps the text, names, rows, bands, smoothing and legend the reader set', () => {
+  const set = { text: 'off', names: 'big', rows: 'all', world: 'above', smooth: '0.60', legend: '' };
+  const current = new URL(`http://127.0.0.1:1234/${'a'.repeat(48)}/?view=layers&t0=1840&t1=1860&within=mill&about=ada`);
+  for (const [key, value] of Object.entries(set)) current.searchParams.set(key, value);
+  assert.deepEqual(Object.fromEntries(new URL(modelSwitchURL(current.href, `/${'b'.repeat(48)}/`)).searchParams), { view: 'layers', ...set });
+});
+
 test('switching models preserves an explicitly empty layer selection and depth zero', () => {
   const current = `http://127.0.0.1:1234/${'a'.repeat(48)}/?view=layers&depth=0&show=&lenses=all`;
   const next = new URL(modelSwitchURL(current, `/${'b'.repeat(48)}/`));

@@ -1610,6 +1610,524 @@ fn discarding_the_changes_of_a_session_not_yet_written_empties_it() {
 }
 
 #[test]
+fn a_state_file_without_a_single_table_opens_as_a_session_not_yet_written() {
+    // What an engine stopped during its very first write leaves: nothing at all, or a database still empty.
+    for header_written in [false, true] {
+        let path = unique_state_path("stopped-first-write");
+        if header_written {
+            Connection::open(&path)
+                .unwrap()
+                .execute_batch("PRAGMA journal_mode = WAL; PRAGMA user_version = 1;")
+                .unwrap();
+        } else {
+            fs::write(&path, b"").unwrap();
+        }
+        let mut session = MachineSession::with_state_file(&path).unwrap();
+        assert!(session.models.is_empty());
+        // A first command that fails leaves it empty again, and a first write is kept.
+        fail_next_command("injected failure after changes");
+        let failed = session.parse_and_execute(&command(
+            "register_model",
+            serde_json::json!({ "model": other_model() }),
+        ));
+        assert_eq!(
+            failed.error.unwrap().message,
+            "injected failure after changes"
+        );
+        assert!(session.models.is_empty());
+        assert!(session.dirty.is_empty());
+        let first = register(&mut session, test_model());
+        drop(session);
+        let reopened = MachineSession::with_state_file(&path).unwrap();
+        assert!(reopened.models.contains_key(&first));
+        remove_state_files(&path);
+    }
+}
+
+#[test]
+fn the_size_of_stored_models_is_the_same_before_and_after_a_restart() {
+    let path = unique_state_path("model-bytes");
+    let mut session = MachineSession::with_state_file(&path).unwrap();
+    let first = register(&mut session, test_model());
+    let mut next = test_model();
+    next.revision.number = 1;
+    next.revision.previous_model_hash = Some(first);
+    next.revision.reason = "a change row".to_owned();
+    result(session.parse_and_execute(&command(
+        "revise_model",
+        serde_json::json!({ "model": next }),
+    )));
+    let written = session.models.row_bytes_total();
+    let in_file: i64 = Connection::open(&path)
+        .unwrap()
+        .query_row(
+            "SELECT sum(length(definition_json)) FROM models",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(written as i64, in_file);
+    drop(session);
+    let reopened = MachineSession::with_state_file(&path).unwrap();
+    assert_eq!(reopened.models.row_bytes_total(), written);
+    remove_state_files(&path);
+}
+
+#[test]
+fn a_file_that_holds_something_else_is_still_refused() {
+    let path = unique_state_path("another-database");
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE somebody_elses(value TEXT);")
+        .unwrap();
+    assert!(MachineSession::with_state_file(&path).is_err());
+    remove_state_files(&path);
+    fs::write(&path, b"a text of somebody else's, not a database").unwrap();
+    assert!(MachineSession::with_state_file(&path).is_err());
+    assert_eq!(
+        fs::read(&path).unwrap(),
+        b"a text of somebody else's, not a database"
+    );
+    remove_state_files(&path);
+}
+
+#[test]
+fn a_refused_first_write_leaves_the_file_another_engine_has_written() {
+    let path = unique_state_path("two-first-writes");
+    let mut late = MachineSession::with_state_file(&path).unwrap();
+    let other = path.clone();
+    let hash = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let written = hash.clone();
+    BEFORE_OPEN.with(|cell| {
+        *cell.borrow_mut() = Some(Box::new(move || {
+            let mut early = MachineSession::with_state_file(&other).unwrap();
+            *written.borrow_mut() = register(&mut early, test_model());
+        }))
+    });
+    let refused = late.parse_and_execute(&command(
+        "register_model",
+        serde_json::json!({ "model": other_model() }),
+    ));
+    let error = refused.error.unwrap();
+    assert_eq!(error.code, "persistence_error");
+    assert!(error.message.contains("changed since it was opened"));
+    let reopened = MachineSession::with_state_file(&path).unwrap();
+    assert!(reopened.models.contains_key(&*hash.borrow()));
+    // The late engine now holds what the file holds, and can write again.
+    let second = register(&mut late, other_model());
+    assert!(late.models.contains_key(&*hash.borrow()));
+    let reopened = MachineSession::with_state_file(&path).unwrap();
+    assert!(reopened.models.contains_key(&second));
+    remove_state_files(&path);
+}
+
+/// A model of one scalar process that nothing moves by itself.
+fn still_model(laws: serde_json::Value) -> serde_json::Value {
+    let mut model = serde_json::to_value(ModelDefinition {
+        id: "still-world".to_owned(),
+        processes: vec![ProcessDefinition {
+            update_mode: ProcessUpdateMode::Unspecified,
+            ..scalar_process("level", 1.0)
+        }],
+        decomposition: vec![],
+        dependencies: vec![],
+        laws: vec![],
+        ..test_model()
+    })
+    .unwrap();
+    model["laws"] = laws;
+    model
+}
+
+#[test]
+fn a_law_that_is_switched_off_does_not_stop_a_roll() {
+    // Its trigger divides by a process that is 0.
+    let ratio = serde_json::json!({"op": "divide", "numerator": {"op": "constant", "value": 1.0},
+        "denominator": {"op": "add", "terms": [{"op": "process", "process": "level"}, {"op": "constant", "value": -1.0}]}});
+    for enabled in [false, true] {
+        let mut session = MachineSession::default();
+        let summary = result(session.parse_and_execute(&command(
+            "register_model",
+            serde_json::json!({"model": still_model(serde_json::json!([{
+                "id": "off", "enabled": enabled, "provenance": ["test"],
+                "operator": {"role": "occurrence",
+                    "trigger": {"kind": "threshold", "expression": ratio, "comparison": "greater_than", "threshold": 2.0, "firing": "on_enter"},
+                    "effects": [{"target": "level", "mode": "set", "value": {"op": "constant", "value": 5.0}}]}
+            }]))}),
+        )));
+        result(session.parse_and_execute(&command(
+            "create_world",
+            serde_json::json!({"model_hash": summary["summary"]["model_hash"], "world_id": "still"}),
+        )));
+        let rolled = session.parse_and_execute(&command(
+            "roll_world",
+            serde_json::json!({"world_id": "still", "query": {
+                "schema": MODEL_QUERY_SCHEMA, "delta_time": 1.0, "step_size": 0.5, "seed": "off"
+            }}),
+        ));
+        // Switched on, the law stops the roll and is reported, as before.
+        assert_eq!(rolled.ok, !enabled, "{:?}", rolled.error);
+    }
+}
+
+/// `depth` sums, each inside the other.
+fn nested_sums(depth: usize) -> serde_json::Value {
+    let zero = serde_json::json!({"op": "constant", "value": 0.0});
+    (1..depth).fold(
+        zero.clone(),
+        |inner, _| serde_json::json!({"op": "add", "terms": [inner, zero]}),
+    )
+}
+
+#[test]
+fn an_expression_as_deep_as_a_command_can_carry_is_read_back_after_a_restart() {
+    let path = unique_state_path("deep-expression");
+    let mut session = MachineSession::with_state_file(&path).unwrap();
+    let summary = result(session.parse_and_execute(&command(
+        "register_model",
+        serde_json::json!({"model": still_model(serde_json::json!([]))}),
+    )));
+    let first = summary["summary"]["model_hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    result(session.parse_and_execute(&command(
+        "create_world",
+        serde_json::json!({"model_hash": first, "world_id": "still"}),
+    )));
+    // A command nests as deep as the parser reads it, which for sums inside sums is a little over sixty.
+    let deepest = |attempt: &mut dyn FnMut(usize) -> ResponseEnvelope| {
+        (50..=70)
+            .rev()
+            .find_map(|depth| attempt(depth).ok.then_some(depth))
+            .expect("a deep expression is accepted")
+    };
+    let law = deepest(&mut |depth| {
+        let mut deep = still_model(serde_json::json!([{
+            "id": "deep", "provenance": ["test"],
+            "operator": {"role": "evolution", "target": "level", "derivative": nested_sums(depth)}
+        }]));
+        deep["revision"] = serde_json::json!({
+            "number": 1, "previous_model_hash": first, "reason": "a deep law", "provenance": ["test"]
+        });
+        session.parse_and_execute(&command(
+            "revise_model",
+            serde_json::json!({ "model": deep }),
+        ))
+    });
+    let intervention = deepest(&mut |depth| {
+        session.parse_and_execute(&command(
+            "roll_world",
+            serde_json::json!({"world_id": "still", "query": {
+                "schema": MODEL_QUERY_SCHEMA, "delta_time": 1.0, "step_size": 1.0, "seed": "deep",
+                "interventions": [{"id": "deep", "offset": 1.0,
+                    "effect": {"target": "level", "mode": "add", "value": nested_sums(depth)}}]
+            }}),
+        ))
+    });
+    drop(session);
+    let reopened = MachineSession::with_state_file(&path).unwrap();
+    assert_eq!(
+        (reopened.models.len(), reopened.candidates.len()),
+        (2, 1),
+        "a law {law} deep and an intervention {intervention} deep"
+    );
+    remove_state_files(&path);
+}
+
+#[test]
+fn a_stored_row_nested_deeper_than_any_command_is_refused() {
+    let row = |depth: usize| [vec![b'['; depth], vec![b']'; depth]].concat();
+    assert!(persistence::read_stored_json::<serde_json::Value>(&row(200)).is_ok());
+    // Brackets inside a text are no nesting.
+    let text = serde_json::to_vec(&serde_json::json!(["\\\"[{".repeat(1_000)])).unwrap();
+    assert!(persistence::read_stored_json::<serde_json::Value>(&text).is_ok());
+    // Read without a limit, this one would run through the stack.
+    let refused = persistence::read_stored_json::<serde_json::Value>(&row(1_000_000)).unwrap_err();
+    assert!(refused.to_string().contains("recursion limit"));
+}
+
+/// Ordinary durations and steps whose last boundary, the step count times the step, rounds to just beside the
+/// duration: below it, exactly on it, and above it.
+const LAST_BOUNDARIES: [(f64, f64); 8] = [
+    (3.9, 0.1),
+    (0.9, 0.3),
+    (15.0, 0.7),
+    (4.0, 0.1),
+    (0.7, 0.01),
+    (3.9, 0.2),
+    (26.0, 0.3),
+    (1.0, 0.1),
+];
+
+#[test]
+fn an_intervention_at_the_very_end_of_a_roll_is_applied() {
+    for (delta_time, step_size) in LAST_BOUNDARIES {
+        let mut session = MachineSession::default();
+        let summary = result(session.parse_and_execute(&command(
+            "register_model",
+            serde_json::json!({"model": still_model(serde_json::json!([]))}),
+        )));
+        result(session.parse_and_execute(&command(
+            "create_world",
+            serde_json::json!({"model_hash": summary["summary"]["model_hash"], "world_id": "still"}),
+        )));
+        let rolled = result(session.parse_and_execute(&command(
+            "roll_world",
+            serde_json::json!({"world_id": "still", "query": {
+                "schema": MODEL_QUERY_SCHEMA, "delta_time": delta_time, "step_size": step_size, "seed": "end",
+                "interventions": [{"id": "last", "offset": delta_time,
+                    "effect": {"target": "level", "mode": "add", "value": {"op": "constant", "value": 5.0}}}]
+            }}),
+        )));
+        let hash = rolled["candidate"]["candidate_hash"].as_str().unwrap();
+        let candidate = &session.candidates[hash].record;
+        assert_eq!(
+            candidate.proposed_head.state["level"],
+            ProcessValue::Scalar(6.0),
+            "{delta_time} by {step_size}"
+        );
+        assert_eq!(candidate.candidate.marks.len(), 1);
+        // What was stored replays to the same candidate.
+        let persisted: PersistedSession =
+            serde_json::from_slice(&serde_json::to_vec(&session.snapshot()).unwrap()).unwrap();
+        MachineSession::restore(persisted).unwrap();
+    }
+}
+
+#[test]
+fn a_summary_up_to_the_very_end_of_a_roll_is_accepted() {
+    for (delta_time, step_size) in LAST_BOUNDARIES {
+        let mut session = MachineSession::default();
+        let summary = result(session.parse_and_execute(&command(
+            "register_model",
+            serde_json::json!({"model": still_model(serde_json::json!([]))}),
+        )));
+        result(session.parse_and_execute(&command(
+            "create_world",
+            serde_json::json!({"model_hash": summary["summary"]["model_hash"], "world_id": "still"}),
+        )));
+        let rolled = result(session.parse_and_execute(&command(
+            "roll_world",
+            serde_json::json!({"world_id": "still", "query": {
+                "schema": MODEL_QUERY_SCHEMA, "delta_time": delta_time, "step_size": step_size, "seed": "end",
+                "path": PathSpec::Full
+            }}),
+        )));
+        let hash = rolled["candidate"]["candidate_hash"].as_str().unwrap();
+        let mut summarize = |end: f64| {
+            session.parse_and_execute(&command(
+                "summarize_trajectory",
+                serde_json::json!({
+                    "candidate_hash": hash, "trajectory_summary": trajectory_summary_spec(0.0, end, &["level"])
+                }),
+            ))
+        };
+        let whole = summarize(delta_time);
+        assert!(
+            whole.ok,
+            "{delta_time} by {step_size}: {:?}",
+            whole.error.map(|error| error.message)
+        );
+        // Later than the end is refused as before.
+        assert!(summarize(delta_time + 1e-6)
+            .error
+            .unwrap()
+            .message
+            .contains("outside retained coverage"));
+    }
+}
+
+#[test]
+fn an_observation_at_the_very_end_of_a_roll_is_accepted() {
+    for (delta_time, step_size) in LAST_BOUNDARIES {
+        let mut session = MachineSession::default();
+        let summary = result(session.parse_and_execute(&command(
+            "register_model",
+            serde_json::json!({"model": observed_series_model()}),
+        )));
+        result(session.parse_and_execute(&command(
+            "create_world",
+            serde_json::json!({"model_hash": summary["summary"]["model_hash"], "world_id": "observed"}),
+        )));
+        let mut query = observed_query(
+            PathSpec::Full,
+            vec![observed_value("end", delta_time, 20.0)],
+        );
+        query.delta_time = delta_time;
+        query.step_size = step_size;
+        let rolled = session.parse_and_execute(&command(
+            "roll_world",
+            serde_json::json!({"world_id": "observed", "query": query}),
+        ));
+        assert!(
+            rolled.ok,
+            "{delta_time} by {step_size}: {:?}",
+            rolled.error.map(|error| error.message)
+        );
+        let persisted: PersistedSession =
+            serde_json::from_slice(&serde_json::to_vec(&session.snapshot()).unwrap()).unwrap();
+        MachineSession::restore(persisted).unwrap();
+    }
+    // Later than the end is refused as before.
+    let model = compile_model(observed_series_model()).unwrap();
+    let parent = model.genesis_world("observed").unwrap();
+    let mut late = observed_query(PathSpec::Full, vec![observed_value("late", 0.8, 20.0)]);
+    late.delta_time = 0.7;
+    late.step_size = 0.1;
+    assert!(roll_model_transition(&model, &parent, late)
+        .unwrap_err()
+        .0
+        .contains("0 < offset <= delta_time"));
+}
+
+/// Rolls a still world with these laws and interventions: the level at the end, and how many marks were made.
+fn rolled_level(
+    laws: serde_json::Value,
+    (delta_time, step_size): (f64, f64),
+    interventions: &[(f64, &str, f64)],
+) -> Result<(f64, usize), String> {
+    let mut session = MachineSession::default();
+    let summary = result(session.parse_and_execute(&command(
+        "register_model",
+        serde_json::json!({"model": still_model(laws)}),
+    )));
+    result(session.parse_and_execute(&command(
+        "create_world",
+        serde_json::json!({"model_hash": summary["summary"]["model_hash"], "world_id": "still"}),
+    )));
+    let interventions: Vec<_> = interventions
+        .iter()
+        .enumerate()
+        .map(|(index, (offset, mode, value))| {
+            serde_json::json!({"id": format!("i{index}"), "offset": offset,
+                "effect": {"target": "level", "mode": mode, "value": {"op": "constant", "value": value}}})
+        })
+        .collect();
+    let rolled = session.parse_and_execute(&command(
+        "roll_world",
+        serde_json::json!({"world_id": "still", "query": {
+            "schema": MODEL_QUERY_SCHEMA, "delta_time": delta_time, "step_size": step_size, "seed": "two",
+            "interventions": interventions
+        }}),
+    ));
+    if let Some(error) = rolled.error {
+        return Err(error.message);
+    }
+    let record = &session.candidates.values().next().unwrap().record;
+    let ProcessValue::Scalar(level) = record.proposed_head.state["level"] else {
+        panic!("the level is a number");
+    };
+    // What was stored replays to the same candidate.
+    let persisted: PersistedSession =
+        serde_json::from_slice(&serde_json::to_vec(&session.snapshot()).unwrap()).unwrap();
+    MachineSession::restore(persisted).unwrap();
+    Ok((level, record.candidate.marks.len()))
+}
+
+/// A step takes one `set` on a process. One inside a step and one written at its end are taken even where rounding puts
+/// the boundary just before the second, which then waits for the next step, as it always has.
+#[test]
+fn aligning_interventions_never_brings_two_sets_on_one_process_together() {
+    let none = || serde_json::json!([]);
+    for (roll, first, second) in [
+        ((0.7, 0.1), 0.05, 0.1),
+        ((3.9, 0.1), 0.45, 0.5),
+        ((1.4, 0.2), 0.3, 0.4),
+    ] {
+        let two = [(first, "set", 5.0), (second, "set", 7.0)];
+        assert_eq!(rolled_level(none(), roll, &two), Ok((7.0, 2)), "{roll:?}");
+    }
+    // The two that share a step keep no other one from its own: not a `set` at the end of the roll, nor an `add`.
+    let two = [(0.45, "set", 5.0), (0.5, "set", 7.0)];
+    for (last, level) in [((3.9, "set", 9.0), 9.0), ((3.9, "add", 1.0), 8.0)] {
+        assert_eq!(
+            rolled_level(none(), (3.9, 0.1), &[two[0], two[1], last]),
+            Ok((level, 3))
+        );
+    }
+    // Two at the very same time are refused, wherever rounding puts that time.
+    for roll in [(3.9, 0.1), (1.1, 0.1)] {
+        let same = [(0.5, "set", 5.0), (0.5, "set", 7.0)];
+        assert!(rolled_level(none(), roll, &same)
+            .unwrap_err()
+            .contains("conflicting set effects"));
+    }
+}
+
+/// A law may set a process in the very step an intervention is moved into. Where rounding put the intervention one step
+/// later, the roll was taken, and still is.
+#[test]
+fn aligning_an_intervention_never_brings_it_together_with_a_law() {
+    // It fires while the level is below 2: in the first step only, which sets it to 3.
+    let first_step = || {
+        serde_json::json!([{"id": "jump", "enabled": true, "provenance": ["test"], "operator": {"role": "occurrence",
+            "trigger": {"kind": "threshold", "expression": {"op": "process", "process": "level"},
+                "comparison": "less_than", "threshold": 2.0, "firing": "while_true"},
+            "effects": [{"target": "level", "mode": "set", "value": {"op": "constant", "value": 3.0}}]}}])
+    };
+    for roll in [(0.7, 0.1), (0.3, 0.1)] {
+        assert_eq!(
+            rolled_level(first_step(), roll, &[(0.1, "set", 7.0)]),
+            Ok((7.0, 2)),
+            "{roll:?}"
+        );
+    }
+    // One at the end is still applied in its own step.
+    assert_eq!(
+        rolled_level(
+            first_step(),
+            (0.7, 0.1),
+            &[(0.1, "set", 7.0), (0.7, "add", 1.0)]
+        ),
+        Ok((8.0, 3))
+    );
+}
+
+/// With another roll index a chance law may set the process in the very step an intervention was moved into. The reroll
+/// is then taken with the intervention where it was written, as a new roll is, so that a candidate can be rolled again.
+#[test]
+fn a_reroll_is_not_refused_for_an_intervention_moved_onto_its_step() {
+    let chance = serde_json::json!([{"id": "jump", "enabled": true, "provenance": ["test"], "operator": {"role": "occurrence",
+        "trigger": {"kind": "hazard", "rate": {"op": "constant", "value": 7.0}},
+        "effects": [{"target": "level", "mode": "set", "value": {"op": "constant", "value": 3.0}}]}}]);
+    let mut as_written = 0;
+    for seed in 0..12 {
+        let mut session = MachineSession::default();
+        let summary = result(session.parse_and_execute(&command(
+            "register_model",
+            serde_json::json!({"model": still_model(chance.clone())}),
+        )));
+        result(session.parse_and_execute(&command(
+            "create_world",
+            serde_json::json!({"model_hash": summary["summary"]["model_hash"], "world_id": "still"}),
+        )));
+        let mut rolled = result(session.parse_and_execute(&command(
+            "roll_world",
+            serde_json::json!({"world_id": "still", "query": {
+                "schema": MODEL_QUERY_SCHEMA, "delta_time": 3.9, "step_size": 0.1, "seed": format!("seed {seed}"),
+                "interventions": [{"id": "end", "offset": 3.9,
+                    "effect": {"target": "level", "mode": "set", "value": {"op": "constant", "value": 7.0}}}]
+            }}),
+        )));
+        for _ in 0..4 {
+            let hash = rolled["candidate"]["candidate_hash"].as_str().unwrap();
+            let candidate = &session.candidates[hash].record.candidate;
+            as_written += usize::from(candidate.query.interventions[0].offset == 3.9);
+            rolled = result(session.parse_and_execute(&command(
+                "reroll_candidate",
+                serde_json::json!({"candidate_hash": hash}),
+            )));
+        }
+        // What was stored replays to the same candidates.
+        let persisted: PersistedSession =
+            serde_json::from_slice(&serde_json::to_vec(&session.snapshot()).unwrap()).unwrap();
+        MachineSession::restore(persisted).unwrap();
+    }
+    assert!(as_written > 0, "no roll brought the two together");
+}
+
+#[test]
 fn query_graph_full_exposes_factor_payloads_ast_edges_and_overlays_without_mutation() {
     let mut session = MachineSession::default();
     let registered = result(session.parse_and_execute(&command(

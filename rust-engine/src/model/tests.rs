@@ -2700,6 +2700,8 @@ fn describe_exposes_exact_roles_edges_authority_and_execution_limits() {
             "enables",
             "prevents",
             "constrains",
+            "realizes_forecast",
+            "about",
             "other"
         ])
     );

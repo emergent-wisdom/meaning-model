@@ -2,7 +2,7 @@ import { withDefaultRemainders } from './default-remainder.mjs';
 import { stripEdgeForRevision, stripNodeForRevision, withoutProjectionFields } from './narrative-fields.mjs';
 import { descriptionCoverage } from './description-coverage.mjs';
 import { boundLists } from './bounded-lists.mjs';
-import { validateNarrativeDelta, applyNarrativeDefinitionDelta, definitionFromCompleteView } from './narrative-delta.mjs';
+import { validateNarrativeDelta, applyNarrativeDefinitionDelta, definitionFromCompleteView, redateMovedLinks } from './narrative-delta.mjs';
 import { assertPassageGrounding, NARRATIVE_HISTORY_REPLAY } from './narrative-grounding.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { stringifyJson } from './exact-json.mjs';
@@ -27,6 +27,7 @@ import {
 import { diagnoseStoryRevision } from './story-revision-diagnostic.mjs';
 import { newestWrittenDescendant } from './viewer-live.mjs';
 import { assertBranchSourceTransition, isForkRevision, rememberModelRevision } from './model-lineage.mjs';
+import { appendBesideHidden } from './graph-head.mjs';
 import {
   buildObservationMaterializationPlan,
   canonicalEstimationJson,
@@ -51,6 +52,8 @@ import {
   validateEstimationResponseInput,
   validateEstimationReviewInput,
 } from './estimation-exchange.mjs';
+import { textStart } from './paging.mjs';
+import { frozenForecastTooLong } from './forecast-metadata.mjs';
 
 const SERVICE_SCHEMA = 'life-sim-mcp-service/v2';
 const MODEL_SCHEMA = 'life-sim-rust-model/v1';
@@ -106,6 +109,7 @@ const MAX_MEANING_QUERY_DEFINITION_BYTES = 512 * 1_024;
 const MAX_RECEIPTS_PER_SCOPE = 4_096;
 const MAX_RECEIPT_BYTES_GLOBAL = 64 * 1_024 * 1_024;
 const MAX_MODEL_RECEIPT_RESULT_BYTES = 4 * 1_024 * 1_024;
+const KEPT_MODEL_RECEIPT_BYTES = 64 * 1_024;
 const MAX_STANDARD_RECEIPT_RESULT_BYTES = 256 * 1_024;
 const MAX_EVALUATIONS_PER_WORLD = 1_024;
 const MAX_WRITER_CONTRACTS_PER_WORLD = 128;
@@ -522,7 +526,7 @@ function canonicalPayloadHash(canonicalPayload) {
 
 function receiptResultAllowance(operation) {
   return ['register-model', 'revise-model'].includes(operation)
-    ? MAX_MODEL_RECEIPT_RESULT_BYTES
+    ? KEPT_MODEL_RECEIPT_BYTES
     : MAX_STANDARD_RECEIPT_RESULT_BYTES;
 }
 
@@ -533,6 +537,12 @@ function receiptResultAllowance(operation) {
 function fitModelReceipt(receipt) {
   return boundLists(receipt, MAX_MODEL_RECEIPT_RESULT_BYTES - 1_024, 'The model was stored whole. This receipt lists more than a receipt keeps, so each long list shows its first entries, and listsCut names each list cut with how many it has in all. Act on the entries shown; the next revision\'s receipt lists what remains. life_meaning_query reads any record by id.');
 }
+
+// The Events without a description can be thousands, listed again by every write: in the receipts kept for retries they
+// would fill the store, and then no model could be written any more. A retry sends the same model, so the list is
+// worked out from that again, and its receipt is the one the first call got.
+const withCoverage = ({ requestPayloadHash, ...kept }, coverage) => ({
+  ...fitModelReceipt({ ...kept, descriptionCoverage: coverage }), requestPayloadHash });
 
 export function compactModelMutationSummary(summary) {
   const meaningSummary = summary?.meaning_model;
@@ -675,11 +685,11 @@ export function recordSummary(collection, definition) {
   const first = (...values) => values.find((value) => typeof value === 'string' && value.trim());
   const name = first(definition.boundary, definition.label, definition.question, definition.title, definition.audience);
   const said = first(definition.description, definition.meaning, definition.contrast, definition.reason, definition.differentia?.[0]);
-  const snippet = said && said !== name ? (said.length > 160 ? `${said.slice(0, 159)}…` : said) : undefined;
+  const snippet = said && said !== name ? (said.length > 160 ? `${textStart(said, 159)}…` : said) : undefined;
   return {
     collection,
     id: meaningRecordId(collection, definition),
-    ...(name ? { name: name.length > 200 ? `${name.slice(0, 199)}…` : name } : {}),
+    ...(name ? { name: name.length > 200 ? `${textStart(name, 199)}…` : name } : {}),
     ...(definition.interval ? { interval: definition.interval } : {}),
     ...(Number.isFinite(definition.t) ? { t: definition.t } : {}),
     ...(typeof definition.region === 'string' && definition.region ? { region: definition.region } : {}),
@@ -756,6 +766,10 @@ function validateModelBounds(model) {
   }
   const meaningModel = meaningModelBlock(model);
   if (meaningModel !== null) {
+    for (const cut of Array.isArray(meaningModel.normalized_cuts) ? meaningModel.normalized_cuts : []) {
+      const problem = frozenForecastTooLong(cut);
+      if (problem) throw new Error(problem);
+    }
     let meaningRecordCount = 0;
     for (const collection of meaningModelCollections) {
       meaningRecordCount += meaningCollectionRecords(meaningModel, collection).length;
@@ -984,7 +998,8 @@ export class LifeSimulationService {
     }
   }
 
-  async #withIdempotentReceipt(store, operation, requestId, payload, produce) {
+  // `complete` adds to a receipt what is not kept because it can be worked out again.
+  async #withIdempotentReceipt(store, operation, requestId, payload, produce, complete = (kept) => kept) {
     ensureRequestId(requestId);
     const key = `${operation}:${requestId}`;
     const canonicalPayload = canonicalJson(payload);
@@ -999,13 +1014,14 @@ export class LifeSimulationService {
         (!compactPayload && existing.canonicalPayload !== canonicalPayload)
       ) {
         throw new Error(
-          `requestId ${requestId} is already bound to a different ${operation} payload.`,
+          `requestId ${requestId} is already bound to a different ${operation} payload. What that request stored stands, and this call changed nothing. ` +
+          `Send a correction with a new requestId${operation.startsWith('revise-') ? ', on the revision that request made' : ''}.`,
         );
       }
-      return structuredClone(await existing.promise);
+      return complete(structuredClone(await existing.promise));
     }
     if (store.size >= MAX_RECEIPTS_PER_SCOPE) {
-      throw new Error(`Idempotency-receipt quota of ${MAX_RECEIPTS_PER_SCOPE} reached.`);
+      throw new Error(`Idempotency-receipt quota of ${MAX_RECEIPTS_PER_SCOPE} reached. Restarting the server clears the receipts it keeps; what is stored stays.`);
     }
 
     // Immutable model definitions already live in Rust. Keep their content
@@ -1019,7 +1035,8 @@ export class LifeSimulationService {
     if (this.receiptBytes + initialReservation > this.maxReceiptBytes) {
       throw new Error(
         `Idempotency receipt would reserve ${initialReservation} bytes; ` +
-        `global retained-and-pending budget is ${this.maxReceiptBytes} bytes.`,
+        `global retained-and-pending budget is ${this.maxReceiptBytes} bytes. ` +
+        'Restarting the server clears the receipts it keeps; what is stored stays.',
       );
     }
     this.receiptBytes += initialReservation;
@@ -1032,14 +1049,15 @@ export class LifeSimulationService {
       promise: null,
     };
     entry.promise = (async () => {
-      const receipt = await produce();
-      const retained = structuredClone({ ...receipt, requestPayloadHash });
+      const retained = structuredClone({ ...await produce(), requestPayloadHash });
       const resultBytes = Buffer.byteLength(canonicalJson(retained));
-      if (resultBytes > resultAllowance) {
+      // What is set aside for a model write is what it usually needs. One that needs more takes it.
+      const allowance = compactPayload ? MAX_MODEL_RECEIPT_RESULT_BYTES : resultAllowance;
+      if (resultBytes > allowance) {
         throw new ReceiptRetentionError({
           operation,
           resultBytes,
-          allowance: resultAllowance,
+          allowance,
         });
       }
       const releasedAllowance = resultAllowance - resultBytes;
@@ -1056,7 +1074,7 @@ export class LifeSimulationService {
     });
     store.set(key, entry);
     try {
-      return structuredClone(await entry.promise);
+      return complete(structuredClone(await entry.promise));
     } catch (cause) {
       if (cause?.indeterminate === true) {
         cause.receiptRetained = true;
@@ -1233,14 +1251,15 @@ export class LifeSimulationService {
   async registerModel({ requestId, model, requireDescribedNumbers = false }) {
     model = withDefaultRemainders(model);
     validateModelBounds(model);
+    let coverage = null;
+    const covered = () => (coverage ??= descriptionCoverage(model));
     return this.#withIdempotentReceipt(
       this.modelReceipts,
       'register-model',
       requestId,
       { model, ...(requireDescribedNumbers ? { requireDescribedNumbers } : {}) },
       async () => {
-        const coverage = descriptionCoverage(model);
-        if (requireDescribedNumbers) refuseUndescribedNumbers(coverage);
+        if (requireDescribedNumbers) refuseUndescribedNumbers(covered());
         this.#reserveModel();
         try {
           const result = await this.backend.call('register_model', { model });
@@ -1258,12 +1277,12 @@ export class LifeSimulationService {
             stored: true,
             immutableRevision: true,
             summary,
-            descriptionCoverage: coverage,
           });
         } finally {
           this.pendingModels -= 1;
         }
       },
+      (kept) => withCoverage(kept, covered()),
     );
   }
 
@@ -1271,14 +1290,15 @@ export class LifeSimulationService {
     ensureHash(previousModelHash, 'previousModelHash');
     model = withDefaultRemainders(model);
     validateModelBounds(model);
+    let coverage = null;
+    const covered = () => (coverage ??= descriptionCoverage(model));
     return this.#withIdempotentReceipt(
       this.modelReceipts,
       'revise-model',
       requestId,
       { previousModelHash, model, ...(requireWorldAdoptable ? { requireWorldAdoptable } : {}), ...(requireDescribedNumbers ? { requireDescribedNumbers } : {}) },
       async () => {
-        const coverage = descriptionCoverage(model);
-        if (requireDescribedNumbers) refuseUndescribedNumbers(coverage);
+        if (requireDescribedNumbers) refuseUndescribedNumbers(covered());
         if (model?.revision?.previous_model_hash !== previousModelHash) {
           throw new Error(
             'Complete revised model must link revision.previous_model_hash to previousModelHash.',
@@ -1308,12 +1328,12 @@ export class LifeSimulationService {
             inPlacePatchApplied: false,
             summary,
             worldAdoption,
-            descriptionCoverage: coverage,
           });
         } finally {
           this.pendingModels -= 1;
         }
       },
+      (kept) => withCoverage(kept, covered()),
     );
   }
 
@@ -1661,6 +1681,7 @@ export class LifeSimulationService {
           request: estimationRequest,
           provisionalClaims,
           baseModel: baseModelResult.model,
+          maximumDeltaTime: MAX_QUERY_DELTA_TIME,
         });
         const proposal = {
           schema: ESTIMATION_SCHEMA,
@@ -2347,8 +2368,9 @@ export class LifeSimulationService {
         const previous = await this.queryNarrativeGraph({ graphHash: previousGraphHash, mode: 'full', includeContent: true, accessScopes: scopes });
         assertPassageGrounding(narrativeGraph, { previous });
         await assertBranchSourceTransition(this, previous.graph?.source, narrativeGraph.source);
+        const edges = await this.#redatedEdges(narrativeGraph.edges, previous.edges, previous.graph?.source, narrativeGraph.source);
         const result = await this.backend.call('revise_narrative_graph', {
-          narrative_graph: narrativeGraph,
+          narrative_graph: edges === narrativeGraph.edges ? narrativeGraph : { ...narrativeGraph, edges },
           ...(preserveSourceSnapshot ? { preserve_narrative_source_snapshot: true } : {}),
         });
         return {
@@ -2363,6 +2385,12 @@ export class LifeSimulationService {
         };
       },
     );
+  }
+
+  // The edges of a revision that keeps its graph on the same model, each link to a dated value with the time it is now at.
+  async #redatedEdges(edges, previousEdges, before, after) {
+    if (before?.kind !== 'model' || after?.model_hash !== before.model_hash) return edges;
+    return redateMovedLinks(edges, previousEdges, async () => (await this.inspectModel({ modelHash: before.model_hash, includeDefinition: true })).model);
   }
 
   // A complete revision written as its change from the predecessor, the form a portable history
@@ -2385,11 +2413,13 @@ export class LifeSimulationService {
       requestId,
       { previousGraphHash, delta, accessScopes: scopes, ...(preserveSourceSnapshot ? { preserveSourceSnapshot } : {}) },
       async () => {
+        let upsertEdges = delta.upsertEdges ?? [];
         if (!historyReplay) {
           const view = await this.queryNarrativeGraph({ graphHash: previousGraphHash, mode: 'full', includeContent: true, accessScopes: scopes });
           const previous = definitionFromCompleteView(view, 'Narrative grounding check');
           assertPassageGrounding(applyNarrativeDefinitionDelta(previous, delta), { previous });
           if (delta.source !== undefined) await assertBranchSourceTransition(this, previous.source, delta.source);
+          upsertEdges = await this.#redatedEdges(upsertEdges, previous.edges, previous.source, delta.source ?? previous.source);
         }
         const result = await this.backend.call('revise_narrative_graph_by_change', {
           narrative_change: {
@@ -2400,7 +2430,7 @@ export class LifeSimulationService {
             ...(delta.roots === undefined ? {} : { roots: delta.roots }),
             upsert_nodes: delta.upsertNodes ?? [],
             remove_node_ids: delta.removeNodeIds ?? [],
-            upsert_edges: delta.upsertEdges ?? [],
+            upsert_edges: upsertEdges,
             remove_edge_ids: delta.removeEdgeIds ?? [],
             access_scopes: scopes,
           },
@@ -2421,7 +2451,9 @@ export class LifeSimulationService {
     );
   }
 
-  async applyNarrativeBatch({ requestId, previousGraphHash, narrativeBatch, [NARRATIVE_HISTORY_REPLAY]: historyReplay = false }) {
+  // appendScopes: the access scopes of an add-only record, which then takes its place beside what they hide
+  // (keepOrders: but asks for no other order); seal: what the record says of its own links, made again from each form.
+  async applyNarrativeBatch({ requestId, previousGraphHash, narrativeBatch, appendScopes = null, keepOrders = false, seal = (batch) => batch, [NARRATIVE_HISTORY_REPLAY]: historyReplay = false }) {
     ensureHash(previousGraphHash, 'previousGraphHash');
     if (Array.isArray(narrativeBatch?.add_nodes)) narrativeBatch = { ...narrativeBatch, add_nodes: narrativeBatch.add_nodes.map(withoutProjectionFields) };
     validateNarrativeBatchInput(narrativeBatch);
@@ -2437,13 +2469,13 @@ export class LifeSimulationService {
       requestId,
       { previousGraphHash, narrativeBatch },
       async () => {
-        const result = await this.backend.call('apply_narrative_batch', {
-          narrative_batch: narrativeBatch,
-        });
+        const apply = (batch) => this.backend.call('apply_narrative_batch', { narrative_batch: seal(batch) });
+        const { result, ownIds } = appendScopes ? await appendBesideHidden(apply, narrativeBatch, appendScopes, keepOrders) : { result: await apply(narrativeBatch), ownIds: {} };
         return {
           schema: SERVICE_SCHEMA,
           graphHash: result.summary.graph_hash,
           previousGraphHash,
+          ...(Object.keys(ownIds).length ? { ownIds } : {}),
           snapshotHash: result.snapshot_hash,
           stored: result.stored === true,
           reusedExisting: result.reused_existing === true,

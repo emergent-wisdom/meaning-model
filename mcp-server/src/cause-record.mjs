@@ -15,6 +15,7 @@
 // A change in a quantity that adds up, such as years of life expectancy gained, is better divided by a Cut over the
 // change, whose answers name the cause Events (life_series_record with refersTo); this records everything else.
 import { createHash } from 'node:crypto';
+import { textStart } from './paging.mjs';
 
 export const CAUSE_KINDS = Object.freeze(['causes', 'enables', 'prevents', 'constrains']);
 export const CAUSE_ROLES = Object.freeze(['enabling', 'trigger', 'sustaining', 'success_condition', 'hindering']);
@@ -37,7 +38,7 @@ export const causeRelationId = relationIdOf;
 const assessmentIdOf = (questionId, relationId, removedWith) => `cause.${digest([questionId, relationId, [...removedWith].sort()])}`;
 const TEXT_BYTES = 1_024;
 const bytes = (text) => Buffer.byteLength(String(text), 'utf8');
-const clip = (text, max = 300) => { const value = String(text).replace(/\s+/gu, ' ').trim(); return value.length > max ? `${value.slice(0, max - 1)}…` : value; };
+const clip = (text, max = 300) => { const value = String(text).replace(/\s+/gu, ' ').trim(); return value.length > max ? `${textStart(value, max - 1)}…` : value; };
 const provenanceOf = (tag, reason) => [`${tag}: ${clip(reason)}`];
 const fits = (text, what) => { if (bytes(text) > TEXT_BYTES) throw new Error(`${what} is ${bytes(text)} bytes; keep it under ${TEXT_BYTES} bytes (about 1,000 Latin or 300 other characters).`); };
 const unitOf = (measure) => (measure?.kind === 'amount' ? measure.unit : null);
@@ -95,9 +96,13 @@ export function causeChange(previous, input) {
     // distinguish the new unbound measure explicitly rather than rename or overwrite that earlier question.
     if (index < 0 && questions.some((question) => question.id === id)) id = questionIdOf(spec.outcomeEventId, spec.contrast, holder, measure, true);
     if (index < 0 && questions.some((question) => question.id === id)) throw new Error(`Question id ${id} already belongs to another question.`);
+    // Given again, for one more cause, it keeps what the call leaves out: its cutoff and, for the same reading, its reason.
+    const had = questions[index];
+    const evidenceCutoff = spec.evidenceCutoff ?? had?.evidence_cutoff;
+    const reason = spec.reason ?? (had?.actual === spec.actual ? had.reason : undefined);
     const question = { id, outcome_event_id: spec.outcomeEventId, contrast: spec.contrast, measure, actual: spec.actual, holder,
-      ...(spec.evidenceCutoff === undefined ? {} : { evidence_cutoff: spec.evidenceCutoff }),
-      ...(spec.reason ? { reason: spec.reason } : {}), provenance: provenanceOf(spec.tag ?? input.tag, spec.reason ?? input.reason) };
+      ...(evidenceCutoff === undefined ? {} : { evidence_cutoff: evidenceCutoff }),
+      ...(reason ? { reason } : {}), provenance: reason && !spec.reason && !spec.tag ? had.provenance : provenanceOf(spec.tag ?? input.tag, reason ?? input.reason) };
     if (index >= 0) questions[index] = question; else questions.push(question);
     (upsert.cause_questions ??= []).push(question);
     touched.push(id);
@@ -202,7 +207,7 @@ export function causeChange(previous, input) {
 
 // The causes of each question, ranked by the difference each made alone, the readings of causes removed together,
 // and where to go next. Never a refusal.
-export function causeReport(model, { questionIds = null, holder = null, limit = 24 } = {}) {
+export function causeReport(model, { questionIds = null, holder = null, limit = questionIds?.length ?? 24 } = {}) {
   const mm = model.meaning_model ?? {};
   const events = new Map((mm.events ?? []).map((event) => [event.id, event]));
   const relations = new Map((mm.event_relations ?? []).map((relation) => [relation.id, relation]));

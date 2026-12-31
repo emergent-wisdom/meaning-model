@@ -576,7 +576,9 @@ separate governance and validated domain practice beyond this protocol.
 
 ## MCP tool sequence
 
-The flow is:
+Some tools in this flow come with the add-ons `construction-archive`,
+`estimation` and `legacy-world`; `MEANING_MODEL_SURFACE=full` offers them
+together. The flow is:
 
 0. When continuing existing work, use `sessionMode` `continuation`, then read
    the relevant construction history and outline on the intended graph. Reuse
@@ -622,8 +624,8 @@ The flow is:
 12. Optionally use `life_narrative_training_export` to obtain deterministic
     text--state records from the exact bound snapshot. This exports data; it
     does not train a model.
-13. If a reader reports a weakness, use `life_story_revision_diagnose` to test
-    the least foundational repair in the order model, cut, trajectory, then
+13. If a reader reports a weakness, use `life_story_revision_diagnose` to find
+    the first insufficient layer in the order model, cut, trajectory, then
     rendering. It localizes supplied evidence; it does not score literary
     quality.
 

@@ -57,6 +57,36 @@ test('a world model runs through the service: the geyser vent erupts on a steady
   assert.ok(stored.max >= 10 && stored.max < 10.2, 'charge reaches the threshold and no further');
 });
 
+test('events of one counter that fall in the same step are all counted', async () => {
+  const visitor = (name) => [
+    { id: `${name}-fill`, operator: { role: 'evolution', target: `${name}.store`, derivative: C(1) }, provenance: ['R1'] },
+    { id: `${name}-visit`, operator: { role: 'occurrence', trigger: { kind: 'threshold', expression: { op: 'process', process: `${name}.store` }, comparison: 'greater_or_equal', threshold: 10, firing: 'on_enter' },
+      effects: [{ target: `${name}.store`, mode: 'set', value: C(0) }, { target: 'visits', mode: 'add', value: C(1) }] }, provenance: ['R1'] }];
+  const counted = [];
+  for (const start of [5, 0]) {
+    const process = (id, value) => ({ id, unit: 'count', value_type: { kind: 'scalar', bounds: { minimum: 0, maximum: 1e6 } }, initial_value: { kind: 'scalar', value }, provenance: ['R1'], support: ['computed by the laws'] });
+    const world = { timeUnit: 'day', processes: [process('ada.store', 0), process('ben.store', start), process('visits', 0)], laws: [...visitor('ada'), ...visitor('ben')], observables: ['ada.store', 'visits'], run: { horizon: 24, stepSize: 0.5 } };
+    const { samples } = await withRunEngine((engine) => runModel(engine, { definition: worldDefinition(world, `square.${start}`, 'Two visitors'), observables: world.observables, plan: world.run, seed: 's', requestPrefix: 'square' }));
+    counted.push([summarise(samples, ['visits'])[0].last, measureValue(samples, { kind: 'eventCount', process: 'visits', after: 0 }), measureValue(samples, { kind: 'eventCount', process: 'visits', after: 12 })]);
+  }
+  assert.deepEqual(counted, [[4, 4, 2], [4, 4, 2]], 'the same visits, out of step and in step');
+});
+
+test('a run whose rolls hold very many samples keeps every one of them, and each roll\'s first only once', async () => {
+  const path = (from) => Array.from({ length: 150_001 }, (_, index) => ({ time: from + index / 5_000 }));
+  const service = { registerModel: async () => ({ modelHash: 'model' }), createWorld: async () => ({ worldId: 'world' }), getWorld: async () => ({}), rollCandidate: async ({ requestId }) => ({ candidateId: requestId, parentHash: 'head' }),
+    getCandidate: async (_, id) => ({ candidate: { path: { samples: path(Number(id.split('.').at(-1)) * 30) } } }), acceptCandidate: async () => ({}) };
+  const { samples } = await runModel(service, { definition: {}, observables: ['store'], plan: { horizon: 60, stepSize: 0.0002 }, seed: 'one', requestPrefix: 'run' });
+  assert.deepEqual([samples.length, samples[0].time, samples[150_000].time, samples[150_001].time, samples.at(-1).time], [300_001, 0, 30, 30 + 1 / 5_000, 60]);
+});
+
+test('a run of very many samples is summed up and measured like any other', () => {
+  const samples = Array.from({ length: 200_000 }, (_, index) => ({ time: index / 500, state: { store: { kind: 'scalar', value: (index * 7) % 1_000 } } }));
+  const [{ min, max, first, last }] = summarise(samples, ['store']);
+  assert.deepEqual([min, max, first, last], [0, 999, 0, 993]);
+  assert.deepEqual(['minimum', 'peak'].map((kind) => measureValue(samples, { kind, process: 'store', after: 0 })), [0, 999]);
+});
+
 test('world modelling is on by default: a world is modelled and run before anyone solves in it', async (t) => {
   const { started, task, record } = await setup(t);
   assert.equal(started.worldModelling, 'on');

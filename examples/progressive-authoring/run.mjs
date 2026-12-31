@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { resolve } from 'node:path';
+import { existsSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { RustEngineProcess } from '../../mcp-server/src/rust-engine-process.mjs';
 
@@ -141,7 +141,8 @@ export async function runExample(engine) {
   };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// The real paths, so that the script also runs when it is started through a link.
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   if (process.env.LIFE_SIM_STATE_FILE) {
     throw new Error('Unset LIFE_SIM_STATE_FILE: this demonstration runs in an isolated, in-memory session.');
   }

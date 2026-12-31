@@ -23,6 +23,25 @@ test('removed sentences and quoted phrases are found in current records, not in 
   assert.deepEqual(distinctiveFragments('Too short. Also short here.'), [], 'fragments need at least four words');
 });
 
+test('a sentence is found on its own after a heading, a blank line or a line of dialogue; a wrapped line ends nothing', () => {
+  const quoted = 'The fire took the letters one by one';
+  for (const lead of ['# The Fire', '## Two: The Fire\n\nAway', '“Stop!”', '“I will not go,” she said. “Stop!”', '(Nobody spoke.)', '— no one said a word']) {
+    for (const [between, texts] of [['\n\n', (a, b) => [a, b]], ['\n\n', (a, b) => [`${a}\n\n${b}`]], ['\r\n\r\n', (a, b) => [`${a}\r\n\r\n${b}`]]]) {
+      const removed = removedFragments(texts(lead, `${quoted}.`), [`${lead}${between}Nothing burned.`]);
+      assert.ok(removed.includes(quoted.toLowerCase()), `${JSON.stringify(lead)}: ${JSON.stringify(removed)}`);
+    }
+  }
+  assert.ok(removedFragments([`“Stop!” ${quoted}.`], ['“Stop!” Nothing burned.']).includes(quoted.toLowerCase()));
+  // The one who speaks belongs to what is said, and a short piece stays with its neighbour.
+  assert.deepEqual(distinctiveFragments('“Stop!” she said to the men outside.'), ['stop!" she said to the men outside']);
+  assert.deepEqual(distinctiveFragments('“Stop!” Ada said.'), []);
+  assert.deepEqual(distinctiveFragments('“Do stop!” Ada said.'), ['do stop!" ada said']);
+  // Hard-wrapped prose gives its sentences, never its lines.
+  const sentences = ['The letters lay in the hearth, and the fire took them one by one', 'She left by the kitchen door, before the light, with the ash on her sleeve'];
+  const wrapped = `${sentences[0].replace(', and', ',\nand').replace('took them', 'took\nthem')}.\n${sentences[1].replace('door, before', 'door,\nbefore')}.`;
+  assert.deepEqual(distinctiveFragments(wrapped), sentences.map((item) => item.toLowerCase()));
+});
+
 test('a fragment does not survive merely as a substring inside another word', () => {
   assert.deepEqual(removedFragments(['He did not say it.'], ['She did not say it was her fault.']), ['he did not say it']);
   assert.deepEqual(removedFragments(['He did not say it.'], ['He did not say itself.']), ['he did not say it']);

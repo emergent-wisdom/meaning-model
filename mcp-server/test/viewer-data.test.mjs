@@ -473,3 +473,49 @@ test('an inner context without a declared subject or enclosing referent lifecycl
     assert.equal(data.events.find((event) => event.id === id).context, 'inner');
   }
 });
+
+test('a process belongs to whom its record names, never to whoever shares a first name', async () => {
+  const about = (subject_referent_id) => ({ scale: { semantic_role: 'trust', subject_referent_id } });
+  const life = (id) => ({ id: `${id}.lifetime`, boundary: id, interval: { start: 1900, end: 1960 }, process_ids: [] });
+  const definition = {
+    id: 'two-johns', time_unit: 'year',
+    processes: [{ id: 'john.life', scale: { person_part: 'life', subject_referent_id: 'john' } }, { id: 'john_carter.life', scale: { person_part: 'life', subject_referent_id: 'john_carter' } },
+      { id: 'john.trust', ...about('john') }, { id: 'john_carter.trust', ...about('john_carter') }, { id: 'person.ada.trust', ...about('person.ada') }, { id: 'person.ada.work', ...about('person.ada') },
+      { id: 'mill.output', ...about('thing.mill') }, { id: 'john_carter.cart' }, { id: 'weather' }],
+    meaning_model: {
+      referents: [{ id: 'john', boundary: 'John Smith, a clerk', lifecycle_event_id: 'john.lifetime' }, { id: 'john_carter', boundary: 'John Carter, a carter', lifecycle_event_id: 'john_carter.lifetime' },
+        { id: 'person.ada', boundary: 'Ada Lovelace, a mathematician', lifecycle_event_id: 'person.ada.lifetime' }, { id: 'thing.mill', boundary: 'The mill by the river' }],
+      events: [{ id: 'world', boundary: 'world' }, life('john'), life('john_carter'), life('person.ada'), { id: 'ada.london', boundary: 'Ada in London', interval: { start: 1920, end: 1930 } },
+        ...['first', 'second'].map((id, i) => ({ id: `ada.${id}`, boundary: id, interval: { start: 1921 + i, end: 1922 + i }, process_ids: ['person.ada.work'] }))],
+      event_relations: [['world', 'john.lifetime'], ['world', 'john_carter.lifetime'], ['world', 'person.ada.lifetime'], ['person.ada.lifetime', 'ada.london'], ['ada.london', 'ada.first'], ['ada.london', 'ada.second']]
+        .map(([from, to]) => ({ id: `${from}>${to}`, kind: 'contains', source_event_id: from, target_event_id: to })),
+    },
+  };
+  const data = await buildViewerData({ history: history(definition), generatedAt });
+  const placed = Object.fromEntries(data.processes.map(({ id, owner, home }) => [id, [owner, home]]));
+  assert.deepEqual(placed['john.trust'], ['john', 'john.lifetime'], 'not the other John');
+  assert.deepEqual(placed['john_carter.trust'], ['john_carter', 'john_carter.lifetime']);
+  assert.deepEqual(placed['person.ada.trust'], ['person.ada', 'person.ada.lifetime'], 'an id made by the tool begins with nobody\'s first name');
+  assert.deepEqual(placed['person.ada.work'], ['person.ada', 'ada.london'], 'within a life, still under the Event that holds all that moves it');
+  assert.equal(placed['mill.output'][0], 'thing.mill', 'a thing without a life of its own can be what a process is about');
+  assert.deepEqual(data.measures.filter(({ subject }) => subject).map(({ id, subject }) => [id, subject]).slice(2, 5), [['john.trust', 'john'], ['john_carter.trust', 'john_carter'], ['person.ada.trust', 'person.ada']]);
+  assert.deepEqual([placed['john_carter.cart'], placed.weather], [['john_carter', 'john_carter.lifetime'], [null, 'world']], 'a process that names nobody is placed as before');
+});
+
+test('a person or a thing is called by the name its record begins with, in any script, and a description is still not a name', async () => {
+  const recorded = ['sketch: life_people_record by modeler'];
+  const stored = [['person.76cb107b', 'Лев Толстой, a writer', recorded, 'Лев Толстой'], ['person.55a9f006', '李白, 唐代詩人', recorded, '李白'], ['person.rohe', 'Ludwig Mies van der Rohe, an architect', recorded, 'Ludwig Mies van der Rohe'],
+    ['person.o-scar-lind', 'Óscar Lind, a pilot', undefined, 'Óscar Lind'], ['person.ystein-dahl', 'Øystein Dahl, a sailor', undefined, 'Øystein Dahl'], ['thing.s-a-lek', 'Šálek (a cup)', undefined, 'Šálek'], ['person.ada', 'Ada Lovelace, a mathematician', undefined, 'Ada Lovelace'],
+    // A person the tool found in the model keeps the line they had, under its provenance; the name is then not in that line.
+    ['person.ana', 'the night nurse who trained with Ben', [...recorded, 'invented: registered with the model'], 'Ana'], ['person.karl', 'a retired tram driver living above the bakery', [...recorded, 'sketch: life_events_record by modeler'], 'Karl'],
+    ['person.ana_berg', 'Ana Berg: a night nurse on the third ward', [...recorded, 'invented: registered with the model'], 'Ana Berg'], ['person.lunn', 'Edward Lunn is the engineer of Mount Street', [...recorded, 'invented: registered with the model'], 'Lunn'],
+    ['person.ann', "Anna's younger sister who keeps the shop on the corner", [...recorded, 'invented: registered with the model'], 'Ann'],
+    ['person.libai', '李白, 唐代詩人', [...recorded, 'invented: registered with the model'], '李白'], ['person.adam', 'Адам, писатель', ['sketch: life_people_record by reader', ...recorded], 'Адам'],
+    ['place.old_harbour', 'the harbour of the old town', undefined, 'Old Harbour'], ['thing.mill', 'The mill by the river where the first engine stood', undefined, 'Mill']];
+  // The lives the tool made with a name of their own.
+  const lives = { 'person.ana': "Ana's life", 'person.ana_berg': "Ana Berg's life", 'person.lunn': "Edward Lunn's life", 'person.ann': "Ann's life", 'person.libai': "李白's life" };
+  const definition = { id: 'names', time_unit: 'year', processes: [], meaning_model: { events: [{ id: 'world', boundary: 'world' }, ...Object.entries(lives).map(([id, boundary]) => ({ id: `${id}.life`, boundary }))], event_relations: [],
+    referents: stored.map(([id, boundary, provenance]) => ({ id, boundary, ...(provenance ? { provenance } : {}), ...(lives[id] ? { lifecycle_event_id: `${id}.life` } : {}) })) } };
+  const { referents } = await buildViewerData({ history: history(definition), generatedAt });
+  assert.deepEqual(referents.map(({ id, name }) => [id, name]), stored.map(([id, , , name]) => [id, name]));
+});

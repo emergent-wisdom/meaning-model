@@ -192,6 +192,10 @@ test('an answer that says modeled counts for a process that has come to be follo
   // A process the model already followed is no addition, whatever the answer names.
   assert.deepEqual(kinds(grown((m) => { m.meaning_model.concepts.push(answer('modeled', 'mill')); }), then), []);
   assert.deepEqual(kinds(grown((m) => { m.meaning_model.concepts.push(answer('not_modeled')); }), then), []);
+  // The review of areas is waited for on its own: an area's answer names the process, and stands in for no addition to the tree.
+  const area = structuredClone(modeled); const given = area.meaning_model.concepts.at(-1);
+  given.provenance[0] = `${BREADTH_CANDIDATE_LINE}area:world`;
+  assert.deepEqual(kinds(area, then), []);
 });
 
 test('the causes of an Event weighed answer the cause check: they stand in for no addition to the tree, and no addition to the tree for them', () => {
@@ -339,6 +343,16 @@ test('the stretches of a text are read from the text itself: in the order it was
   assert.equal(beginsStretch(big, 1), true);
   assert.equal(stretchRoom(500), 'The newest stretch of the text holds 500 of 2,000 words: passages that take it past that begin the next stretch.');
   assert.equal(stretchRoom(2_600), 'The newest stretch of the text is full (2,600 words; a stretch is 2,000): the next passages begin a new one.');
+});
+
+test('the old text that a split or a merge keeps is no text of a stretch', async () => {
+  const words = (count) => Array.from({ length: count }, () => 'word').join(' ');
+  const passage = (id, count, render) => ({ id, node_type: 'document.passage', text: words(count), render, provenance: [`${MODEL_MARK}${'a'.repeat(64)}`] });
+  const service = { inspectModel: async () => ({ summary: { id: 'model', revision: { number: 3, previous_model_hash: null, provenance: [] } } }) };
+  // A passage of 1,100 words split in two: it stays as the hidden container of its halves, with the words it had.
+  const stretches = await textStretches(service, { nodes: [passage('long', 1_100, 'exclude'), passage('long.a', 550, 'include'), passage('long.b', 550, 'include')], edges: [] });
+  assert.equal(stretches.words, 1_100);
+  assert.equal(beginsStretch(stretches, 900), false);
 });
 
 test('the checklist as the values report words it: the questions about the tree, and the cause check among the lines a write keeps', () => {

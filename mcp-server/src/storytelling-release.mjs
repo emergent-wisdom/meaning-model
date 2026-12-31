@@ -51,6 +51,14 @@ export async function releaseStory(service, raw) {
       reached.add(edge.target.node_id); parent.set(edge.target.node_id, from); pending.push(edge.target.node_id);
     }
   }
+  // Then, like the render, along `next` from each node that contains nothing.
+  const linked = { contains: new Map(), next: new Map() }; const chained = new Set(); const walk = [...reached];
+  for (const edge of view.edges) if (Object.hasOwn(linked, edge.relation) && edge.source?.kind === 'node' && edge.target?.kind === 'node') {
+    linked[edge.relation].set(edge.source.node_id, [...(linked[edge.relation].get(edge.source.node_id) ?? []), edge.target.node_id]);
+  }
+  for (let step = 0; step < walk.length; step++) for (const to of linked.contains.get(walk[step]) ?? linked.next.get(walk[step]) ?? []) if (!reached.has(to)) {
+    reached.add(to); chained.add(to); parent.set(to, walk[step]); walk.push(to);
+  }
   const rendered = [...reached].filter((nodeId) => nodes.get(nodeId)?.role === 'story_passage' && nodes.get(nodeId)?.render !== 'exclude');
   if (!rendered.length) throw new Error(`No rendered prose under ${input.storyRootId}; commit a scene before releasing it.`);
   // Use the native rendering sequence, including next-chain continuations, for
@@ -77,11 +85,16 @@ export async function releaseStory(service, raw) {
   };
   const tellingResult = { tellingPhasesNeedingReview: tellingPhases, ...(tellingNotChecked ? { tellingNotChecked } : {}) };
   const tellingRecord = { tellingPhasesNeedingReview: tellingPhases.filter(readableByAll), ...(tellingNotChecked ? { tellingNotChecked } : {}) };
-  const released = new Set();
-  for (const nodeId of rendered) for (let cursor = nodeId; cursor && cursor !== input.storyRootId; cursor = parent.get(cursor)) released.add(cursor);
+  const released = new Set(); const stillClosed = [];
+  const holdsHiddenText = (nodeId) => nodes.get(nodeId)?.render === 'exclude' && nodeId !== root.id && String(nodes.get(nodeId)?.text ?? '').trim();
+  for (const nodeId of rendered) {
+    const path = []; for (let cursor = nodeId; cursor && cursor !== input.storyRootId; cursor = parent.get(cursor)) path.push(cursor);
+    if (!input.clearHiddenText && path.some((step) => chained.has(step) && holdsHiddenText(step))) stillClosed.push(nodeId);
+    else for (const step of path) released.add(step);
+  }
   if (root.access_scopes?.length) released.add(root.id);
   // A container the render does not show can still hold text, such as a passage later split into parts.
-  const hidden = [...released].filter((nodeId) => nodes.get(nodeId)?.render === 'exclude' && nodeId !== root.id && String(nodes.get(nodeId)?.text ?? '').trim());
+  const hidden = [...released].filter(holdsHiddenText);
   if (hidden.length && !input.clearHiddenText) {
     throw new Error(`Containers ${hidden.slice(0, 8).join(', ')}${hidden.length > 8 ? ', …' : ''} hold text the render does not show; readers could read it through a query. Pass clearHiddenText true to clear it in the released revision (earlier revisions keep it, with their scopes), or edit it first. Nothing was written.`);
   }
@@ -121,5 +134,5 @@ export async function releaseStory(service, raw) {
     releaseTo: input.releaseTo, releasedNodeIds: releasedNodeIds.sort(), releasedEdgeIds: releasedEdgeIds.sort(), clearedHiddenTextNodeIds: clearedHiddenTextNodeIds.sort(), decisionNodeId: input.nodeId,
     graphMutation: true, worldMutation: false,
     intentionallyUnlinked, ...tellingResult,
-    nextStep: `Render with life_narrative_render and accessScopes ${JSON.stringify(input.releaseTo)} to read the story as a reader does. The dossier, drafts, reviews and author model keep their scopes; check that the prose itself reveals nothing the author meant to keep.${tellingPhases.length ? ` ${tellingPhases.length} telling phase${tellingPhases.length === 1 ? ' was' : 's were'} not current at release: re-read ${tellingPhases.length === 1 ? 'it' : 'them'} and record a superseding assessment, or record why ${tellingPhases.length === 1 ? 'it stands' : 'they stand'}.` : ''}${tellingNotChecked ? ` Telling phases were not checked: ${tellingNotChecked}` : ''}` };
+    nextStep: `Render with life_narrative_render and accessScopes ${JSON.stringify(input.releaseTo)} to read the story as a reader does. The dossier, drafts, reviews and author model keep their scopes; check that the prose itself reveals nothing the author meant to keep.${stillClosed.length ? ` ${stillClosed.length} rendered passage${stillClosed.length === 1 ? ' stays' : 's stay'} closed (${stillClosed.slice(0, 8).join(', ')}${stillClosed.length > 8 ? ', …' : ''}): the next links to ${stillClosed.length === 1 ? 'it' : 'them'} run through text the render does not show. clearHiddenText true clears that text in the released revision and opens ${stillClosed.length === 1 ? 'it' : 'them'}.` : ''}${tellingPhases.length ? ` ${tellingPhases.length} telling phase${tellingPhases.length === 1 ? ' was' : 's were'} not current at release: re-read ${tellingPhases.length === 1 ? 'it' : 'them'} and record a superseding assessment, or record why ${tellingPhases.length === 1 ? 'it stands' : 'they stand'}.` : ''}${tellingNotChecked ? ` Telling phases were not checked: ${tellingNotChecked}` : ''}` };
 }

@@ -158,6 +158,24 @@ test('portable historical import preserves unlinked prose exactly and permits pr
   assert.equal(proposal.passages.length, 2);
 });
 
+test('a passage without its link is sent to a tool the server has, and that tool links it', async (t) => {
+  const addons = process.env.MEANING_MODEL_ADDONS;
+  t.after(() => { if (addons === undefined) delete process.env.MEANING_MODEL_ADDONS; else process.env.MEANING_MODEL_ADDONS = addons; });
+  const f = await fixture(t, { legacy: true });
+  const edit = (requestId, operations) => editNarrativeGraph(f.service, { requestId, graphHash: f.stored.graphHash, reason: 'Two things happen.', author: 'agent', operations });
+  const split = [{ kind: 'split', nodeId: 'p0', parts: [{ id: 'p0.a', text: 'Rain falls through the doorway.' }, { id: 'p0.b', text: 'The visitor enters.' }] }];
+  process.env.MEANING_MODEL_ADDONS = 'construction-archive';
+  await assert.rejects(edit('split', split), /noLinkReason: p0\.a, p0\.b\. Use life_narrative_grounding_propose and life_narrative_grounding_apply for existing prose\. Nothing was written\.$/u);
+  process.env.MEANING_MODEL_ADDONS = '';
+  await assert.rejects(edit('split', split), (error) => /noLinkReason: p0\.a, p0\.b\. Use life_narrative_edit .*Nothing was written\.$/u.test(error.message) && !/life_narrative_grounding/u.test(error.message));
+  // What it says is so: the text stays as it is, and the passage has its Event or the reason it has none.
+  const [first, second] = f.graph.nodes.filter(({ id }) => /^p\d$/u.test(id)).map(({ id, text }) => ({ kind: 'replace_text', nodeId: id, expectedText: text, text }));
+  const linked = await edit('link', [{ ...first, renders: ['event.rain'] }, { ...second, noLinkReason }]);
+  const after = await f.read(linked.graphHash);
+  assertPassageGrounding(after);
+  assert.deepEqual(after.nodes.map(({ text }) => text), (await f.read()).nodes.map(({ text }) => text));
+});
+
 test('MCP tools expose separate read-only proposal and explicit write application schemas', () => {
   const tools = new Map(); registerNarrativeGroundingTools({ registerTool: (name, config) => tools.set(name, config) }, {}, { toolResult: (value) => value });
   assert.equal(tools.get('life_narrative_grounding_propose').annotations.readOnlyHint, true);

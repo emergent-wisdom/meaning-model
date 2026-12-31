@@ -6,6 +6,7 @@
 // to a referent for an interval is where that referent is during that interval. Other laws are named, not evaluated.
 import { snapshotGraph } from './snapshot-index.js';
 import { modelGraphId, graphRecordText as spatialRecordText } from './model-graph.js';
+import { sentenceEnd } from './common.js';
 export { spatialRecordText };
 
 const array = (value) => (Array.isArray(value) ? value : []);
@@ -21,7 +22,7 @@ const words = (id) => String(id).split('.').filter(Boolean).at(-1)?.replace(/[_-
 // Where an Event takes place, as a binding declares it without coordinates. The two binding types in use say the
 // same thing; they are read as they are declared, never inferred from a name or a region's words.
 export const LOCATED = new Set(['located_in', 'spatial_setting']);
-const placeName = (referent) => { const first = String(referent?.boundary ?? '').split(/(?<=[.;])\s/u)[0].replace(/[.;]$/u, '').trim(); return (first.length > 72 ? `${first.slice(0, 71)}…` : first) || words(referent?.id ?? ''); };
+const placeName = (referent) => { const text = String(referent?.boundary ?? ''), end = sentenceEnd(text, /[.;](?=\s)/gu), first = (end < 0 ? text : text.slice(0, end)).replace(/[.;]$/u, '').trim(); return (first.length > 72 ? `${first.slice(0, 71)}…` : first) || words(referent?.id ?? ''); };
 // A referent's name: a short proper name when its boundary begins with one, else the first clause that bounds it.
 const labelOf = (referent) => { const lead = String(referent?.boundary ?? '').split(/[,;(]| - | — | as one /u)[0].trim(); return lead && lead.split(/\s+/u).length <= 4 && /^\p{Lu}/u.test(lead) ? nameOf(referent) : placeName(referent); };
 

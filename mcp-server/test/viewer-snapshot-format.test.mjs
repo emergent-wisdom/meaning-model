@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { packRows, unpackRows, packSnapshot, openSnapshot, partPending, whenPart, whenAllParts, COMPACT_SCHEMA } from '../viewer/public/snapshot-format.js';
 import { buildViewerData } from '../src/viewer-data.mjs';
 import { typedScalarTrajectories } from '../viewer/public/scalar-trajectories.js';
@@ -111,4 +116,25 @@ test('a whole snapshot is used as it is, and a part from another snapshot or a f
   fail = false; await whenPart(retried, 'inspection/graph');
   assert.deepStrictEqual(retried, data, 'a part that failed to arrive can be fetched again');
   assert.throws(() => packSnapshot({ schema: 'meaning-model-viewer/1' }, { name: 'x', sha256 }), /meaning-model-viewer\/2/);
+});
+
+test('the compact command leaves the original as it is when its own folder is given by another path, and counts sizes in bytes', async (t) => {
+  const own = await mkdtemp(join(tmpdir(), 'compact-snapshot-')); t.after(() => rm(own, { recursive: true, force: true }));
+  const folder = join(own, 'snapshots'), link = join(own, 'by-link'), other = join(own, 'compact');
+  await mkdir(folder); await symlink(folder, link);
+  const data = await snapshot(); data.inspection.graph.nodes[0].text = 'Ä'.repeat(40_000);
+  const original = JSON.stringify(data), input = join(folder, 'world.json');
+  await writeFile(input, original);
+  const command = fileURLToPath(new URL('../viewer/compact-snapshot.mjs', import.meta.url));
+  const run = (from, directory, cwd = own) => spawnSync(process.execPath, [command, from, directory], { cwd, encoding: 'utf8' });
+  for (const refused of [run(input, folder), run(input, link), run(join(link, 'world.json'), '.', folder)]) {
+    assert.equal(await readFile(input, 'utf8') === original, true, 'the original is unchanged');
+    assert.equal(refused.status, 2); assert.match(refused.stderr, /Write the compact form to another directory/u);
+  }
+  const written = run(input, other);
+  assert.equal(written.status, 0, written.stderr);
+  const { compact } = JSON.parse(await readFile(join(other, 'world.json'), 'utf8'));
+  assert.equal(compact.parts['inspection/graph'].bytes, Buffer.byteLength(JSON.stringify(data.inspection.graph)));
+  const megabytes = async (file) => `${((await stat(file)).size / 1e6).toFixed(2)} MB`;
+  assert.equal(written.stdout.trim(), `world: ${await megabytes(input)} became ${await megabytes(join(other, 'world.json'))} to open with, and inspection/graph ${await megabytes(join(other, 'world.inspection-graph.json'))} when a view needs it.`);
 });

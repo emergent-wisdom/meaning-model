@@ -89,6 +89,18 @@ test('typed command validation errors stay correlated and do not kill Rust', asy
   assert.equal(backend.status().ready, true);
 });
 
+test('half of a character in a text is sent as the replacement character, which the engine can read', async (t) => {
+  const backend = fixture();
+  t.after(() => backend.close());
+  await backend.initialize();
+  const echoed = async (value) => (await backend.call('roll', { value })).echoed;
+  assert.equal(await echoed('cut \ud83d here'), 'cut \ufffd here');
+  assert.deepEqual(await echoed({ 'key \ude00': ['\ud83d', '\ud83d\ud83d\ude00'] }), { 'key \ufffd': ['\ufffd', '\ufffd😀'] });
+  // Whole characters, control characters and an escape written out as letters arrive as given.
+  const written = '😀 \\ud83d \\\\ud83d "\\" \u0001\n';
+  assert.equal(await echoed(written), written);
+});
+
 test('payloads cannot override command envelope fields and rejection leaves the backend usable', async (t) => {
   const backend = fixture();
   t.after(() => backend.close());
@@ -411,6 +423,45 @@ test('an engine that stops beating fails its call within the silence limit, howe
   await assert.rejects(backend.call('freeze', {}), /stopped answering: no heartbeat for \d+ ms while freeze ran.*busy with freeze/u);
   assert.ok(Date.now() - started < 5_000, 'the silence was noticed long before the call\'s limit');
   await backend.close();
+});
+
+test('a pause of this process is not the engine\'s silence, and a silent engine is still stopped after one', async (t) => {
+  const backend = fixture({ env: { LIFE_SIM_PROCESS_FIXTURE_MODE: 'beating' }, timeoutMs: 60_000, heartbeatSilenceMs: 400 });
+  t.after(() => backend.close());
+  await backend.initialize();
+  while (!backend.heartbeat) await new Promise((resolve) => setTimeout(resolve, 10));
+  const call = backend.call('get_model', { delay_ms: 50 });
+  while (!backend.pending.size) await new Promise((resolve) => setImmediate(resolve));
+  // Nothing runs here for longer than the limit, as when the computer sleeps. The watch is the first to wake, before
+  // the beats that have come meanwhile are read.
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_200);
+  assert.deepEqual(await call, { operation: 'get_model' });
+  const started = Date.now();
+  await assert.rejects(backend.call('freeze', {}), /stopped answering: no heartbeat for \d+ ms while freeze ran/u);
+  assert.ok(Date.now() - started < 5_000, 'the silence is noticed as before');
+});
+
+test('once the engine has ended, every message says to restart the server and what became of the stored work', async (t) => {
+  const ended = async (options, end) => {
+    const backend = fixture(options);
+    t.after(() => backend.close());
+    await backend.initialize();
+    const first = await end(backend).catch((error) => error);
+    return [first, await backend.call('get_model', {}).catch((error) => error)].map((error) => error.message);
+  };
+  const killed = async (backend) => { const call = backend.call('get_model', {}); backend.child.kill('SIGKILL'); return call; };
+  const kept = { LIFE_SIM_PROCESS_FIXTURE_MODE: 'hang_after_describe', LIFE_SIM_STATE_FILE: '/nowhere/work.sqlite' };
+  for (const message of await ended({ env: kept }, killed)) assert.match(message, /exited unexpectedly with signal SIGKILL\. .*until the server is restarted\. What was stored stays in the state file\.$/u);
+  // A write whose outcome is unknown keeps its guidance, after what to do first.
+  const [write] = await ended({ env: kept, timeouts: { write: 25 } }, (backend) => backend.call('create_world', { world_id: 'world' }));
+  assert.match(write, /timed out after 25 ms.*until the server is restarted\..*Do not assume rollback/u);
+  // Without a state file the work went with the process, and the message does not say otherwise.
+  for (const message of await ended({ env: { ...kept, LIFE_SIM_STATE_FILE: '' } }, killed)) {
+    assert.match(message, /until the server is restarted\. .*LIFE_SIM_STATE_FILE.* is gone\.$/u);
+    assert.doesNotMatch(message, /What was stored stays/u);
+  }
+  // An engine that serves one run only is not the server's.
+  for (const message of await ended({ env: kept, stateless: true }, killed)) assert.doesNotMatch(message, /restarted/u);
 });
 
 test('a slow engine that keeps beating is reported as slow, a stuck one as stuck', async () => {

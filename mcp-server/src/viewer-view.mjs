@@ -6,7 +6,7 @@
 // newest view not superseded and says that the model chose it.
 import * as z from 'zod/v4';
 import { boundModelHash, notePayload, readGraph, recordUnderstanding, targetSchema } from './construction-record.mjs';
-import { resolveAppendHead } from './graph-head.mjs';
+import { inTurn, resolveAppendHead } from './graph-head.mjs';
 import { VIEW_SCHEMA, viewSettingsProblems } from '../viewer/public/view-settings.js';
 
 const id = z.string().trim().min(1).max(256);
@@ -56,7 +56,11 @@ export function currentViewNote(graph) {
   return views.filter((node) => !superseded.has(node.id)).sort((a, b) => order(a) - order(b)).at(-1) ?? null;
 }
 
-export async function recordViewerView(service, raw) {
+export function recordViewerView(service, raw) {
+  return inTurn(service, raw?.graphHash, () => storeViewerView(service, raw));
+}
+
+async function storeViewerView(service, raw) {
   const input = viewerViewSchema.parse(raw);
   const scopes = [...new Set(input.accessScopes)].sort();
   const head = await resolveAppendHead(service, input.graphHash, input.requestId);

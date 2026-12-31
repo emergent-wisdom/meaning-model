@@ -3,10 +3,12 @@
 import { forecastMetadata } from './forecast-metadata.mjs';
 import { FILED_FOR_NOW } from './process-root.mjs';
 import { carvesOf, dividesWhole } from './carve-index.mjs';
+import { textStart } from './paging.mjs';
+import { PREMISE_MARK } from './model-lineage.mjs';
 
 export const compact = (s, n) => {
   const text = String(s ?? '').replace(/\s+/gu, ' ').trim();
-  return text.length <= n ? text : text.slice(0, n - 1).trimEnd() + '…';
+  return text.length <= n ? text : textStart(text, n - 1).trimEnd() + '…';
 };
 const unique = ids => [...new Set(ids)].sort();
 const byId = (a, b) => a.id.localeCompare(b.id);
@@ -182,17 +184,19 @@ function cutView(records, cut, at) {
   if (cut.conditioning) result.conditioning = cut.conditioning;
   const { binding, problem } = forecastMetadata(cut);
   if (binding && !problem) result.forecast = { cutoff: binding.cutoff, window: binding.window, settledBy: compact(binding.settledBy, 120) };
-  const outcomes = [];
+  // A hypothetical branch takes one answer as its premise. That is assumed there; nothing has been observed.
+  const outcomes = [], premises = [];
   for (const e of records.model.meaning_model.event_relations ?? []) {
     if (e.kind !== 'realizes_forecast' || e.withdrawn || e.forecast_answer?.cut_id !== cut.id || e.source_event_id !== cut.parent_event_id) continue;
     const interval = records.event.get(e.target_event_id)?.interval;
     const when = interval?.end ?? interval?.start;
     const answer = e.forecast_answer.answer_key;
     if (Number.isFinite(when) && when <= (at ?? Infinity) && cut.answers.some(a => a.key === answer)) {
-      outcomes.push({ eventId: e.target_event_id, answer, at: when });
+      ((e.provenance ?? []).includes(PREMISE_MARK) ? premises : outcomes).push({ eventId: e.target_event_id, answer, at: when });
     }
   }
   if (outcomes.length === 1) result.outcome = outcomes[0];
+  else if (!outcomes.length && premises.length === 1) result.assumed = premises[0];
   return result;
 }
 

@@ -111,6 +111,47 @@ test('default server startup exposes only the lean unified core with concise ins
   assert.ok(generalText.includes('life_carve_record') && generalText.includes('life_values_record'));
 });
 
+test('a guide says which of the tools it names this server runs without, and nothing where it has them all', async (t) => {
+  const guide = async (env) => (await (await connect(t, env)).readResource({ uri: 'life-sim://guide/construction-record' })).contents[0].text;
+  const [, line, ...whole] = (await guide({})).split('\n\n');
+  assert.match(line, /^Not on this server, though named below: .*life_review_record.*\(add-on construction-archive\)/u);
+  assert.match(line, /inspiredBy in life_passage_write.*life_understanding_read with mode "reenter"/u);
+  const [, ...there] = (await guide({ MEANING_MODEL_ADDONS: 'construction-archive' })).split('\n\n');
+  assert.deepEqual(there, whole, 'the rest is the same text');
+});
+
+test('a starting prompt names tools the server has, or says first which of them it runs without', async (t) => {
+  const start = async (MEANING_MODEL_ADDONS) => {
+    const client = await connect(t, { MEANING_MODEL_ADDONS });
+    const have = new Set([...(await client.listTools()).tools, ...(await client.listPrompts()).prompts].map(({ name }) => name));
+    const prompt = async (name, args = {}) => { const { text } = (await client.getPrompt({ name, arguments: args })).messages[0].content;
+      return { text, absent: [...new Set(text.match(/\blife_[a-z_]+[a-z]\b/gu) ?? [])].filter((tool) => !have.has(tool)) }; };
+    return { have, prompt };
+  };
+  // Estimation alone: the core workflow, and the add-on's own tools with what they ask for.
+  const estimation = await start('estimation');
+  for (const sessionMode of ['first_use', 'continuation']) {
+    const { text, absent } = await estimation.prompt('life_general_modeling_start', { sessionMode });
+    assert.deepEqual(absent, [], sessionMode);
+    for (const words of ['life_carve_record', 'life_world_model_build', 'contextReview', 'life_process_estimate', 'life_process_estimation_record', 'No external estimator is configured']) assert.ok(text.includes(words), words);
+  }
+  // Two long texts are the same on every surface: one line at the head says what is missing here.
+  const pipeline = await start('storytelling-pipeline,alien');
+  for (const name of ['life_story_scene_start', 'life_alien_start']) {
+    const { text, absent } = await pipeline.prompt(name);
+    const [head] = text.split('\n\n');
+    assert.match(head, /^Not on this server, though named below: .*\(add-on construction-archive\)\./u, name);
+    assert.deepEqual(absent.filter((tool) => !head.includes(tool)), [], name);
+    for (const tool of head.split('To take up')[1].match(/\blife_[a-z_]+[a-z]\b/gu)) assert.ok(pipeline.have.has(tool), `${name} sends the reader to ${tool}`);
+  }
+  // With the archive every named tool is there, and nothing is said about it.
+  const archive = await start('estimation,storytelling-pipeline,alien,construction-archive');
+  for (const name of ['life_general_modeling_start', 'life_story_scene_start', 'life_alien_start']) {
+    const { text, absent } = await archive.prompt(name);
+    assert.deepEqual(absent, [], name); assert.doesNotMatch(text, /Not on this server/u, name);
+  }
+});
+
 test('MEANING_MODEL_ADDONS=storytelling on core adds thin lens only, with zero life_story_* tools and no pre-outline route gate on life_passage_write', async (t) => {
   const client = await connect(t, { MEANING_MODEL_ADDONS: 'storytelling' });
   const { tools } = await client.listTools();

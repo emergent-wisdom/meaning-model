@@ -28,6 +28,15 @@ test('values for an existing process go into the model as one series, merged by 
   assert.deepEqual(model.value_series[0].points.map((p) => [p.time, p.value]), [[-10000, 0.004], [1800, 1], [1900, 1.65]]);
 });
 
+test('a value added to a series leaves what the series says it rests on', () => {
+  const model = base();
+  model.value_series = [{ id: 'census', process_id: 'pop', holder: 'claude', points: [{ time: 1821, value: 4.1, tag: 'source' }], provenance: ['Census of 1821, county tables, sheet 14'] }];
+  const add = (from, time) => applyModelChange(from, HASH, valuesChange(from, { holder: 'claude', reason: 'one more', values: [{ processId: 'pop', points: [{ time, value: 5, tag: 'inferred' }] }] })).successor;
+  const once = add(model, 1831);
+  assert.deepEqual(once.value_series[0].provenance, ['Census of 1821, county tables, sheet 14', 'life_values_record']);
+  assert.deepEqual(add(once, 1841).value_series[0].provenance, ['Census of 1821, county tables, sheet 14', 'life_values_record'], 'the tool names itself once');
+});
+
 test('a call can open new processes under a parent, and the report finds empty processes and contradictions', () => {
   let model = base();
   model = applyModelChange(model, HASH, valuesChange(model, { holder: 'claude', reason: 'r', values: [
@@ -169,6 +178,32 @@ test('only parts in the parent\'s unit are added up; parts in other units or wit
   assert.deepEqual(report.notCompared.map((n) => [n.child, n.why]), [['pop.asia', 'unit million is not billion'], ['pop.trend', 'not a number']]);
 });
 
+test('values are recorded for any process the model has, whatever letters its id holds; only a new one must have a plain id', () => {
+  const before = base(); before.processes.push({ ...structuredClone(before.processes[0]), id: 'økonomi.brød', scale: { label: 'Brødpris' } });
+  const point = { time: 1841, value: 0.4, tag: 'source' };
+  const model = applyModelChange(before, HASH, valuesChange(before, { holder: 'claude', reason: 'r', values: [{ processId: 'økonomi.brød', points: [point] }] })).successor;
+  assert.deepEqual(model.value_series.find((series) => series.process_id === 'økonomi.brød').points.map((p) => [p.time, p.value]), [[1841, 0.4]]);
+  assert.throws(() => valuesChange(before, { holder: 'claude', reason: 'r', values: [{ processId: 'økonomi.smør', process: { label: 'Smør', unit: 'crowns' }, points: [point] }] }),
+    /^Error: økonomi\.smør is not a usable process id: a new process takes the letters a to z, digits, "\.", "_", ":" and "-", beginning with a letter or digit\.$/u);
+});
+
+test('a sum in which something goes below zero is named, not compared; a mean is compared, and is not called a sum', () => {
+  const report = (whole, parts, aggregate = 'sum') => {
+    const open = (processId, label, given, extra) => ({ processId, process: { label, unit: 'pounds', ...extra }, points: [given].flat().map((value, i) => ({ time: 1800 + i, value, tag: 'sketch' })) });
+    const values = [open('firm', 'The firm', whole, { aggregate }), ...parts.map((value, i) => open(`firm.${i}`, `Part ${i}`, value, { parent: 'firm' }))];
+    return valuesReport(applyModelChange(base(), HASH, valuesChange(base(), { holder: 'claude', reason: 'r', values })).successor);
+  };
+  const counts = (...args) => { const { contradictionCount, residualCount } = report(...args); return [contradictionCount, residualCount]; };
+  // A loss of 10 opened as losses of 8 and 7; sales of 50 with costs of 45; a firm that lost money the year before.
+  assert.deepEqual([counts(-10, [-8, -7]), counts(10, [50, -30]), counts([10, -5], [[50, 20]])], [[0, 0], [0, 0], [0, 0]]);
+  assert.deepEqual(report(10, [50, -30]).notCompared, [{ process: 'firm', holder: 'claude', children: ['firm.0', 'firm.1'], why: 'firm.1 has values below zero, so its parts may pass the sum while others are still to open' }]);
+  assert.deepEqual([counts(10, [6, 5]), counts(10, [6, 3])], [[1, 0], [0, 1]], 'values that are not below zero are compared as before');
+  const resolve = (...args) => report(...args).next.find((line) => /^Resolve/u.test(line)) ?? null;
+  assert.match(resolve(9, [5, 5], 'mean'), /^Resolve 1 contradiction\(s\) first: parts whose mean is not the whole they belong to, beginning with The firm at 1800/u);
+  assert.deepEqual([counts(0, [-5, 5], 'mean'), counts(2, [-5, 5], 'mean')], [[0, 0], [1, 0]], 'a mean holds below zero too');
+  assert.match(resolve(10, [6, 5]), /^Resolve 1 contradiction\(s\) first: parts that exceed the sum they belong to, beginning with/u);
+});
+
 test('a process a law computes, or one with dated claims, is not reported as empty', () => {
   const model = base();
   model.processes.push({ ...model.processes[0], id: 'growth' }, { ...model.processes[0], id: 'pop.unknown' }, { ...model.processes[0], id: 'pop.claimed' });
@@ -183,6 +218,61 @@ test('a process opened with values says which value became its initial value', (
   const gdp = model.processes.find((p) => p.id === 'gdp');
   assert.equal(gdp.initial_value.value, 0.2);
   assert.ok(gdp.support.includes('initial value copied from the value recorded at 1500 (sketch), the date nearest time 0'), gdp.support.join('; '));
+});
+
+test('an initial value copied from a recorded one follows it when that date is recorded again, and only as long as it is that copy', () => {
+  const record = (model, points, holder = 'claude', process) => applyModelChange(model, HASH, valuesChange(model, { holder, reason: 'r', values: [{ processId: 'town', ...(process ? { process } : {}), points }] })).successor;
+  const seed = (model) => { const town = model.processes.find((p) => p.id === 'town'); return [town.initial_value.value, town.uncertainty, town.support.at(-1)]; };
+  const line = (tag) => `initial value copied from the value recorded at 1821 (${tag}), the date nearest time 0`;
+  const opened = record(base(), [{ time: 1821, value: 500, tag: 'sketch' }], 'claude', { label: 'People in the town', unit: 'people' });
+  const census = record(opened, [{ time: 1821, value: 4100, lower: 4000, upper: 4200, tag: 'source' }, { time: 1831, value: 4900, tag: 'source' }]);
+  assert.deepEqual(seed(census), [4100, { kind: 'interval', lower: 4000, upper: 4200 }, line('source')]);
+  assert.deepEqual(seed(record(census, [{ time: 1831, value: 5000, tag: 'source' }])), seed(census), 'another date is not the one it was copied from');
+  assert.deepEqual(seed(record(opened, [{ time: 1821, value: 4100, tag: 'source' }], 'the mayor')), seed(opened), 'nor is another holder\'s value');
+  const chosen = structuredClone(opened);
+  chosen.processes.find((p) => p.id === 'town').initial_value.value = 480;
+  assert.deepEqual(seed(record(chosen, [{ time: 1821, value: 4100, tag: 'source' }])), seed(chosen), 'an initial value set since is no copy');
+});
+
+test('only the original holder can change a copied starting state, even after identical reports', () => {
+  const record = (model, holder, point, process) => applyModelChange(model, HASH,
+    valuesChange(model, { holder, reason: 'estimate', values: [{ processId: 'town', process, points: [point] }] })).successor;
+  const start = (m) => m.processes.find((p) => p.id === 'town');
+  const a = 'town register', b = 'mayor';
+  const first = { time: 1821, value: 500, tag: 'sketch', lower: 480, upper: 520 };
+  const both = record(record(base(), a, first, { label: 'Population', unit: 'people' }), b, first);
+  const newA = { ...first, value: 510, lower: 500, tag: 'source' };
+  const newB = { ...first, value: 600, lower: 550, upper: 650 };
+  const changedB = record(both, b, newB);
+  assert.deepEqual(start(changedB), start(both));
+  assert.equal(changedB.value_series.find((s) => s.holder === b).points[0].value, 600);
+  assert.deepEqual(start(record(both, b, { ...first, lower: 420, tag: 'inferred' })), start(both));
+  const changedA = record(both, a, newA);
+  assert.equal(start(changedA).initial_value.value, 510);
+  assert.equal(start(changedA).uncertainty.lower, 500);
+  assert.deepEqual(start(record(changedB, a, newA)), start(record(changedA, b, newB)));
+  assert.deepEqual(start(record(both, a, { ...newA, time: 1821.0000000001 })), start(both));
+  const chosen = structuredClone(both);
+  start(chosen).uncertainty.lower = 430;
+  assert.deepEqual(start(record(chosen, a, newA)).uncertainty, start(chosen).uncertainty);
+  const state = { time: 1, state: 'present', tag: 'source' };
+  const pair = record(record(base(), a, state, { label: 'Occupied', preset: 'presence' }), b, state);
+  start(pair).provenance = ['source: opened by life_people_record for town register'];
+  assert.deepEqual(start(record(pair, b, { ...state, state: 'absent' })), start(pair));
+  assert.equal(start(record(pair, a, { ...state, state: 'absent' })).initial_value.value, 'absent');
+
+  for (const change of [
+    (p) => { p.provenance = ['unknown']; },
+    (p) => p.provenance.push('source: opened by life_people_record for mayor'),
+    (p) => p.support.push(p.support.at(-1)),
+    (p) => { p.support[1] = p.support[1].split(',')[0]; },
+  ]) {
+    const unclear = structuredClone(both);
+    change(start(unclear));
+    const result = record(unclear, a, newA);
+    assert.deepEqual(start(result), start(unclear));
+    assert.equal(result.value_series.find((s) => s.holder === a).points[0].value, 510);
+  }
 });
 
 test('a defined scale is drawn over its declared range, and recorded values declare no evidence cutoff', async () => {
@@ -253,6 +343,18 @@ test('a process opened before its parent is filed under it, never moved or put i
   assert.throws(() => valuesChange(model, { holder: 'c', reason: 'r', values: [{ processId: 'pop' }] }), /give points/);
   assert.throws(() => valuesChange(model, { holder: 'c', reason: 'r', values: [{ processId: 'fresh', process: { label: 'Fresh', unit: 'x' } }] }), /at least one value/);
   assert.throws(() => valuesChange(model, { holder: 'c', reason: 'r', values: [{ processId: 'fresh', process: { unit: 'x' }, points: [{ time: 1, value: 1, tag: 'sketch' }] }] }), /give process \{label/);
+});
+
+test('a call may name a part before the whole it opens', () => {
+  const open = (processId, parent) => ({ processId, process: { label: processId, unit: 'pounds', ...(parent ? { parent } : {}) }, points: [{ time: 1840, value: 3, tag: 'sketch' }] });
+  const edges = (values) => {
+    const { decomposition } = applyModelChange(base(), HASH, valuesChange(base(), { holder: 'c', reason: 'r', values })).successor;
+    return Object.fromEntries(decomposition.filter((edge) => edge.kind !== 'membership_view').map((edge) => [edge.child, edge.parent]));
+  };
+  assert.deepEqual(edges([open('part'), open('whole'), { processId: 'part', process: { parent: 'whole' } }]), { part: 'whole' }, 'as the same entries do in two calls');
+  assert.deepEqual(edges([open('c', 'b'), open('b', 'a'), { processId: 'pop', process: { parent: 'a' } }, open('a')]), { c: 'b', b: 'a', pop: 'a' });
+  assert.throws(() => edges([open('part', 'nowhere'), open('whole')]), /^Error: part: parent nowhere is not a process\.$/u);
+  assert.throws(() => edges([open('a', 'b'), open('b', 'a')]), /is not a process\.$/u, 'two that hold each other are still refused');
 });
 
 test('many processes with nothing above them are pointed to a top and the dimensions of a carve', () => {
@@ -467,6 +569,15 @@ test('the report names turns and jumps with no note and no Event, and leaves ste
 });
 
 // A subject-specific process is checked against that subject's Events and Events naming the process.
+test('turns and jumps are those of each holder\'s own account, neither made nor hidden by another\'s', () => {
+  const series = (holder, values, from = 1800) => ({ id: `values.pop~${holder}`, process_id: 'pop', holder, points: values.map((value, i) => ({ time: from + 10 * i, value, tag: 'source' })), provenance: ['life_values_record'] });
+  const moves = (...value_series) => (valuesReport({ ...base(), value_series }).unexplained ?? []).map((u) => u.at).sort();
+  assert.deepEqual(moves(series('alice', [20, 20, 20]), series('bob', [80, 80, 80], 1805)), [], 'two accounts that differ, and nothing moves in either');
+  assert.deepEqual(moves(series('alice', [20, 90, 15, 85])), [1810, 1820, 1830]);
+  const both = [series('alice', [20, 90, 15, 85]), series('bob', [50, 50, 50, 50])];
+  assert.deepEqual([moves(...both), moves(...both.toReversed())], [[1810, 1820, 1830], [1810, 1820, 1830]], 'on the same dates, whichever account is stored last');
+});
+
 test('a process about one person passes over only that person\'s Events, and template Events are not happenings', () => {
   const m = { ...base(), processes: [{ id: 'mary.place', value_type: { kind: 'scalar', bounds: { minimum: 0, maximum: 10 } }, initial_value: { kind: 'scalar', value: 1 }, provenance: ['sketch'], support: ['s'], unit: 'u',
     scale: { semantic_role: 'Mary: where she lives', label: 'Mary: where she lives', subject_referent_id: 'mary' } }] };
@@ -514,6 +625,20 @@ test('a new meaning for an existing process replaces its description, with or wi
   const change = valuesChange(base(), { holder: 'claude', reason: 'r', values: [{ processId: 'pop', process: { meaning: 'people alive at mid-year, in billions' } }] });
   assert.equal(change.upsert.processes[0].scale.semantic_role, 'Population: people alive at mid-year, in billions');
   assert.equal(change.upsert.value_series.length, 0);
+});
+
+test('bounds or a scale named for an existing process widen the ones it has, with or without points, and never narrow them', () => {
+  const change = (model, process, points) => valuesChange(model, { holder: 'claude', reason: 'r', values: [{ processId: 'pop', process, ...(points ? { points } : {}) }] });
+  const widened = (process, points) => change(base(), process, points).upsert.processes?.[0].value_type.bounds;
+  assert.deepEqual(widened({ bounds: { minimum: -50, maximum: 80 } }), { minimum: -50, maximum: 100 }, 'one end widens, the other stays');
+  assert.deepEqual(widened({ bounds: { minimum: 0, maximum: 400 } }, [{ time: 1900, value: 250, tag: 'sketch' }]), { minimum: 0, maximum: 400 }, 'in the call that needs it');
+  assert.equal(widened({ bounds: { minimum: 10, maximum: 20 } }, [{ time: 1900, value: 15, tag: 'sketch' }]), undefined, 'narrower bounds change nothing');
+  assert.throws(() => change(base(), { bounds: { minimum: 10, maximum: 20 } }), /pop: give points to record, .* or process \{bounds\} or \{scale\} wider than 0 to 100/u);
+  const mood = { ...base(), processes: [{ ...base().processes[0], unit: 'on a scale of 0 to 10', value_type: { kind: 'scalar', bounds: { minimum: 0, maximum: 10 } },
+    scale: { semantic_role: 'Mood: a defined scale', label: 'Mood', kind: 'defined-scale', 'anchor:0': 'none', 'anchor:10': 'strong' } }] };
+  const [wider] = change(mood, { scale: { minimum: 0, maximum: 20, anchors: [[0, 'nothing'], [20, 'overwhelming']] } }).upsert.processes;
+  assert.deepEqual([wider.value_type.bounds, wider.unit], [{ minimum: 0, maximum: 20 }, 'on a scale of 0 to 20'], 'a scale\'s unit names its ends');
+  assert.deepEqual([wider.scale['anchor:0'], wider.scale['anchor:10'], wider.scale['anchor:20']], ['none', 'strong', 'overwhelming'], 'what its numbers meant stays, and the part it gains is anchored');
 });
 
 test('the deepen line is shown when what it names changes, and every third revision; the series summary carries it too', async () => {

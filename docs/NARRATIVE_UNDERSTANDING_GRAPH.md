@@ -79,9 +79,10 @@ The supported anchor kinds cover stable model objects (`model`, `process`,
 `decomposition`, `dependency`, `law`, and `claim`), Meaning Model objects
 (`concept`, `abstract_relation`, `abstract_cut`, `referent`,
 `encapsulation_cut`, `event`, `event_relation`, `event_referent_binding`,
-`physical_cut`, `realization`, and `normalized_cut`), and source-bound runtime
-objects (`world`, `candidate`, and `occurrence`). A `normalized_cut` anchor with
-the path `/answers/0` addresses one answer of that Cut.
+`physical_cut`, `realization`, `normalized_cut`, and `value_series`), and
+source-bound runtime objects (`world`, `candidate`, and `occurrence`). A
+`normalized_cut` anchor with the path `/answers/0` addresses one answer of that
+Cut, and a `value_series` anchor with the path `/points/0` one dated value.
 
 `anchor_id` identifies the stable object. Optional `path` is an RFC 6901 JSON Pointer relative to that object's serialized representation. Rust resolves the object and pointer against the exact bound model/source snapshot during registration, so an unknown object, stale branch object, or nonexistent nested field rejects the whole batch. Candidate anchor material is frozen because a candidate's retained trajectory can later become richer under the same canonical hash. An edge to a scoped process or claim must carry the required endpoint scopes, and projection checks both the edge and each scoped endpoint; adding a second broad edge scope cannot expose a private anchor.
 
@@ -450,7 +451,7 @@ four practices.
   repaired through the grounding proposal/application tools.
 
 Batch related notes into one call (up to 32): every recording call creates one graph
-revision, and a session keeps at most 4,096.
+revision, and a session keeps at most 262,144.
 
 ## MCP tools
 
@@ -498,11 +499,12 @@ Access scopes are projection labels, not authentication or confidentiality. The 
   lineage of one head through Rust's `list_narrative_revisions`, and reports other
   heads and branch points without replaying them.
   Callers retain exact graph hashes and multiple successor branches are possible.
-- Rust keeps every revision materialized with unchanged records shared with its
-  parent, so reading any revision takes about a millisecond on a 1.8 MB graph and
-  writing costs about the size of the change plus one compile of the successor.
-  Restart validates every revision, which is linear in their number (about 0.7 s
-  for a 147-revision story). A session keeps at most 4,096 revisions.
+- Rust keeps the heads and recently used revisions materialized, with unchanged
+  records shared with their parents, so reading one of them takes about a
+  millisecond on a 1.8 MB graph and writing costs about the size of the change plus
+  one compile of the successor. Any other revision is rebuilt from the nearest one
+  held. Each revision is validated and sealed once; later opens check the seals and
+  rebuild each head.
 - Revision validation preserves the graph ID and revision sequence but does not currently require a successor to keep the same source binding.
 - Candidate sources may be pending, rejected, or superseded. Accepted-history enforcement is opt-in on training export and is not applied to registration, query, or rendering.
 - Narrative links do not affect simulation dynamics, and existing writer-planning/story-diagnostic tools are not automatically synchronized with these graphs.

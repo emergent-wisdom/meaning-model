@@ -3158,6 +3158,124 @@ fn a_revision_by_change_records_only_what_it_adds_so_a_rebind_stores_no_identifi
 }
 
 #[test]
+fn a_long_chain_of_next_links_is_read_to_its_end() {
+    // One call for each link ran out of stack. This stack holds everything but that.
+    const LENGTH: usize = 4_000;
+    std::thread::Builder::new()
+        .stack_size(1 << 20)
+        .spawn(|| {
+            let mut session = MachineSession::default();
+            let model_hash = register_test_model(&mut session, "long-chain");
+            let nodes = (0..LENGTH)
+                .map(|index| story_node(&format!("p{index:05}"), format!("Line {index}.")))
+                .collect();
+            let mut edges = vec![story_edge("root-contains-first", "p00000", 0)];
+            edges.extend((1..LENGTH).map(|index| {
+                let mut edge = story_edge(&format!("next-{index:05}"), &format!("p{index:05}"), 0);
+                edge["source"] = json!({"kind": "node", "node_id": format!("p{:05}", index - 1)});
+                edge["relation"] = json!("next");
+                edge
+            }));
+            let registered = execute(
+                &mut session,
+                json!({"schema": "life-sim-rust-command/v1", "operation": "register_narrative_graph",
+                    "narrative_graph": root_story_graph(&model_hash, "long-chain", nodes, edges)}),
+            );
+            let rendered = execute(
+                &mut session,
+                json!({"schema": "life-sim-rust-command/v1", "operation": "render_narrative_graph",
+                    "narrative_graph_hash": registered["summary"]["graph_hash"], "narrative_render": {}}),
+            );
+            let text = rendered["text"].as_str().unwrap();
+            let lines: Vec<_> = text.split_whitespace().collect::<Vec<_>>().join(" ").split("Line ").skip(1)
+                .map(|line| line.trim_end_matches(['.', ' ']).parse::<usize>().unwrap()).collect();
+            assert_eq!(lines, (0..LENGTH).collect::<Vec<_>>());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn a_graph_revision_that_only_changes_the_sign_of_a_zero_is_kept_and_reopens() {
+    // 0.0 and -0.0 compare equal but are written, and hashed, differently. Each number a node can hold is tried alone.
+    let path = state_path("signed-zero");
+    let mut session = MachineSession::with_state_file(&path).unwrap();
+    let model_hash = register_test_model(&mut session, "signed-zero");
+    let with = |value: f64, field: &str| {
+        let mut node = story_node("passage", "The clock stands at noon.".to_owned());
+        match field {
+            "value_time" | "evidence_cutoff" => node[field] = json!(value),
+            "start" => node["interval"] = json!({"start": value, "end": 1.0}),
+            "end" => node["interval"] = json!({"start": -1.0, "end": value}),
+            "weight" => node["authority"]["weight"] = json!(value),
+            "deviation" => {
+                node["uncertainty"] = json!({"kind": "standard_deviation", "value": value})
+            }
+            "lower" => {
+                node["uncertainty"] = json!({"kind": "interval", "lower": value, "upper": 1.0})
+            }
+            _ => node["uncertainty"] = json!({"kind": "interval", "lower": -1.0, "upper": value}),
+        }
+        node
+    };
+    let mut kept = Vec::new();
+    for field in [
+        "value_time",
+        "evidence_cutoff",
+        "start",
+        "end",
+        "weight",
+        "deviation",
+        "lower",
+        "upper",
+    ] {
+        let mut graph = root_story_graph(
+            &model_hash,
+            &format!("signed-zero-{field}"),
+            vec![with(0.0, field)],
+            vec![story_edge("root-contains-passage", "passage", 0)],
+        );
+        let first = execute(
+            &mut session,
+            json!({"schema": "life-sim-rust-command/v1", "operation": "register_narrative_graph", "narrative_graph": graph}),
+        );
+        let previous = first["summary"]["graph_hash"].as_str().unwrap().to_owned();
+        graph["nodes"][1] = with(-0.0, field);
+        graph["revision"] = json!({
+            "number": 1, "previous_graph_hash": previous,
+            "reason": "Only the sign of a zero.", "provenance": ["signed zero test"]
+        });
+        let second = execute(
+            &mut session,
+            json!({"schema": "life-sim-rust-command/v1", "operation": "revise_narrative_graph", "narrative_graph": graph}),
+        );
+        let hash = second["summary"]["graph_hash"].as_str().unwrap().to_owned();
+        assert_ne!(hash, previous, "the sign of a zero changes the hash");
+        kept.push((field, hash));
+    }
+    drop(session);
+    let mut reopened = MachineSession::with_state_file(&path).unwrap();
+    for (field, hash) in kept {
+        let read = execute(
+            &mut reopened,
+            json!({
+                "schema": "life-sim-rust-command/v1", "operation": "query_narrative_graph",
+                "narrative_graph_hash": hash, "narrative_query": {"mode": "full", "access_scopes": []}
+            }),
+        );
+        assert!(
+            read.to_string().contains("-0.0"),
+            "{field} keeps its sign: {read}"
+        );
+    }
+    drop(reopened);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = fs::remove_file(format!("{}{suffix}", path.display()));
+    }
+}
+
+#[test]
 fn every_anchor_must_resolve_and_an_edge_to_a_private_anchor_must_carry_one_of_its_scopes() {
     let mut session = MachineSession::default();
     let model_hash = register_test_model(&mut session, "graph-native-story");

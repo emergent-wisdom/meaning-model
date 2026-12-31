@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
 import { diagnoseStoryRevision } from '../src/story-revision-diagnostic.mjs';
@@ -157,4 +158,16 @@ test('diagnosis is deterministic and does not mutate caller input', () => {
   assert.deepEqual(input, before);
   assert.equal(first.diagnosisHash, second.diagnosisHash);
   assert.deepEqual(first, second);
+});
+
+test('the tool description and the protocol name the layer the diagnosis names', async () => {
+  const insufficient = baseInput();
+  insufficient.layerEvidence.cut.status = 'insufficient';
+  insufficient.layerEvidence.rendering.status = 'insufficient';
+  assert.equal(diagnoseStoryRevision(insufficient).classification.primaryLayer, 'cut', 'the first insufficient layer from the model on, not the least foundational one');
+  for (const file of ['../src/server.ts', '../../docs/MODELING_PROTOCOL.md']) {
+    const text = (await readFile(new URL(file, import.meta.url), 'utf8')).replace(/\s+/gu, ' ');
+    assert.match(text, /the first insufficient layer in the order model, cut, trajectory, then rendering/u, file);
+    assert.doesNotMatch(text, /least foundational/u, file);
+  }
 });

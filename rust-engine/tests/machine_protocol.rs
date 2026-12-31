@@ -469,6 +469,77 @@ fn malformed_unknown_and_legacy_commands_keep_their_envelopes() {
     assert_eq!(described.result.unwrap(), machine_description());
 }
 
+#[test]
+fn a_command_that_cannot_be_read_is_answered_with_the_request_it_names() {
+    // Without it a caller with several requests under way cannot tell which one failed.
+    let mut session = MachineSession::default();
+    let command = |value: &str| {
+        format!(
+            r#"{{"schema":"life-sim-rust-command/v1","request_id":"r","operation":"register_model","model":{value}}}"#
+        )
+    };
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    for (input, reason) in [
+        (command(&deep), "recursion limit exceeded"),
+        (
+            command(r#"{"id":"half of an emoji \ud83d"}"#),
+            "unexpected end of hex escape",
+        ),
+    ] {
+        let response = session.parse_and_execute(&input);
+        let error = response.error.unwrap();
+        assert_eq!(error.code, "invalid_json");
+        assert!(error.message.contains(reason), "{}", error.message);
+        assert_eq!(response.request_id.as_deref(), Some("r"), "{reason}");
+    }
+    // A line cut short names nothing for certain.
+    let cut = command("{}");
+    let response = session.parse_and_execute(&cut[..cut.len() - 1]);
+    assert_eq!(response.error.unwrap().code, "invalid_json");
+    assert_eq!(response.request_id, None);
+}
+
+#[test]
+fn describe_names_every_kind_of_event_relation() {
+    use life_sim_engine::EventRelationKind::{self, *};
+    // Exhaustive: a kind added to the type must be added here.
+    let name = |kind: EventRelationKind| {
+        match kind {
+            Contains | Causes | Enables | Prevents | Constrains | RealizesForecast | About
+            | Other => {}
+        }
+        serde_json::to_value(kind).unwrap()
+    };
+    let kinds = json!([
+        Contains,
+        Causes,
+        Enables,
+        Prevents,
+        Constrains,
+        RealizesForecast,
+        About,
+        Other
+    ]
+    .map(name));
+    let described = machine_description();
+    let mut found = Vec::new();
+    fn lists(value: &Value, found: &mut Vec<Value>) {
+        match value {
+            Value::Array(items)
+                if items.first() == Some(&json!("contains"))
+                    && items.contains(&json!("prevents")) =>
+            {
+                found.push(value.clone())
+            }
+            Value::Array(items) => items.iter().for_each(|item| lists(item, found)),
+            Value::Object(fields) => fields.values().for_each(|item| lists(item, found)),
+            _ => {}
+        }
+    }
+    lists(&described, &mut found);
+    assert_eq!(found, vec![kinds.clone(), kinds]);
+}
+
 /// One step of a durable session: the command, and whether it must write a new generation to the state file.
 struct Step {
     operation: &'static str,

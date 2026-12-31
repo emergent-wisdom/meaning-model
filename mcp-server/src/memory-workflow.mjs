@@ -2,12 +2,14 @@
 // Native models/graph revisions remain authoritative; there is no memory database.
 import { createHash } from 'node:crypto';
 import * as z from 'zod/v4';
+import { surfaceModes } from './addon-config.mjs';
 import { constructionRecordInstructions } from './construction-principles.mjs';
 import { memoryWorkflowInstructions } from './workflow-guidance.mjs';
-import { anchoredModelRecord, ensureHolderRoot, externalRecordNode, holderRootId, isExternalTarget, linkRelations, modelReferenceNodeId,
-  nextPlacementOrder, noteKinds, recordAnchorEndpoint, targetSchema } from './construction-record.mjs';
+import { anchoredModelRecord, ensureHolderRoot, externalRecordNode, holderRootId, isExternalTarget, knownModelReferences, linkRelations,
+  nextPlacementOrder, noteKinds, recordAnchorEndpoint, resolveModelReference, targetSchema } from './construction-record.mjs';
 import { requireCompleteModelScopes } from './construction-scope.mjs';
-import { resolveAppendHead } from './graph-head.mjs';
+import { resolveAppendHead, inTurn } from './graph-head.mjs';
+import { rebindMark, reboundEndpoint } from './narrative-rebind.mjs';
 
 const id = z.string().trim().min(1).max(256);
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -41,6 +43,42 @@ const normalizedEndpoint = (end) => end?.kind === 'anchor' ? { ...end, path: end
 const edgeStateDigest = (edge) => digest({ id: edge.id, source: normalizedEndpoint(edge.source), target: normalizedEndpoint(edge.target),
   family: edge.family, relation: edge.relation, order: edge.order ?? null,
   explanation: edge.explanation ?? null, access_scopes: edge.access_scopes ?? [], provenance: edge.provenance });
+// An entry's receipt covers itself and the links that leave it, so it is made from the links as they are stored.
+function sealedText(node, edges) {
+  const payload = parseText(node);
+  payload.data.memory.edgeStates = edges.filter((edge) => edge.source?.node_id === node.id)
+    .map((edge) => [edge.id, edgeStateDigest(edge)]);
+  payload.data.memory.nodeStateDigest = nodeStateDigest({ ...node, text: JSON.stringify(payload) });
+  return JSON.stringify(payload);
+}
+const sealEntries = (batch) => ({ ...batch, add_nodes: batch.add_nodes.map((node) => (memoryOf(node) ? { ...node, text: sealedText(node, batch.add_edges) } : node)) });
+// The links of a stored entry are as captured when nothing but a rebind has touched them. A rebind can move the place
+// of a dated value, an answer or a level within its record, and leaves its mark in the provenance.
+async function linksAsCaptured(service, view, entry, memory) {
+  const models = new Map();
+  const modelAt = async (modelHash) => {
+    if (!models.has(modelHash)) models.set(modelHash, (await service.inspectModel({ modelHash, includeDefinition: true })).model);
+    return models.get(modelHash);
+  };
+  if (!memory.edgeStates) return false;
+  for (const [edgeId, expected] of memory.edgeStates) {
+    const edge = view.edges.find((candidate) => candidate.id === edgeId);
+    const target = entry.about.find((_, index) => edgeId === `${entry.nodeId}.about.${index}`);
+    // A link to one revision of the model ends where the graph follows its model.
+    if (!edge && target?.record === `model:${memory.writtenAgainstModel}` && boundModelHash(view) !== memory.writtenAgainstModel) continue;
+    if (!edge) return false;
+    if (edgeStateDigest(edge) === expected) continue;
+    if (edge.target?.kind !== 'anchor' || !target?.record) return false;
+    const captured = await modelAt(memory.writtenAgainstModel).catch(() => null);
+    if (!captured) return false; // Without the model it was written against, nothing shows that the link is the same.
+    const original = { ...edge, target: recordAnchorEndpoint(captured, target, 'Memory entry', memory.writtenAgainstModel), provenance: edge.provenance.filter((mark) => !rebindMark.test(mark)) };
+    if (edgeStateDigest(original) !== expected) return false;
+    const moved = reboundEndpoint(original.target, original, captured, await modelAt(boundModelHash(view)));
+    const removed = edge.target.path === undefined && edge.provenance.some((mark) => rebindMark.test(mark) && !mark.startsWith('value-at:'));
+    if (!removed && canonical(normalizedEndpoint(moved)) !== canonical(normalizedEndpoint(edge.target))) return false;
+  }
+  return true;
+}
 function bounded(input) {
   if (Buffer.byteLength(JSON.stringify(input)) > 512 * 1024) throw new Error('A memory request exceeds 512 KiB; split it into smaller records.');
 }
@@ -225,12 +263,17 @@ function starterModel(input, ids) {
         observation_process_ids: [], region: null, substrate: null, provenance }], event_relations: [],
       context_roots: [{ event_id: ids.eventId, kind: 'accepted_world', provenance }], normalized_cuts: [] } };
 }
+// Where the surface lacks the archive's tools, each route names the default tool that reads the same: the memory guide,
+// and the graph re-entered.
 function routes(graphHash, modelHash, input) {
-  return { modelingContext: { tool: 'life_modeling_context', arguments: { purpose: input.purpose } },
+  const offered = surfaceModes().has;
+  return { modelingContext: offered('life_modeling_context') ? { tool: 'life_modeling_context', arguments: { purpose: input.purpose } }
+    : { tool: 'life_modeling_read', arguments: { uri: 'life-sim://guide/memory' } },
     transcriptConfigure: { tool: 'life_memory_transcript_configure', arguments: { contextId: input.contextId, graphHash, accessScopes: input.accessScopes },
       instruction: 'Transcript capture defaults off. To enable or disable it, supply requestId, recordedBy and enabled. The caller must explicitly supply visible messages; the server cannot read its host conversation.' },
     outline: { tool: 'life_model_outline', arguments: { graphHash, accessScopes: input.accessScopes } },
-    replay: { tool: 'life_construction_replay', arguments: { graphHash, accessScopes: input.accessScopes, level: 'outline' } },
+    replay: offered('life_construction_replay') ? { tool: 'life_construction_replay', arguments: { graphHash, accessScopes: input.accessScopes, level: 'outline' } }
+      : { tool: 'life_understanding_read', arguments: { graphHash, accessScopes: input.accessScopes, mode: 'reenter' } },
     modelDevelopment: { modelHash, tools: ['life_model_revise', 'life_narrative_rebind'],
       instruction: 'Model the ongoing goals, work, decisions, learning and their context in native processes and Events; explicitly rebind this graph before recording against a revised model.' } };
 }
@@ -283,7 +326,11 @@ export async function startMemory(service, raw) {
     instructions: `${memoryWorkflowInstructions}\n\n${constructionRecordInstructions}`, ...routes(stored.graphHash, modelHash, input) };
 }
 
-export async function recordMemory(service, raw) {
+export function recordMemory(service, raw) {
+  return inTurn(service, raw?.graphHash, () => storeMemory(service, raw));
+}
+
+async function storeMemory(service, raw) {
   bounded(raw); const input = memoryRecordSchema.parse(raw); input.accessScopes = sorted(input.accessScopes);
   const requestKey = `memory.record.${digest([input.contextId, input.requestId])}`;
   // Reconcile stable IDs against the selected current branch, including retries.
@@ -300,18 +347,14 @@ export async function recordMemory(service, raw) {
   if (existingEntries.some((node) => memoryOf(node).requestId === input.requestId && memoryOf(node).requestDigest !== requestDigest)) throw new Error('This memory requestId already names a different recorded payload.');
   const entryDigest = (entry) => digest({ contextId: input.contextId, holder: input.holder, recordedBy: input.recordedBy, entry, accessScopes: input.accessScopes });
   const known = new Map(view.nodes.map((node) => [node.id, node]));
-  const additions = input.entries.filter((entry) => {
+  const additions = [];
+  for (const entry of input.entries) {
     const existing = known.get(entry.nodeId);
-    if (!existing) return true;
+    if (!existing) { additions.push(entry); continue; }
     if (memoryOf(existing)?.captureDigest !== entryDigest(entry)) throw new Error(`Node ${entry.nodeId} already exists with another account. Use a new stable ID and an explicit supersedes or contradicts link.`);
     const memory = memoryOf(existing);
-    if (memory.nodeStateDigest !== nodeStateDigest(existing)
-      || !memory.edgeStates?.every(([edgeId, expected]) => {
-        const edge = view.edges.find((candidate) => candidate.id === edgeId);
-        return edge && edgeStateDigest(edge) === expected;
-      })) throw new Error(`Memory entry ${entry.nodeId} or its declared links changed after capture. Read the current account before retrying; the old receipt no longer establishes an identical record.`);
-    return false;
-  });
+    if (memory.nodeStateDigest !== nodeStateDigest(existing) || !await linksAsCaptured(service, view, entry, memory)) throw new Error(`Memory entry ${entry.nodeId} or its declared links changed after capture. Read the current account before retrying; the old receipt no longer establishes an identical record.`);
+  }
   if (!additions.length) return { schema: 'meaning-model-memory-record/v1', contextId: input.contextId,
     graphHash: head.graphHash, nodeIds: input.entries.map((entry) => entry.nodeId), reusedExisting: true,
     graphMutation: false, worldMutation: false, persistence: persistence(service) };
@@ -321,12 +364,11 @@ export async function recordMemory(service, raw) {
   const step = view.graph.revision.number;
   const provenance = ['Meaning Model memory entry v1', `holder:${input.holder}`, `recorded-by:${input.recordedBy}`,
     `clock:authoring_step`, `written-against-model:${modelHash}`, `written-at-graph-revision:${step}`];
-  const rootId = holderRootId(input.holder);
-  if (known.has(rootId) && known.get(rootId).holder !== input.holder) throw new Error('The holder root ID collides with another holder; use an unambiguous holder identity.');
+  const rootId = holderRootId(view, input.holder);
   const holderRoot = ensureHolderRoot(view, { holder: input.holder, scopes: input.accessScopes, provenance });
   const nodes = [...holderRoot.nodes], edges = [];
   let order = nextPlacementOrder(view, rootId);
-  const references = new Set(view.nodes.filter((node) => node.node_type === 'model_reference').map((node) => node.id));
+  const references = knownModelReferences(view);
   const targetModels = new Map([[modelHash, model]]);
   for (const entry of additions) {
     let entryScopes = [...input.accessScopes];
@@ -341,7 +383,7 @@ export async function recordMemory(service, raw) {
       const anchor = recordAnchorEndpoint(targetModel, target, 'Memory entry', targetHash);
       entryScopes = intersectRecordScopes(entryScopes, anchoredModelRecord(targetModel, anchor.anchor_kind, anchor.anchor_id, targetHash));
       if (isExternalTarget(target, modelHash)) {
-        const reference = known.get(modelReferenceNodeId(targetHash, target.record));
+        const reference = target.at === undefined ? known.get(resolveModelReference(targetModel, target, references).nodeId) : null;
         if (reference?.access_scopes?.length) entryScopes = entryScopes.filter((scope) => reference.access_scopes.includes(scope));
       }
     }
@@ -364,26 +406,24 @@ export async function recordMemory(service, raw) {
       authority: { source: entry.source?.citation ?? input.holder, weight: 1 }, value_time: step,
       access_scopes: entryScopes, render: 'exclude', training: 'exclude', provenance };
     nodes.push(node); known.set(node.id, node);
-    const addEdge = (suffix, target, family, relation) => edges.push({ id: `${entry.nodeId}.${suffix}`, source: endpoint(entry.nodeId), target, family, relation, access_scopes: entryScopes, provenance });
+    const addEdge = (suffix, target, family, relation, why) => edges.push({ id: `${entry.nodeId}.${suffix}`, source: endpoint(entry.nodeId), target, family, relation,
+      ...(why ? { explanation: why } : {}), access_scopes: entryScopes, provenance });
     edges.push({ id: `${entry.nodeId}.placement`, source: endpoint(rootId), target: endpoint(entry.nodeId), family: 'structural', relation: 'contains', order: order++, access_scopes: entryScopes, provenance });
     addEdge('memory-context', endpoint(root.id), 'semantic', 'about');
     for (const [index, target] of entry.about.entries()) {
+      const relation = target.relation ?? 'about';
       if (isExternalTarget(target, modelHash)) {
         const ref = await externalRecordNode(service, target, { scopes: entryScopes, provenance, placeUnder: rootId, order: order++, known: references });
         nodes.push(...ref.nodes); edges.push(...ref.edges);
         for (const reference of ref.nodes) known.set(reference.id, reference);
-        addEdge(`about.${index}`, endpoint(ref.nodeId), 'semantic', 'about');
-      } else if (target.record) addEdge(`about.${index}`, recordAnchorEndpoint(model, target, 'Memory entry', modelHash), 'grounding', 'about');
-      else addEdge(`about.${index}`, endpoint(target.nodeId), 'semantic', 'about');
+        addEdge(`about.${index}`, endpoint(ref.nodeId), 'semantic', relation, target.why);
+      } else if (target.record) addEdge(`about.${index}`, recordAnchorEndpoint(model, target, 'Memory entry', modelHash), 'grounding', relation, target.why);
+      else addEdge(`about.${index}`, endpoint(target.nodeId), 'semantic', relation, target.why);
     }
     for (const [index, link] of entry.links.entries()) addEdge(`link.${index}`, endpoint(link.targetNodeId), 'semantic', link.relation);
-    payload.data.memory.edgeStates = edges.filter((edge) => edge.source?.node_id === node.id)
-      .map((edge) => [edge.id, edgeStateDigest(edge)]);
-    node.text = JSON.stringify(payload);
-    payload.data.memory.nodeStateDigest = nodeStateDigest(node);
-    node.text = JSON.stringify(payload);
+    node.text = sealedText(node, edges);
   }
-  const stored = await service.applyNarrativeBatch({ requestId: requestKey, previousGraphHash: head.graphHash,
+  const stored = await service.applyNarrativeBatch({ requestId: requestKey, previousGraphHash: head.graphHash, appendScopes: input.accessScopes, seal: sealEntries,
     narrativeBatch: { schema: 'life-sim-rust-narrative-batch/v1', previous_graph_hash: head.graphHash,
       reason: `Record attributed memory in ${context.title}.`, provenance, add_roots: holderRoot.roots, add_nodes: nodes, add_edges: edges } });
   return { schema: 'meaning-model-memory-record/v1', contextId: input.contextId, graphHash: stored.graphHash,
@@ -419,7 +459,7 @@ export async function queryMemory(service, raw) {
       observedAt: memory.observedAt ?? null, validFrom: memory.validFrom ?? null, validUntil: memory.validUntil ?? null,
       writtenAgainstModel: memory.writtenAgainstModel, supersededBy: supersededBy.get(node.id) ?? [],
       links: view.edges.filter((edge) => edge.source?.node_id === node.id && edge.relation !== 'contains')
-        .map((edge) => ({ relation: edge.relation, target: edge.target })), provenance: node.provenance, accessScopes: node.access_scopes };
+        .map((edge) => ({ relation: edge.relation, target: edge.target, ...(edge.explanation ? { why: edge.explanation } : {}) })), provenance: node.provenance, accessScopes: node.access_scopes };
   });
   return { schema: 'meaning-model-memory-query/v1', contextId: input.contextId, graphHash, modelHash: boundModelHash(view),
     context: { title: context.title, scope: context.scope, purpose: context.purpose, subjects: context.subjects }, entries,
@@ -428,7 +468,11 @@ export async function queryMemory(service, raw) {
     limitation: 'These are scoped recorded accounts at this exact branch, not verified current truth. Supersession only follows explicit visible links; disagreement and time remain distinct.' };
 }
 
-export async function configureMemoryTranscript(service, raw) {
+export function configureMemoryTranscript(service, raw) {
+  return inTurn(service, raw?.graphHash, () => storeTranscriptSetting(service, raw));
+}
+
+async function storeTranscriptSetting(service, raw) {
   bounded(raw); const input = memoryTranscriptConfigureSchema.parse(raw); input.accessScopes = sorted(input.accessScopes);
   const { view, root, graphHash, context } = await transcriptHead(service, input);
   transcriptStatus(view, input.contextId);
@@ -457,7 +501,11 @@ export async function configureMemoryTranscript(service, raw) {
     retainedSourceMessages: true, persistence: persistence(service) };
 }
 
-export async function captureMemoryTranscript(service, raw) {
+export function captureMemoryTranscript(service, raw) {
+  return inTurn(service, raw?.graphHash, () => storeTranscriptMessages(service, raw));
+}
+
+async function storeTranscriptMessages(service, raw) {
   bounded(raw); const input = memoryTranscriptCaptureSchema.parse(raw); input.accessScopes = sorted(input.accessScopes);
   const { view, root, context, graphHash } = await transcriptHead(service, input);
   const conversationNodeId = `transcript.conversation.${digest([input.contextId, input.conversationId])}`;

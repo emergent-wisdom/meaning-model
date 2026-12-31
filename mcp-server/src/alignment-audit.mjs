@@ -28,9 +28,14 @@ export const alignmentAuditSchema = z.object({
 const digest = (value) => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
 const words = (text) => text.split(/\s+/).filter(Boolean).length;
 
+// The records an audit reads when the caller names none, in the graph's order.
+function defaultRecordIds(view, rendered) {
+  const renderedIds = new Set(rendered.sequence); const rootIds = new Set(view.roots ?? []);
+  return view.nodes.filter((node) => node.role === 'metadata' && typeof node.text === 'string' && node.text.trim() && !renderedIds.has(node.id) && !rootIds.has(node.id) && !String(node.node_type ?? '').startsWith('storytelling.') && node.node_type !== 'alignment_audit' && node.epistemic_status !== 'derived_diagnostic').map((node) => node.id);
+}
+
 export function selectRecords(view, rendered, input) {
   const nodes = new Map(view.nodes.map((node) => [node.id, node]));
-  const renderedIds = new Set(rendered.sequence); const rootIds = new Set(view.roots ?? []);
   let ids;
   if (input.recordNodeIds.length) {
     ids = input.recordNodeIds;
@@ -40,7 +45,7 @@ export function selectRecords(view, rendered, input) {
       if (typeof node.text !== 'string' || !node.text.trim()) throw new Error(`Record node ${nodeId} has no visible text.`);
     }
   } else {
-    ids = view.nodes.filter((node) => node.role === 'metadata' && typeof node.text === 'string' && node.text.trim() && !renderedIds.has(node.id) && !rootIds.has(node.id) && !String(node.node_type ?? '').startsWith('storytelling.') && node.node_type !== 'alignment_audit' && node.epistemic_status !== 'derived_diagnostic').map((node) => node.id).slice(0, MAX_AUDIT_RECORDS);
+    ids = defaultRecordIds(view, rendered).slice(0, MAX_AUDIT_RECORDS);
   }
   return ids.map((nodeId) => { const node = nodes.get(nodeId); return { id: nodeId, text: node.text, evidenceCutoff: node.evidence_cutoff ?? null, textHash: digest(node.text) }; });
 }
@@ -88,6 +93,9 @@ async function executeAlignmentAudit(service, input, estimator, checkpoint = nul
   const units = rendered.sequence.map((nodeId) => nodes.get(nodeId)).filter((node) => node && typeof node.text === 'string' && node.text.trim() && node.role !== 'document_root').map((node) => ({ id: node.id, text: node.text, textHash: digest(node.text), words: words(node.text) }));
   if (!units.length) throw new Error('No prose units are visible under the selected root.');
   const records = selectRecords(view, rendered, input);
+  // An audit without flags would otherwise read as one of the whole graph.
+  const recordsLeftOut = input.recordNodeIds.length ? 0 : Math.max(0, defaultRecordIds(view, rendered).length - records.length);
+  const leftOut = recordsLeftOut ? { recordsLeftOut, warnings: [`${recordsLeftOut} of the ${records.length + recordsLeftOut} records in this graph were not checked: an audit takes the first ${MAX_AUDIT_RECORDS} when none are named. Name the ones this unit touches in recordNodeIds.`] } : {};
   if (!records.length) throw new Error('No records to audit against; supply recordNodeIds or add visible metadata records to the graph.');
   const withheld = input.withheld.map((item) => { const node = nodes.get(item.nodeId); if (!node || typeof node.text !== 'string') throw new Error(`Withheld node ${item.nodeId} is unknown, inaccessible or has no text.`); return { ...item, text: node.text }; });
   const viewpointLabel = null;
@@ -107,7 +115,7 @@ async function executeAlignmentAudit(service, input, estimator, checkpoint = nul
     const size = JSON.stringify({ records: recordsText, passage_under_review: chunk.text }).length + JSON.stringify(questions).length;
     if (size > MAX_AUDIT_STATE_CHARS) throw new Error(`Audit state for ${chunk.id} is ${size} characters; the limit is ${MAX_AUDIT_STATE_CHARS}. Select fewer records or audit a smaller unit.`);
   }
-  const base = { schema: 'meaning-model-narrative-alignment-audit/v1', graphHash: input.graphHash, sourceSnapshotHash: rendered.source_snapshot_hash, projectionHash: rendered.projection_hash, rootId: input.rootId, accessScopes: input.accessScopes, units: units.map(({ id: unitId, textHash, words: count }) => ({ id: unitId, textHash, words: count })), records: records.map(({ id: recordId, textHash, evidenceCutoff }) => ({ id: recordId, textHash, evidenceCutoff })), withheld: input.withheld, questionCount: Object.keys(questions).length, chunk: input.chunk, knowledgeStateNodeIds: input.knowledgeStateNodeIds, unnarratedNodeIds: input.unnarratedNodeIds, threshold: FLAG_THRESHOLD, guidance: 'Passage-level contradiction and leak scores are the actionable signal; whole-unit scores arbitrate proposals, hypotheticals and reported speech, which score high at passage scope. Each passage contradiction flag carries the whole-unit score for the same record and an arbitration: upheld (at or above the threshold), cleared (more than 0.1 below it) or close; treat close as unresolved and check the passage against the record directly. Records phrased as transient knowledge states belong in withheld leak checks, not contradiction checks. Nothing here verifies meaning or literary quality.', semanticVerification: false, advisoryOnly: true, worldMutation: false, graphMutation: false };
+  const base = { schema: 'meaning-model-narrative-alignment-audit/v1', graphHash: input.graphHash, sourceSnapshotHash: rendered.source_snapshot_hash, projectionHash: rendered.projection_hash, rootId: input.rootId, accessScopes: input.accessScopes, units: units.map(({ id: unitId, textHash, words: count }) => ({ id: unitId, textHash, words: count })), records: records.map(({ id: recordId, textHash, evidenceCutoff }) => ({ id: recordId, textHash, evidenceCutoff })), withheld: input.withheld, questionCount: Object.keys(questions).length, chunk: input.chunk, knowledgeStateNodeIds: input.knowledgeStateNodeIds, unnarratedNodeIds: input.unnarratedNodeIds, threshold: FLAG_THRESHOLD, guidance: 'Passage-level contradiction and leak scores are the actionable signal; whole-unit scores arbitrate proposals, hypotheticals and reported speech, which score high at passage scope. Each passage contradiction flag carries the whole-unit score for the same record and an arbitration: upheld (at or above the threshold), cleared (more than 0.1 below it) or close; treat close as unresolved and check the passage against the record directly. Records phrased as transient knowledge states belong in withheld leak checks, not contradiction checks. Nothing here verifies meaning or literary quality.', semanticVerification: false, advisoryOnly: true, worldMutation: false, graphMutation: false, ...leftOut };
   if (!estimator) {
     return { ...base, evaluator: 'calling_llm', questions, chunks: chunks.map((chunk) => ({ id: chunk.id, text: chunk.text })), recordsText, results: null, instructions: 'No external estimator is configured (MEANING_MODEL_ESTIMATOR unset). Answer each question for each chunk yourself with a 0 to 1 truth value, then record flagged contradictions, leaks and omissions as an Understanding Node with exact citations.' };
   }
@@ -195,7 +203,7 @@ export async function recordAuditFindings(service, view, input, audit) {
   if (!Number.isSafeInteger(step) || step < 0) throw new Error('Recording requires a safe graph-revision clock.');
   const scopes = [...new Set(input.record.accessScopes.length ? input.record.accessScopes : input.accessScopes)].sort();
   const provenance = ['Meaning Model narrative alignment audit v1', `evaluator:${audit.evaluator}`, 'Derived diagnostic scores, not authored testimony and not verification.'];
-  const payload = { schema: 'meaning-model-narrative-alignment-audit-record/v1', graphHash: audit.graphHash, sourceSnapshotHash: audit.sourceSnapshotHash, projectionHash: audit.projectionHash, rootId: input.rootId, evaluator: audit.evaluator, threshold: audit.threshold, units: audit.units, records: audit.records, withheld: audit.withheld, knowledgeStateNodeIds: input.knowledgeStateNodeIds, unnarratedNodeIds: input.unnarratedNodeIds, flags: audit.results.flags, whole: audit.results.whole?.scores ?? null, passages: audit.results.passages.map((passage) => ({ id: passage.id, scores: passage.scores })), usage: audit.results.usage };
+  const payload = { schema: 'meaning-model-narrative-alignment-audit-record/v1', graphHash: audit.graphHash, sourceSnapshotHash: audit.sourceSnapshotHash, projectionHash: audit.projectionHash, rootId: input.rootId, evaluator: audit.evaluator, threshold: audit.threshold, units: audit.units, records: audit.records, ...(audit.recordsLeftOut ? { recordsLeftOut: audit.recordsLeftOut } : {}), withheld: audit.withheld, knowledgeStateNodeIds: input.knowledgeStateNodeIds, unnarratedNodeIds: input.unnarratedNodeIds, flags: audit.results.flags, whole: audit.results.whole?.scores ?? null, passages: audit.results.passages.map((passage) => ({ id: passage.id, scores: passage.scores })), usage: audit.results.usage };
   const common = { authority: { source: audit.evaluator, weight: 1 }, uncertainty: { kind: 'unknown' }, access_scopes: scopes, render: 'exclude', training: 'exclude', provenance };
   const node = { ...common, id: input.record.nodeId, node_type: 'alignment_audit', role: 'metadata', text: JSON.stringify(payload), epistemic_status: 'derived_diagnostic', evidence_type: 'estimate', holder: audit.evaluator, subject: input.rootId, value_time: step };
   const endpoint = (nodeId) => ({ kind: 'node', node_id: nodeId });

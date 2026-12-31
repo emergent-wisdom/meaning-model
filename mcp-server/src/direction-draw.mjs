@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto';
 import * as z from 'zod/v4';
 import { documentRootOf } from './alignment-audit.mjs';
-import { resolveAppendHead } from './graph-head.mjs';
+import { inTurn, resolveAppendHead } from './graph-head.mjs';
 import { modelLineageSteps } from './model-lineage.mjs';
 import { rebindNarrativeGraph } from './narrative-rebind.mjs';
 
@@ -61,15 +61,12 @@ function parseDraw(node) {
   try { return JSON.parse(node.text); } catch { return null; }
 }
 
-// Draws are recorded one at a time: two sent together would both be written after the same revision and split the graph.
-let recording = Promise.resolve();
-const oneAtATime = (work) => { const next = recording.then(work, work); recording = next.catch(() => {}); return next; };
 const sameCut = (a, b) => JSON.stringify([a.parent_event_id, a.conditioning ?? null, a.answers.map(({ key, weight }) => [key, weight])])
   === JSON.stringify([b.parent_event_id, b.conditioning ?? null, b.answers.map(({ key, weight }) => [key, weight])]);
 
 export async function drawDirection(service, raw) {
   const input = directionDrawSchema.parse(raw);
-  return input.record ? oneAtATime(() => draw(service, input)) : draw(service, input);
+  return input.record ? inTurn(service, input.record.graphHash, () => draw(service, input)) : draw(service, input);
 }
 
 async function draw(service, input) {

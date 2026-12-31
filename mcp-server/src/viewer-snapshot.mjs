@@ -1,4 +1,5 @@
 import { readWorldState } from './storytelling-world.mjs';
+import { textStart } from './paging.mjs';
 
 // The complete render remains the reader's manuscript. Document coordinates
 // require their own exact native render when unrelated Understanding roots exist.
@@ -43,7 +44,7 @@ export function declaredViewerLives(data, accessScopes = []) {
       }
       const name = typeof life.name === 'string' && life.name.trim() ? life.name.trim() : role;
       result.push({ role, modelHash: life.lifeModelHash, accessScopes: [...accessScopes],
-        title: `${role === 'author' ? 'Author' : 'Reader'} life · ${name}`.slice(0, 200) });
+        title: textStart(`${role === 'author' ? 'Author' : 'Reader'} life · ${name}`, 200) });
     }
   }
   return result;

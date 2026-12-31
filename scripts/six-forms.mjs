@@ -12,10 +12,10 @@
 //
 // Writes <out-dir>/six-forms.json (the store), <out-dir>/tool-redundancy.json (the few flags that say which of two
 // host spellings a record used) and <out-dir>/report.md. Exits 1 when the rebuild differs.
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { expandHistoryModels } from '../mcp-server/src/construction-files.mjs';
 import { historyHeadModelHash } from './history-head.mjs';
 
@@ -589,7 +589,8 @@ function report(source, result) {
     `Values held under "ext" (no slot in the grammar): ${Object.entries(counts.ext).map(([k, n]) => `${k} ${n}`).join('; ') || 'none'}`, ''].join('\n');
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? '').href) {
+// The real paths, so that the script also runs when it is started through a link.
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
   const [source, outdir] = process.argv.slice(2);
   if (!source || !outdir) { console.error('usage: node scripts/six-forms.mjs <file.construction.json | model.json> <out-dir>'); process.exit(2); }
   const result = roundTrip(headModel(JSON.parse(readFileSync(source, 'utf8'))));

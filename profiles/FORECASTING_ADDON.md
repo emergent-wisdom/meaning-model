@@ -40,7 +40,9 @@ settle it; scoring needs it, branching does not.
 To freeze the exact meaning of its probabilities, add one provenance entry beginning `meaning-model-forecast/v1 `,
 followed by JSON with `probabilities: true`, `cutoff`, `window: {start, end}`, `question`, `unit`, the Cut's exact
 `answers`, and `settledBy`. The question, unit and answers are copied from the issued Cut; later changes to them do
-not transfer its probabilities to another outcome.
+not transfer its probabilities to another outcome. The whole entry holds at most 1,024 bytes: where the outcomes are
+described at length, shorten the long meanings (or the question) in the entry to their first words, ending in `…`;
+those words are then what is frozen.
 
 A branch carries the forecast's probability for the cutoff and window the forecast was issued for. Without a stated
 cutoff and horizon, it carries the probabilities as guesses for the window you give when forking, marked

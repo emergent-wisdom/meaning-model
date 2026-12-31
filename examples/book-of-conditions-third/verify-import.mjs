@@ -98,7 +98,8 @@ export async function runImport(outputDirectory, binary = defaultEngine) {
   }
 }
 
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// The real paths, so that the script also runs when it is started through a link.
+if (process.argv[1] && fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
   const target = process.argv[2];
   assert(target, 'Give a fresh output directory, for example a new folder under your temporary directory.');
   const { receipt } = await runImport(target);

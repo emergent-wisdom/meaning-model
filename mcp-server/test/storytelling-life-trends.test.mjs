@@ -326,7 +326,19 @@ test('a life dossier whose cast the model follows nowhere over time returns the 
   const [leo] = result.development.missing;
   assert.equal(leo.characterId, 'Leo'); assert.equal(leo.call.tool, 'life_series_record');
   assert.equal(leo.call.arguments.readings.length, f.dossier.characters[0].phases.length - 1, 'one reading per phase');
-  assert.match(result.nextStep, /^First put the cast's development into the model: nothing about Leo is followed over time yet/u);
+  assert.match(result.nextStep, /^First put the cast's development into the model: nothing about Leo is followed over time yet as shares \(no question about them is read as shares at two dates; dated values are not counted here\), though this dossier traces it/u);
   assert.match(result.nextStep, /life_narrative_rebind.*life_story_model_depth_review/su, 'then the depth review, as before');
   assert.match(result.nextStep, /anticipation is unknown/u);
+});
+
+test('with more than six people to follow, the reply says who has no prepared call', async () => {
+  const f = fixture();
+  f.view.graph.source_snapshot.model_hash = 'f'.repeat(64);
+  const [leo] = f.dossier.characters;
+  const cast = ['Leo', 'Ada', 'Bo', 'Cy', 'Di', 'Ed', 'Fay', 'Gus'];
+  f.dossier.characters = cast.map((characterId) => ({ ...structuredClone(leo), characterId, name: `${characterId} Berg` }));
+  const result = await f.addon.storeLifeTrends({ graphHash, requestId: 'store-lives-eight', nodeId: 'eight-lives', accessScopes: [], dossier: f.dossier });
+  assert.deepEqual(result.development.missing.map((item) => item.characterId), cast.slice(0, 6));
+  assert.deepEqual(result.development.withoutCall, [{ characterId: 'Fay', name: 'Fay Berg' }, { characterId: 'Gus', name: 'Gus Berg' }]);
+  assert.match(result.nextStep, /development\.missing has a call for the first 6 of 8; Fay Berg and Gus Berg \(development\.withoutCall\) need one written the same way/u);
 });

@@ -18,7 +18,9 @@
 // author's life can be read here and the author is no referent of the bound model, nothing waits.
 import { MODEL_REFERENCE_SCHEMA } from './construction-record.mjs';
 
-const isNote = (node) => typeof node?.node_type === 'string' && node.node_type.startsWith('understanding.');
+// A note of life_understanding_record, or a reflection of life_story_author_record; its drafts, contexts and world records are none.
+const isNote = (node) => typeof node?.node_type === 'string' && (node.node_type.startsWith('understanding.')
+  || (node.node_type.startsWith('storytelling.') && node.role === 'externalized_reflection'));
 const isPassage = (node) => node?.node_type === 'document.passage';
 const referenceOf = (node) => {
   if (node?.node_type !== 'model_reference') return null;

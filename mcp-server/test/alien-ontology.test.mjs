@@ -50,6 +50,34 @@ test('merge re-points instances, partitions and relations; a partition left with
   assert.equal(restructured.relations.length, 0, 'a relation that would connect a concept to itself is dropped');
 });
 
+test('merge keeps a member a member, in whichever order its two classifications were recorded', () => {
+  const { state } = applyOperations(null, [concept('a'), concept('b'), assign('m1', 'a')], { step: 1 });
+  const alias = { subjectNodeId: 'm2', conceptId: 'a', relation: 'alias', fit: null, assignedAt: 1 };
+  const member = { subjectNodeId: 'm2', conceptId: 'b', relation: 'instance', fit: 'clear', assignedAt: 2 };
+  for (const recorded of [[alias, member], [member, alias]]) {
+    const { state: merged } = applyOperations({ ...state, instances: [...state.instances, ...recorded] }, [{ op: 'merge', keepConceptId: 'b', mergeConceptId: 'a' }], { step: 3 });
+    assert.deepEqual(merged.instances.map(({ subjectNodeId, conceptId, relation, fit }) => [subjectNodeId, conceptId, relation, fit]), [['m1', 'b', 'instance', null], ['m2', 'b', 'instance', 'clear']]);
+  }
+});
+
+test('merge folds relations that become the same one, and keeps those that say different things', () => {
+  const relation = (id, kind, sourceConceptId, targetConceptId, label = null) => ({ op: 'add_relation', relation: { id, kind, sourceConceptId, targetConceptId, label } });
+  const { state } = applyOperations(null, [concept('exchange'), concept('gift'), concept('present'), relation('r1', 'specialization', 'exchange', 'gift'), relation('r2', 'specialization', 'exchange', 'present')], { step: 1 });
+  const { state: merged } = applyOperations(state, [{ op: 'merge', keepConceptId: 'gift', mergeConceptId: 'present' }], { step: 2 });
+  assert.deepEqual(merged.relations.map((item) => [item.id, item.sourceConceptId, item.targetConceptId]), [['r1', 'exchange', 'gift']]);
+  const { state: labelled } = applyOperations(null, [concept('storage'), concept('gift'), concept('present'), relation('r3', 'analogy', 'gift', 'storage', 'both bind'), relation('r4', 'analogy', 'present', 'storage', 'both circulate')], { step: 1 });
+  assert.deepEqual(applyOperations(labelled, [{ op: 'merge', keepConceptId: 'gift', mergeConceptId: 'present' }], { step: 2 }).state.relations.map((item) => item.id), ['r3', 'r4']);
+});
+
+test('a relation that a merge has made double can still be named by a later operation of the same revision', () => {
+  const relation = (id, targetConceptId) => ({ op: 'add_relation', relation: { id, kind: 'specialization', sourceConceptId: 'exchange', targetConceptId, label: null } });
+  const { state } = applyOperations(null, [concept('exchange'), concept('gift'), concept('present'), relation('r1', 'gift'), relation('r2', 'present')], { step: 1 });
+  const merge = { op: 'merge', keepConceptId: 'gift', mergeConceptId: 'present' };
+  const left = (...after) => applyOperations(state, [merge, ...after], { step: 2 }).state.relations.map((item) => item.id);
+  assert.deepEqual([left(), left({ op: 'remove_relation', relationId: 'r2' }), left({ op: 'remove_relation', relationId: 'r1' })], [['r1'], ['r1'], ['r2']]);
+  assert.throws(() => left(relation('r3', 'gift')), /relation r3 repeats an existing specialization relation/u, 'a repeat added by hand is still refused');
+});
+
 test('split moves named instances into new children under a new partition', () => {
   const { state } = applyOperations(null, [concept('f'), assign('m1', 'f'), assign('m2', 'f'), assign('m3', 'f')], { step: 1 });
   const { state: split, createdConceptIds } = applyOperations(state, [{ op: 'split', conceptId: 'f', partitionId: 'f.by-signal', lens: 'by input signal', children: [

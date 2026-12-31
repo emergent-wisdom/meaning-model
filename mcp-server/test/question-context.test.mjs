@@ -4,6 +4,7 @@ import test from 'node:test';
 import { questionContext } from '../src/question-context.mjs';
 import { activeThoughtsForMoment, readNotes } from '../src/construction-record.mjs';
 import { questionModel } from '../src/model-questions.mjs';
+import { PREMISE_MARK } from '../src/model-lineage.mjs';
 
 const event = (id, start, end = start) => ({ id, interval: { start, end } });
 const anchor = (anchor_kind, anchor_id, path) => ({ kind: 'anchor', anchor_kind, anchor_id, path });
@@ -357,6 +358,19 @@ test('a process can be one part of a concept without being a narrower kind of th
   assert.equal(c.broaderKinds, undefined);
   assert.equal(read({ focus: { conceptId: 'housing' } }).explore.process.id, 'rent');
   assert.equal(read({ focus: { conceptId: 'food' } }).explore.process, undefined);
+});
+
+test('an answer that a hypothetical branch assumes is not the outcome of the forecast', () => {
+  const { model, read } = allocation();
+  const focus = { cutId: 'split' };
+  const settles = { kind: 'realizes_forecast', source_event_id: 'offer', target_event_id: 'later', forecast_answer: { cut_id: 'split', answer_key: 'food' } };
+  model.meaning_model.event_relations.push({ ...settles, id: 'premise', provenance: [PREMISE_MARK, 'assumed in branch food'] });
+  const { cut, ask } = read({ focus, at: 6 }).explore;
+  assert.equal(cut.outcome, undefined);
+  assert.deepEqual(cut.assumed, { eventId: 'later', answer: 'food', at: 6 });
+  assert.doesNotMatch(ask, /outcome/u);
+  model.meaning_model.event_relations.push({ ...settles, id: 'settled' });
+  assert.equal(read({ focus, at: 6 }).explore.cut.outcome.answer, 'food', 'an observed outcome is one');
 });
 
 test('a declared evidence cutoff and completion of an outcome both constrain a timed forecast read', () => {

@@ -94,6 +94,17 @@ test('150,000 dated values are listed, questioned and added to without overflowi
   assert.ok(recorded.modelHash && recorded.values, 'stored, with its report');
 });
 
+test('a call that brings 130,000 values itself returns the revision it made', async (t) => {
+  const { ok } = await connect(t);
+  const { model } = await example();
+  delete model.meaning_model;
+  const processId = model.processes[0].id;
+  const { modelHash } = await ok('life_model_register', { requestId: 'before', model });
+  const values = Array.from({ length: 26 }, (_, part) => ({ processId, points: Array.from({ length: 5_000 }, (_, i) => ({ time: part * 5_000 + i, value: 1_000_000, tag: 'source' })) }));
+  const recorded = await ok('life_values_record', { requestId: 'all-at-once', previousModelHash: modelHash, holder: 'modeler', values, reason: 'Readings loaded by a program.' });
+  assert.ok(recorded.modelHash && recorded.values, 'stored, with its report');
+});
+
 test('replay and export reach revision 0 of a history longer than 1,024 revisions', { timeout: 600_000 }, async (t) => {
   const directory = await scratch(t);
   const backend = new RustEngineProcess();

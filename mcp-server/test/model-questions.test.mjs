@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
-import { modelJumps, modelQuestions, personStateAt, standingQuestions, thinkInTheModelInstructions } from '../src/model-questions.mjs';
+import { SUFFICIENT_SCHEMA, modelJumps, modelQuestions, personStateAt, readOpenQuestions, readSufficientHere, standingQuestions, thinkInTheModelInstructions, momentRead } from '../src/model-questions.mjs';
 import { expandHistoryModels } from '../src/construction-files.mjs';
+import { routeJumps } from '../src/storytelling-world.mjs';
 import { withLives } from './storytelling-life-fixture.mjs';
 
 // Whole lives, optional interpretive lenses and drawn open choices belong to the storytelling profile adopted here.
@@ -59,6 +60,20 @@ test('person state recognizes both fulfilment and fulfillment outlook units', ()
     assert.deepEqual(latest.answers, [{ key: 'threatened', weight: 0.75 }, { key: 'assured', weight: 0.2 }, { key: 'remainder', weight: 0.05 }]);
     assert.ok(!state.latest.some((item) => item.cutId === 'cut.early'), 'the later outlook remains the current reading');
   }
+});
+
+test('a person\'s state names no process outside the reader\'s scopes, also where an answer of a Cut stands for one', async () => {
+  const model = lived();
+  model.processes = [...(model.processes ?? []), { id: 'leo.debt', access_scopes: ['author'] }, { id: 'leo.sleep', access_scopes: [] }];
+  const [assured, threatened] = model.meaning_model.normalized_cuts.find((item) => item.id === 'cut.late').answers;
+  const open = { kind: 'process', process_id: 'leo.sleep' }, hidden = { kind: 'process', process_id: 'leo.debt' };
+  assured.refers_to = open; threatened.refers_to = hidden;
+  const read = (accessScopes) => readOpenQuestions({ inspectModel: async () => ({ model }) }, { modelHash: 'a'.repeat(64), people: [{ id: 'leo', name: 'Leo' }], at: 25, accessScopes });
+  const answers = (result) => result.states[0].latest.find((item) => item.cutId === 'cut.late').answers;
+  const outside = await read([]);
+  assert.deepEqual(answers(outside), [{ key: 'threatened', weight: 0.75 }, { key: 'assured', weight: 0.2, refers_to: open }, { key: 'remainder', weight: 0.05 }], 'the answer keeps its share, without the link');
+  assert.doesNotMatch(JSON.stringify(outside), /leo\.debt/u);
+  assert.deepEqual(answers(await read(['author']))[0], { key: 'threatened', weight: 0.75, refers_to: hidden }, 'a reader with the scope sees what the model holds');
 });
 
 test('unrecognized wants expressed in descriptions or custom Cuts are an inspection question, not declared absent', () => {
@@ -424,6 +439,29 @@ test('the state at a moment reads the values recorded for it: the one held then 
   assert.deepEqual([at(10).recorded[0].held, at(10).recorded[0].next.at], [null, 20], 'before the first value only the next is known');
 });
 
+test('a level held on an Event that covers the moment is read at it, and a state held throughout the Event is what stands then', () => {
+  const model = lived();
+  const mm = model.meaning_model;
+  model.processes = [...(model.processes ?? []), { id: 'leo.home', value_type: { kind: 'category', variants: ['home', 'away'] }, initial_value: { kind: 'category', value: 'home' },
+    scale: { semantic_role: 'Where he lives', subject_referent_id: 'leo' } }];
+  model.value_series = [{ id: 'values.leo.home~claude', process_id: 'leo.home', holder: 'claude', points: [{ time: 5, state: 'home', tag: 'sketch' }, { time: 40, state: 'home', tag: 'sketch' }] }];
+  const away = { process_id: 'leo.home', holder: 'claude', level: 'throughout', state: 'away', tag: 'source', note: 'a year in Geneva' };
+  mm.events.push(event('ev.abroad', 26, 28, { boundary: 'His year abroad', levels: [away] }), event('ev.dreamt', 26, 28, { levels: [{ ...away, holder: 'leo', state: 'home' }] }));
+  mm.context_roots = [...(mm.context_roots ?? []), { event_id: 'ev.dreamt', kind: 'inner' }];
+  const at = (t) => personStateAt(model, 'leo', t).values.find((item) => item.processId === 'leo.home');
+  assert.deepEqual(at(27).levels, [{ holder: 'claude', level: 'throughout', state: 'away', tag: 'source', note: 'a year in Geneva', eventId: 'ev.abroad', event: 'His year abroad', from: 26, to: 28 }], 'of the world, not of what is only dreamt');
+  assert.deepEqual([at(27).recorded[0].held.at, at(27).recorded[0].next.at], [5, 40], 'the dated values stay beside it');
+  assert.doesNotMatch(at(27).recorded[0].atThisTime, /not recorded/u, 'the level answers for this time');
+  assert.deepEqual([at(28).levels, /^not recorded/u.test(at(28).recorded[0].atThisTime)], [undefined, true], 'an Event over [26, 28) is over by 28');
+  const stands = (t) => momentRead(model, { at: t, states: [personStateAt(model, 'leo', t)] }).people[0].stands;
+  assert.match(stands(27), /^home away throughout His year abroad \(26 to 28\), home by 40 /u);
+  assert.match(stands(28), /^home home since 5, home by 40 /u);
+  mm.events.find((item) => item.id === 'ev.abroad').levels = [{ ...away, holder: 'ada' }];
+  assert.match(at(27).recorded[0].atThisTime, /^not recorded/u, 'what another holds throughout says nothing of this account');
+  model.value_series = [];
+  assert.match(stands(27), /^home away throughout His year abroad/u, 'a process with no dated value stands too');
+});
+
 test('questions that do not go away: regularities as relations answer laws-missing, a tagged reading is an estimate, and the place question says how to decline', () => {
   const model = lived();
   const mm = model.meaning_model;
@@ -506,4 +544,76 @@ test('a number that changes while no Event moves it is asked about, with the cha
   // An Event that moves the process answers it.
   mm.events.push(event('ev.world.traced', 4, 5, { levels: [{ process_id: 'world.traced', level: 'after', value: 3 }] }));
   assert.equal(asked().find((item) => item.kind === 'process-unmoved'), undefined);
+});
+
+test('a note about one thin life leaves the question open for the others', () => {
+  const model = lived();
+  model.meaning_model.referents.push(...['bell', 'clock'].map((id) => ({ id, boundary: `The ${id}`, lifecycle_event_id: `${id}.life` })));
+  model.meaning_model.events.push(event('bell.life', 0, 40), event('clock.life', 5, 45));
+  const thin = (sufficient) => modelQuestions(model, { people: [{ id: 'leo', name: 'Leo' }], limit: 100, sufficient }).questions.find((item) => item.kind === 'life-thin');
+  assert.deepEqual(thin()?.referents, ['bell', 'clock']);
+  assert.deepEqual(thin({ covers: (item) => item.kind === 'life-thin' && item.referents.includes('bell') })?.referents, ['clock']);
+});
+
+test('a note about one of a person\'s processes with nothing in them leaves the question open for the others', () => {
+  const model = lived(); const people = [{ id: 'leo', name: 'Leo' }]; const life = (key) => `event.life.leo.is.${key}`;
+  model.processes = [{ id: 'leo.home', initial_value: { kind: 'scalar', value: 4 } }];
+  model.meaning_model.events.find((item) => item.id === life('place')).process_ids = ['leo.home'];
+  const note = (id, i) => ({ node: { id: `note.${i}`, node_type: 'understanding.note', text: JSON.stringify({ data: { schema: SUFFICIENT_SCHEMA, kind: 'process-empty', reason: 'Enough here.' } }) },
+    edge: { source: { kind: 'node', node_id: `note.${i}` }, target: { kind: 'anchor', anchor_kind: 'any', anchor_id: id }, relation: 'about' } });
+  const read = (...about) => { const notes = about.map(note); return modelQuestions(model, { people, limit: 100, sufficient: readSufficientHere({ nodes: notes.map(({ node }) => node), edges: notes.map(({ edge }) => edge) }) }); };
+  const empty = (open) => open.questions.find((item) => item.kind === 'process-empty');
+  const all = empty(read()); assert.ok(all.processes.includes('work') && all.processes.includes('place'));
+  // Noted by its Event, or by a number it holds.
+  const left = empty(read(life('work'), 'leo.home'));
+  assert.deepEqual(left.processes, all.processes.filter((key) => !['work', 'place'].includes(key)));
+  assert.deepEqual([Object.keys(left), /\bwork\b/u.test(left.question)], [Object.keys(all), false], 'the question keeps its form and names the others');
+  const answered = read(...all.processes.map((key) => (key === 'place' ? 'leo.home' : life(key))));
+  assert.deepEqual([empty(answered), answered.sufficientHere], [undefined, 1]);
+});
+
+// Leo's wanting, read over stretches of his life: [cut, start, end, the share of freedom], in the world or inside a root.
+const wanting = (model, readings, root = null) => {
+  const mm = model.meaning_model;
+  for (const [id, from, to, freedom] of readings) {
+    mm.events.push(event(`ev.${id}`, from, to, { participants: { subject: 'leo' } }));
+    if (root) mm.event_relations.push({ kind: 'contains', source_event_id: root, target_event_id: `ev.${id}`, evidence: 'supplied' });
+    mm.normalized_cuts.push(cut(`cut.${id}`, `ev.${id}`, 'What does Leo want most?', 'share of wanting', { freedom, peace: Number((1 - freedom).toFixed(2)) }));
+  }
+  return model;
+};
+const wantShifts = (model) => [...modelJumps(model, { limit: 100 }).jumps.filter((item) => item.kind === 'shift' && item.what.includes('want most')).map((item) => item.eventIds.map((id) => id.replace('ev.', 'cut.'))),
+  ...modelQuestions(model, { people: [{ id: 'leo', name: 'Leo' }], limit: 100 }).questions.filter((item) => item.kind === 'shift-uncaused' && item.question.includes('want most')).map((item) => item.cuts)];
+
+test('what a mother believes of Leo is an account of its own: no shift against his readings, and not his state', () => {
+  const model = wanting(lived(), [['one', 25, 35, 0.9], ['two', 35, 45, 0.9]]); const mm = model.meaning_model;
+  mm.events.push(event('inner.mother', 10, 60)); mm.context_roots = [...(mm.context_roots ?? []), { event_id: 'inner.mother', kind: 'inner', provenance: ['authored'] }];
+  wanting(model, [['belief.one', 30, 40, 0.1], ['belief.two', 40, 45, 0.1]], 'inner.mother');
+  assert.deepEqual(wantShifts(model), [], 'nothing moves in either account');
+  const wants = (t) => personStateAt(model, 'leo', t).latest.filter((item) => item.question.includes('want most')).map((item) => item.cutId);
+  assert.deepEqual(wants(41), ['cut.two']);
+  // Where the world holds no reading of the question yet, the belief is still what there is to read.
+  mm.normalized_cuts = mm.normalized_cuts.filter((item) => !['cut.one', 'cut.two'].includes(item.id));
+  assert.deepEqual(wants(41), ['cut.belief.two']);
+});
+
+test('an average is not compared with its own detail: readings shift against readings of the same level', () => {
+  assert.deepEqual(wantShifts(wanting(lived(), [['life', 10, 60, 0.7], ['quarrel', 20, 25, 0.1]])), []);
+  // The detail of two averages is one line, and so are the averages.
+  assert.deepEqual(wantShifts(wanting(lived(), [['a', 10, 30, 0.5], ['a.late', 20, 30, 0.9], ['b', 30, 50, 0.5], ['b.early', 30, 40, 0.1]])),
+    [['cut.a.late', 'cut.b.early'], ['cut.a.late', 'cut.b.early']]);
+});
+
+test('a route is held to no more for accounts and levels being read apart: what it rendered when they were one line still answers', () => {
+  const model = wanting(lived(), [['life', 10, 60, 0.9], ['quarrel', 20, 25, 0.1]]);
+  const unanswered = (eventId) => routeJumps(model, [{ id: 'part.1', eventIds: [eventId] }]).unanswered;
+  assert.ok(!modelJumps(model, { limit: 5 }).jumps.some((jump) => jump.eventIds.includes('ev.life')), 'the average against its detail is no jump');
+  assert.deepEqual([unanswered('ev.life'), unanswered('ev.late'), unanswered('event.elsewhere')], [false, false, true]);
+});
+
+test('the state at a moment is the reading that covers it, also when a finer one began later and has ended', () => {
+  const model = wanting(lived(), [['life', 10, 60, 0.7], ['quarrel', 20, 25, 0.1]]);
+  const wants = (t) => personStateAt(model, 'leo', t).latest.filter((item) => item.question.includes('want most')).map((item) => [item.cutId, item.covers]);
+  assert.deepEqual([wants(22), wants(45)], [[['cut.quarrel', true]], [['cut.life', true]]], 'inside the finer reading, and after it');
+  assert.deepEqual(wants(70), [['cut.quarrel', false]], 'where none covers the moment, the one that began last, as before');
 });

@@ -247,7 +247,7 @@ export function createJevProcessEstimator({ service, estimator = null }) {
         schema: 'meaning-model-process-estimation/v1', status: 'provider_not_configured', estimationRequestId: request.estimationRequestId,
         modelHash: request.modelHash, acceptedHeadHash: request.acceptedHeadHash, state, questions,
         coordinateQuestionKeys: Object.fromEntries(coordinateQuestions), worldMutationPerformed: false,
-        nextStep: 'Configure MEANING_MODEL_ESTIMATOR=typesafe and TYPESAFE_API_KEY, or answer these tasks and submit typed claims with life_estimation_response. No external request was sent.',
+        nextStep: 'Configure MEANING_MODEL_ESTIMATOR=typesafe and TYPESAFE_API_KEY, or answer these tasks and submit typed claims with life_estimation_response_submit. No external request was sent.',
       };
       let result = { answers: {}, usage: null, model: null };
       if (Object.keys(questions).length) {
@@ -299,7 +299,7 @@ export function createJevProcessEstimator({ service, estimator = null }) {
           estimationRequestId: request.estimationRequestId, modelHash: request.modelHash, acceptedHeadHash: request.acceptedHeadHash,
           provider, providerModel: result.model, usage: result.usage, mapped, declined, response: result, submission,
           worldMutationPerformed: false, providerResponseRetained: true,
-          nextStep: 'The exact provider output is retained in this receipt. Inspect the core rejection and, if appropriate, use life_estimation_response with these exact claims and explicit conflict acknowledgements. Replaying this request does not query Jev again.' };
+          nextStep: 'The exact provider output is retained in this receipt. Inspect the core rejection and, if appropriate, use life_estimation_response_submit with these exact claims and explicit conflict acknowledgements. Replaying this request does not query Jev again.' };
       }
       const bundle = { schema: 'meaning-model-process-estimation/v1', input, request, provider, providerModel: result.model, state, questions, response: result, mapped, proposal, outputScopes };
       if (JSON.stringify(bundle).length > 1_000_000) throw new Error(`Estimation proposal ${proposal.proposalId} was stored, but its provider bundle exceeds the recording limit. No world mutation occurred.`);
@@ -371,10 +371,13 @@ export async function recordJevProcessEstimation(service, raw) {
       for (const [index, output] of bundle.mapped.entries()) {
         const coordinate = bundle.request.coordinates.find((entry) => entry.id === output.coordinateId);
         const nodeId = `${stem}.coordinate.${index}`;
-        // Caller-supplied claims keep their own evidence type, holder, authority, cutoff and uncertainty.
+        // Every value keeps its claim's evidence type (a value for a later time is a forecast), holder, authority and
+        // uncertainty. Caller-supplied claims also keep their own cutoff and say whether they report or estimate.
+        const claim = fromExchange ? null : inspected.provisionalClaims.find((entry) => entry.coordinateId === output.coordinateId)?.claim;
         const own = fromExchange && output.evidenceType ? { evidence_type: output.evidenceType, holder: output.holder, authority: output.authority, uncertainty: output.uncertainty,
-          epistemic_status: ['observation', 'report'].includes(output.evidenceType) ? 'attributed_report' : 'attributed_estimate' } : {};
-        const cutoff = own.evidence_type ? output.claimEvidenceCutoff : bundle.request.evidenceCutoff;
+          epistemic_status: ['observation', 'report'].includes(output.evidenceType) ? 'attributed_report' : 'attributed_estimate' }
+          : claim ? { evidence_type: claim.evidence_type, holder: claim.holder, authority: claim.authority, uncertainty: claim.uncertainty } : {};
+        const cutoff = fromExchange && own.evidence_type ? output.claimEvidenceCutoff : bundle.request.evidenceCutoff;
         nodes.push({ ...common, ...own, id: nodeId, node_type: 'process_estimate', value_time: coordinate.targetTime ?? bundle.request.acceptedHeadTime, evidence_cutoff: cutoff,
           text: JSON.stringify({ ...output, reviewStatus: input.review.verdict, acceptedWorldValue: false, evidenceCutoff: cutoff, valueTime: coordinate.targetTime ?? bundle.request.acceptedHeadTime }) });
         link(stem, nodeId, 'contains', 'structural', index);

@@ -1,8 +1,36 @@
 # Meaning Model MCP server
 
+## Checking a saved model
+
+The local command reads one frozen UTF-8 JSON file, up to 480 MiB. It neither connects to a server nor opens a store. Use a model definition, a model export, or a v1 or v2 construction export. Keep the output private when the values or record ids are private.
+
+```sh
+meaning-model-mcp --check-model model.json --section=totals
+meaning-model-mcp --check-model history.json --section=starts --start=population
+meaning-model-mcp --check-model history.json --section=history --offset=0 --limit=30
+```
+
+For one stored definition, call `life_model_inspect` with the model's hash and `integrity: {}`. For a particular process use `integrity: {section: "starts", start: "population"}`. Pass `offset` and `limit` beside `integrity` and use the returned `nextOffset`. Request lookups and full definitions separately. The default is 30 findings, up to 200 per page. The summary and status counts cover all sections. The page and its total cover the selected section.
+
+| Section | What to look for |
+| --- | --- |
+| `starts` | Compare a marked copy with its original holder's exact dated value or state, tag and interval. The preview names up to eight direct links of each kind. It cannot infer an intentional override, recover a missing source or find references in prose. |
+| `totals` | Compare at least two same-unit parts on the same date for one holder. Missing parts, signed sums and membership views need care. The checker includes signed sums separately from the writing report. It reports interval membership and numerical tolerance separately. A gap of at most the arithmetic floor (1e-9) still counts as outside if it crosses a bound. Agreement alone says nothing about independent evidence. |
+| `lifetimes` | Distinguish a dated role from an undated role in a longer Event. An overlap, a shared endpoint or a reporting cutoff can leave participation undecided. |
+| `causes` | Identify a cause or constraint starting after its target ended and list attached assessments for review. |
+| `cuts` | Check weights, the remainder, conditioning and outcome references. Several forecasts can share one outcome. |
+| `references` | Check selected links between processes, life records, Events and cause assessments. |
+| `history` | Construction files only. Check the expanded bundle checksum and follow the ancestry of the model bound to the graph head. Flag disjoint intervals under one Event id and changes of question, parent, unit, answer meanings or weights for Cuts with a recorded forecast outcome. A move can be a legitimate correction. The optional start trace retains the first and last four changes when there are more than eight. |
+
+Use `all` for the whole report. A construction check can take several minutes because it verifies expanded history. For repeated queries on the same head, inspect a stored model or its single-definition export. The file hash identifies the bytes checked. A supplied model hash on a standalone export is a label. Only a native audit checks the seals in a store. The checker does not verify sources, prove a forecast was issued before its outcome or replace the engine's full validation.
+
+For example, the census and the mayor both enter 500. The census record supplied the starting value. A later correction by the mayor to 600 leaves the start at 500. A correction by the census to 510 can move the copy to 510. An independently chosen starting value stays independent when it differs from the original point. A matching number alone cannot reveal an override. A fully specified dated point replaces the earlier point at that date, so include its bounds and note when retaining them.
+
+Before correcting an older account, keep the original and a consistent backup. Check the holder, time, source, full revision history and dependent text. On an isolated copy, append a reviewed successor with the original parent hash. Compare complete records and renderings and reopen the original to verify rollback. A new simulation can start from the corrected version. Running worlds and earlier results keep their own history.
+
 ## Reviewing new evidence
 
-The third *Book of Conditions* was written on Meaning Model 0.20.0 (commit `3bf5095`). Version 0.25.0 can import its saved history and render the same manuscript. The later review features played no part in writing that Book.
+The third *Book of Conditions* was written on Meaning Model 0.20.0 (commit `3bf5095`). Version 0.26.0 can import its saved history and render the same manuscript. The later review features played no part in writing that Book.
 
 For a judgment, an interval spanning several events, or a change between two readings, `life_model_questions` can return an `evidenceHash`. After investigating, use `life_understanding_record` to store a note. Link it to the process or every named Cut using `about`. Set `data` to the following shape, copying `kind` and `evidenceHash` from the question.
 
@@ -37,7 +65,11 @@ checking changes and viewing the result. Add workflows with
 | Record agent or user memory | `memory` |
 | Import, export or replay a construction, check engine status or call `life_modeling_context` | `construction-archive` |
 | Use estimation tools or `life_world_model_build` | `estimation` |
+| Create a world, roll and compare candidates or read trajectories | `legacy-world` |
 | Explore branches of a forecast, use lenses or search for mechanisms | `forecasting`, `lenses`, `alien` respectively |
+
+`MEANING_MODEL_SURFACE=full` offers the tools of `construction-archive`, `estimation`
+and `legacy-world` together.
 
 Name an external add-on by the absolute path of its module, as in
 `MEANING_MODEL_ADDONS=storytelling,/absolute/path/my-addon.mjs`. The module
@@ -385,7 +417,7 @@ The model tools expose immutable typed profiles:
 - `life_model_register` validates and stores a complete revision-0 model, given
   inline (`model`) or in a local JSON file (`sourcePath`) for a model larger than
   one message holds (clients cap a message at about 10 MiB).
-- `life_model_inspect` returns a model summary and, when requested, its
+- `life_model_inspect` accepts [read-only integrity checks](#checking-a-saved-model). By default it returns a model summary and, when requested, its
   complete definition. Whatever fits in one result comes back whole. A
   definition that does not fit with its summary is written whole to a local
   file that `definitionFile` names, and a summary too large on its own lists the
@@ -396,7 +428,8 @@ The model tools expose immutable typed profiles:
   it; `text` searches every record by words, one line per match; `from` and `to`
   keep the records of a span of time; `collections` lists one kind of record;
   `series` reads a series of readings whole (question, answers, every reading
-  and the gaps), or lists them all when empty.
+  and the gaps, with withdrawn readings listed apart), or lists them all when
+  empty.
 - `life_model_export` writes a snapshot of one stored model revision, its
   complete definition, to a new local JSON file (never over an existing one). It
   first checks that the file's text validates to the model's hash, and writes
@@ -523,10 +556,11 @@ caller-supplied evidence about the layer needing repair.
 A model may opt in with a nested
 `meaning_model: { schema: "life-sim-rust-meaning-model/v1", ... }` block. Models
 without that block keep their existing representation and behavior. The block
-stores thirteen collections within the bounded nested layer: `concepts`,
+stores seventeen collections within the bounded nested layer: `concepts`,
 `abstract_relations`, `abstract_cuts`, `referents`, `encapsulation_cuts`,
-`events`, `event_relations`, `event_referent_bindings`, `physical_cuts`, and
-`realizations`, `normalized_cuts`, `context_roots`, and
+`events`, `event_relations`, `event_referent_bindings`, `physical_cuts`,
+`realizations`, `importance_scales`, `event_importance`, `cause_questions`,
+`cause_assessments`, `normalized_cuts`, `context_roots`, and
 `temporal_cut_recompositions`. The last three provide sibling-relative weights
 with explicit remainder, typed perspective roots, and opt-in duration-weighted
 recomposition contracts. Complete partitions must reproduce their parent Cut;
@@ -537,7 +571,9 @@ executable state-bearing process. None of those collections is a prerequisite
 for ordinary event/process modeling. Physical cuts distinguish parallel from
 sequential decomposition, and realization records retain the `define` versus
 `describe` purpose, role bindings, parameters, degree, uncertainty,
-  provenance, viewpoint, and optional authority. Events refer to the existing
+  provenance, viewpoint, and optional authority. Write a whole number beyond 2^53 in
+`parameters`, such as the id of a post, as text: numbers are read as 64-bit floats,
+and its last digits would change. Events refer to the existing
 process ids; their records add explicit boundaries, optional intervals,
 observation-process membership, participants, substrate, and region. Processes
 and laws remain the one physical execution substrate.
@@ -558,7 +594,7 @@ hashes when no event relations are supplied.
 returned by the Rust model store. It supports exact-id filtering and stable
 offset pagination because a `modelHash` names an immutable revision. A page is
 limited to 250 definitions and 512 KiB of encoded definition data; at most 256
-ids and 50,000 total Meaning Model records are accepted by this MCP control
+ids and 2,000,000 total Meaning Model records are accepted by this MCP control
 plane. The response reports whether the layer is enabled, per-collection
 counts, truncation, and the next offset. It preserves Rust-stored canonical
 collection order and the meaningful child-event order of sequential cuts.
@@ -662,7 +698,13 @@ proposals, reviews, and their raw values remain bounded process-local
 control-plane records until a returned forward plan is explicitly rolled and
 committed.
 
-The state-machine tools are:
+The state-machine tools are listed below. The default core has five of them:
+`life_narrative_edit`, `life_narrative_render`, `life_document_import`,
+`life_narrative_rebind` and `life_direction_draw`. The add-on `legacy-world`
+brings the world, view, graph, candidate and trajectory tools; `estimation`
+brings `life_narrative_alignment_audit`, `life_estimate_cut_shares` and
+`life_model_ingest`; `construction-archive` brings `life_engine_status` and the
+remaining narrative tools.
 
 - `life_engine_status`
 - `life_world_create`
@@ -738,8 +780,11 @@ queries. Scope filtering removes inaccessible processes and any law or edge
 that would expose them. As with `life_view_query`, supplied scopes are caller
 context rather than authentication, and “full” means full within that context.
 
-The seven `life_narrative_*` tools expose an optional graph-native artifact
-owned and persisted by the same Rust session. Register and revise accept a
+The `life_narrative_*` tools expose an optional graph-native artifact
+owned and persisted by the same Rust session. The default core has
+`life_narrative_edit`, `life_narrative_render`, `life_narrative_save` and
+`life_narrative_rebind`; `construction-archive` adds the others, and
+`estimation` adds `life_narrative_alignment_audit`. Register and revise accept a
 complete graph. `life_narrative_batch` accepts one or many additive roots,
 nodes, and edges and lets Rust construct the complete immutable successor. On
 a nonempty graph, every newly added node component must bridge in the same
@@ -766,7 +811,7 @@ Edits do not automatically reinterpret semantic links or update earlier
 reviews. Inspect changed meaning and evidence, render the new result, and
 refresh affected reviews after content or order changes. The receipt identifies
 changed records and affected reviews. Complete revision and additive batch
-tools remain available. See the
+tools come with `construction-archive`. See the
 [local graph editing contract](../docs/NARRATIVE_UNDERSTANDING_GRAPH.md#local-graph-editing)
 for operation fields and topology restrictions.
 
@@ -1222,11 +1267,13 @@ substance, or prove that every relevant fact was selected.
 The add-on introduces no required psychology, numerical story scores, or
 dependency on the experimental `story` compiler.
 
-With the variable unset, the default MCP surface is unchanged. The existing
-low-level narrative, writer, and revision-diagnostic tools remain available
-with or without the add-on. Shared record schemas and executable laws are
-unchanged, so company valuation processes, physical processes, and other
-domains retain their application-defined models.
+With the variable unset, the default MCP surface is unchanged. Of the low-level
+tools, `storytelling-pipeline` also brings `life_narrative_query`,
+`life_narrative_revise` and `life_story_revision_diagnose`.
+`life_narrative_register` and `life_narrative_batch` come with
+`construction-archive`, and the writer tools with `estimation`. Shared record
+schemas and executable laws are unchanged, so company valuation processes,
+physical processes, and other domains retain their application-defined models.
 
 Read the [storytelling add-on guide](../profiles/STORYTELLING_ADDON.md) for
 the workflow and client configuration. To enable it from a source checkout:

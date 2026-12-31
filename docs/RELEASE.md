@@ -12,7 +12,7 @@ Run the import test on a fresh store with the release candidate. It checks
 the stored revisions and the exact rendering. It does not repeat the writing
 or test the effect of later features on literary quality.
 
-Astra 6.3 at Persistent effort wrote the fourth Book in one turn using
+Astra 6.3 at Persistent effort wrote the fourth Book in one session using
 0.23.0-dev.0 at commit `4a25959`. Use `the-book-of-conditions-fourth.pdf`
 as the standalone novel in the paper archive. The second and third Books
 keep their existing filenames in the source distribution.

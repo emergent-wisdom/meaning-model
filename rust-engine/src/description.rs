@@ -99,7 +99,7 @@ pub fn machine_description() -> serde_json::Value {
             "abstract_relation": [
                 "specialization", "constrains", "analogy", "opposition", "other"
             ],
-            "event_relation": ["contains", "causes", "enables", "prevents", "constrains", "other"],
+            "event_relation": ["contains", "causes", "enables", "prevents", "constrains", "realizes_forecast", "about", "other"],
             "physical_cut": ["parallel", "sequential"]
         },
         "meaning_model": {
@@ -162,7 +162,7 @@ pub fn machine_description() -> serde_json::Value {
             "event_levels": "optional readings of processes over the event's interval (mean, total or throughout), by holder, with value or state, band, tag and note as on a value series point; a total is not held to the process's bounds; validated model data, not used by execution",
             "realization_role_targets": ["event (roles)", "referent (referent_roles)", "process (process_roles)"],
             "event_relation_semantics": {
-                "kinds": ["contains", "causes", "enables", "prevents", "constrains", "other"],
+                "kinds": ["contains", "causes", "enables", "prevents", "constrains", "realizes_forecast", "about", "other"],
                 "direction": "source_event_id_to_target_event_id",
                 "metadata": ["description", "uncertainty", "provenance", "authority"],
                 "execution": "validated static causal claim; does not schedule events or create a law"
@@ -171,7 +171,7 @@ pub fn machine_description() -> serde_json::Value {
             "execution": "validated static semantic layer; processes and laws remain the physical execution substrate",
             "genesis_refinement": "authored additions may replace only an untouched genesis world through its direct next model revision; every old process, edge, law, initial claim, and Meaning Model record is preserved exactly",
             "genesis_refinement_boundary": "not automatic discovery, adaptive runtime opening, or post-history migration",
-            "define_indexing": "define realizations require an abstract cut whose parent is the realized concept",
+            "define_indexing": "define realizations require an abstract cut whose parent is the realized concept, or, without one, degree 1 and a role-bound event that a normalized cut divides",
             "ordering": "abstract, encapsulation, and parallel children are unordered canonical sets; sequential child order is significant"
         },
         "lineage_operations": [

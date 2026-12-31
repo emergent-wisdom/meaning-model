@@ -12,7 +12,7 @@ const rootId = `story.understanding.${createHash('sha256').update('story').diges
 const scopes = ['author', 'editor'];
 const provenance = ['author-record ordering regression fixture'];
 
-async function setup(t, siblings) {
+async function setup(t, siblings, rootScopes = scopes) {
   const directory = await mkdtemp(join(tmpdir(), 'meaning-model-author-order-'));
   const service = new LifeSimulationService({ backend: RustEngineProcess.forTestFixture({
     command: resolveEngineBinary(), args: ['--ndjson'], env: { LIFE_SIM_STATE_FILE: join(directory, 'state.sqlite') },
@@ -27,7 +27,7 @@ async function setup(t, siblings) {
   const common = { render: 'exclude', training: 'exclude', access_scopes: scopes,
     authority: { source: 'fixture', weight: 1 }, epistemic_status: 'authored_proposal', evidence_type: 'creative_hypothesis', provenance };
   graph.roots.push(rootId);
-  graph.nodes.push({ ...common, id: rootId, node_type: 'understanding_process_root', role: 'metadata', subject: 'story',
+  graph.nodes.push({ ...common, id: rootId, node_type: 'understanding_process_root', role: 'metadata', subject: 'story', access_scopes: rootScopes,
     text: JSON.stringify({ clock: 'authoring_step' }) });
   for (const sibling of siblings) {
     graph.nodes.push({ ...common, id: sibling.id, node_type: sibling.type ?? 'storytelling.assessment', role: 'metadata',
@@ -99,4 +99,37 @@ test('a hidden inherited sibling collision is refused atomically without guessin
   const accepted = await storeAuthorRecord(service, record(graphHash, 'authorized'));
   assert.equal(placement(await read(accepted.graphHash), accepted.recordNodeId).order, 4);
   assert.equal(accepted.authoringStep, 0);
+});
+
+test('an author record about a record of another model is stored beside a reference that its scopes hide', async (t) => {
+  const { service, graphHash, read } = await setup(t, []);
+  const { model } = await service.inspectModel({ modelHash: (await read(graphHash)).graph.source.model_hash, includeDefinition: true });
+  const { modelHash } = await service.registerModel({ requestId: 'another-life', model: { ...model, id: 'another-life' } });
+  const about = [{ record: `process:${model.processes[0].id}`, modelHash }];
+  let head = { graphHash };
+  for (const [suffix, scope] of [['author', 'author'], ['editor', 'editor'], ['editor.again', 'editor']]) head = await storeAuthorRecord(service, { ...record(head.graphHash, suffix, [scope]), about });
+  const view = await read(head.graphHash);
+  const about0 = (suffix) => view.edges.find((edge) => edge.id === `note.${suffix}.about.0`).target.node_id;
+  assert.deepEqual(view.nodes.filter((node) => node.node_type === 'model_reference').map((node) => [node.id, node.access_scopes]).sort(),
+    [[about0('author'), ['author']], [about0('editor'), ['editor']]].sort());
+  assert.equal(about0('editor.again'), about0('editor'), 'a later record of that audience uses the reference it has');
+});
+
+test('a second audience keeps its author records of a story under a root of its own', async (t) => {
+  const { service, graphHash, read } = await setup(t, [{ id: 'private.assessment', order: 3, scopes: ['author'] }], ['author']);
+  let head = { graphHash }; const under = {};
+  for (const [suffix, scope] of [['one', 'editor'], ['two', 'editor'], ['three', 'author']]) { head = await storeAuthorRecord(service, record(head.graphHash, suffix, [scope])); under[suffix] = head.understandingRootId; }
+  assert.notEqual(under.one, rootId); assert.deepEqual([under.two, under.three], [under.one, rootId]);
+  const view = await read(head.graphHash);
+  for (const [suffix, id] of Object.entries(under)) {
+    assert.equal(placement(view, `note.${suffix}`).source.node_id, id);
+    assert.equal(JSON.parse(view.nodes.find((node) => node.id === `note.${suffix}`).text).authoringClock.rootId, id, 'the record names the root it is under');
+  }
+  const { access_scopes: own, subject } = view.nodes.find((node) => node.id === under.one); assert.deepEqual([own, subject], [['editor'], 'story']);
+  // Who sees both roots adds to the one whose audience can see what the record links; with nothing linked, to the first.
+  for (const [suffix, target, id] of [['four', 'note.one', under.one], ['five', 'note.three', rootId], ['six', null, rootId]]) {
+    head = await storeAuthorRecord(service, { ...record(head.graphHash, suffix, ['author', 'editor']), ...(target ? { links: [{ relation: 'refines', targetNodeId: target }] } : {}) });
+    assert.equal(head.understandingRootId, id, suffix);
+  }
+  await assert.rejects(storeAuthorRecord(service, { ...record(head.graphHash, 'seven', ['author', 'editor']), links: [{ relation: 'refines', targetNodeId: 'note.one' }, { relation: 'refines', targetNodeId: 'note.three' }] }), /common explicit access scope/u);
 });

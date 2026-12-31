@@ -422,6 +422,81 @@ fn audit_store_validates_every_revision_again_and_reseals_what_is_missing() {
 }
 
 #[test]
+fn the_command_line_audit_reports_a_file_as_it_is() {
+    let path = state_path("large-store-audit-as-it-is");
+    let built = build_store(&path, 6, 2);
+    let audit = |arguments: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_life-sim-engine"))
+            .arg("--audit")
+            .args(arguments)
+            .arg("--state-file")
+            .arg(&path)
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    };
+    let seals = || -> i64 {
+        Connection::open(&path)
+            .unwrap()
+            .query_row("SELECT count(*) FROM revision_seals", [], |row| row.get(0))
+            .unwrap()
+    };
+
+    // A missing seal is reported and left missing, unless a reseal is asked for.
+    let sealed = seals();
+    Connection::open(&path)
+        .unwrap()
+        .execute(
+            "DELETE FROM revision_seals WHERE object_hash = ?1",
+            [&built.models[2].0],
+        )
+        .unwrap();
+    let (verified, printed, _) = audit(&[]);
+    assert!(verified);
+    let printed: Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(printed["result"]["seals"]["missing"], 1);
+    assert_eq!(printed["result"]["resealed"], 0);
+    assert_eq!(seals(), sealed - 1);
+    let (_, printed, _) = audit(&["--reseal"]);
+    let printed: Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(printed["result"]["resealed"], 1);
+    assert_eq!(seals(), sealed);
+
+    // A changed row, which an ordinary open refuses with the advice to run the audit, is what the audit names.
+    let connection = Connection::open(&path).unwrap();
+    let json: Vec<u8> = connection
+        .query_row(
+            "SELECT definition_json FROM models WHERE model_hash = ?1",
+            [&built.models[3].0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let changed = String::from_utf8(json)
+        .unwrap()
+        .replacen("revision 3", "revision 9", 1);
+    connection
+        .execute(
+            "UPDATE models SET definition_json = ?1 WHERE model_hash = ?2",
+            rusqlite::params![changed.into_bytes(), built.models[3].0],
+        )
+        .unwrap();
+    drop(connection);
+    let refused = MachineSession::with_state_file(&path).unwrap_err();
+    assert!(refused.to_string().contains("Run audit_store"), "{refused}");
+    let (verified, printed, complaint) = audit(&[]);
+    assert!(!verified);
+    let printed: Value = serde_json::from_str(&printed).unwrap_or_else(|_| panic!("{complaint}"));
+    let message = printed["error"]["message"].as_str().unwrap();
+    assert!(!message.contains("Run audit_store"), "{message}");
+    assert!(message.contains(&built.models[3].0), "{message}");
+    remove_store(&path);
+}
+
+#[test]
 fn lineage_and_heads_are_read_from_headers() {
     let path = state_path("large-store-lineage");
     let built = build_store(&path, 10, 1);

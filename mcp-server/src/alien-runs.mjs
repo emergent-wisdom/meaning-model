@@ -6,6 +6,7 @@ import * as z from 'zod/v4';
 import { ISOLATION } from './alien-search.mjs';
 import { RustEngineProcess } from './rust-engine-process.mjs';
 import { LifeSimulationService } from './service.mjs';
+import { textStart } from './paging.mjs';
 
 export const MODEL_SCHEMA = 'life-sim-rust-model/v1';
 const QUERY_SCHEMA = 'life-sim-rust-model-query/v1';
@@ -86,7 +87,7 @@ const modelIdFor = (nodeId, suffix = '') => `alien-${nodeId}${suffix}`.replace(/
 
 export function worldDefinition(worldModel, worldNodeId, reason) {
   return { schema: MODEL_SCHEMA, id: modelIdFor(worldNodeId), time_unit: worldModel.timeUnit,
-    revision: { number: 0, reason: reason.slice(0, 2_000), provenance: ['Meaning Model alien add-on: world model'] },
+    revision: { number: 0, reason: textStart(reason, 2_000), provenance: ['Meaning Model alien add-on: world model'] },
     processes: worldModel.processes, laws: worldModel.laws };
 }
 
@@ -216,7 +217,8 @@ export async function runModel(service, { definition, observables, plan, seed, r
       .catch((error) => { throw explainRunError(error); });
     const view = await service.getCandidate(await service.getWorld(worldId), rolled.candidateId);
     const path = view.candidate.path?.samples ?? [];
-    samples.push(...(index === 0 ? path : path.slice(1)));
+    // One by one: a roll can hold more samples than a call takes arguments.
+    for (const sample of index === 0 ? path : path.slice(1)) samples.push(sample);
     await service.acceptCandidate({ worldId, candidateId: rolled.candidateId, requestId: `${requestPrefix}.accept.${index}`, expectedParentHash: rolled.parentHash });
     time += deltaTime;
   }
@@ -241,6 +243,24 @@ export function eventTimes(samples, processId, after = 0) {
   return times;
 }
 
+// How many events a counter counted: it rises by one at each, so a step in which it rose by two held two of them. A rise
+// that is no whole number is not a counter's, and stands for one event.
+function countEvents(samples, processId, after) {
+  let count = 0; let last = null;
+  for (const sample of samples) {
+    const current = value(sample, processId);
+    if (current === null) continue;
+    const rise = last === null ? 0 : current - last;
+    if (rise >= 0.5 && sample.time >= after) count += rise > 1 && Math.abs(rise - Math.round(rise)) < 1e-6 ? Math.round(rise) : 1;
+    last = current;
+  }
+  return count;
+}
+
+// Found one by one: a fine step over a long horizon records more samples than one call takes as arguments.
+const smallest = (values) => values.reduce((least, item) => Math.min(least, item));
+const largest = (values) => values.reduce((most, item) => Math.max(most, item));
+
 // A compact account of a run for each observable: its range and mean, and the events it counted.
 export function summarise(samples, observables) {
   return observables.map((processId) => {
@@ -248,7 +268,7 @@ export function summarise(samples, observables) {
     const events = eventTimes(samples, processId);
     const intervals = events.slice(1).map((time, index) => time - events[index]);
     return { process: processId, first: round(values[0] ?? null), last: round(values.at(-1) ?? null),
-      min: round(values.length ? Math.min(...values) : null), max: round(values.length ? Math.max(...values) : null),
+      min: round(values.length ? smallest(values) : null), max: round(values.length ? largest(values) : null),
       mean: round(values.length ? values.reduce((total, item) => total + item, 0) / values.length : null),
       events: events.length, meanInterval: round(intervals.length ? intervals.reduce((total, item) => total + item, 0) / intervals.length : null),
       firstEvents: events.slice(0, RUN_LIMITS.events).map(round) };
@@ -266,7 +286,7 @@ export function measureValue(samples, measure) {
     }
     return total ? round(together / total) : null;
   }
-  if (measure.kind === 'eventCount') return eventTimes(samples, measure.process, measure.after).length;
+  if (measure.kind === 'eventCount') return countEvents(samples, measure.process, measure.after);
   if (measure.kind === 'meanInterval') {
     const times = eventTimes(samples, measure.process, measure.after);
     return times.length > 1 ? round((times.at(-1) - times[0]) / (times.length - 1)) : null;
@@ -274,8 +294,8 @@ export function measureValue(samples, measure) {
   const values = kept.map((sample) => value(sample, measure.process)).filter((item) => item !== null);
   if (!values.length) return null;
   if (measure.kind === 'final') return round(values.at(-1));
-  if (measure.kind === 'peak') return round(Math.max(...values));
-  if (measure.kind === 'minimum') return round(Math.min(...values));
+  if (measure.kind === 'peak') return round(largest(values));
+  if (measure.kind === 'minimum') return round(smallest(values));
   return round(values.reduce((total, item) => total + item, 0) / values.length);
 }
 
@@ -323,7 +343,7 @@ export function expressionText(expression) {
 const COMPARISON = { greater_than: '>', greater_or_equal: '≥', less_than: '<', less_or_equal: '≤' };
 function lawText(law) {
   const op = law.operator ?? {};
-  const flags = [law.activation === 'gated' ? 'gated: runs only once activated' : null, law.enabled === false ? 'switched off' : null].filter(Boolean);
+  const flags = [law.activation === 'gated' ? 'gated: runs only in a step that activates it' : null, law.enabled === false ? 'switched off' : null].filter(Boolean);
   const tail = flags.length ? ` [${flags.join('; ')}]` : '';
   if (op.role === 'evolution') return `- ${law.id}: ${op.target} changes at the rate ${expressionText(op.derivative)}${tail}`;
   if (op.role === 'relation') return `- ${law.id}: ${op.target} = ${expressionText(op.value)}${tail}`;

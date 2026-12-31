@@ -2,7 +2,8 @@
 // turns up through, what it highlights and why, and the way to the reader's own settings or back to the model's view.
 // The address says which view it follows (see view-settings.js); this card reads it and keeps it current.
 import { currentView, everythingLevel, levelCount, sameSettings, viewAddress } from './view-settings.js';
-import { isCalendarTime } from './temporal-layout.js';
+import { isCalendarTime, calendarYearOf, yearName } from './temporal-layout.js';
+import { sentenceEnd } from './common.js';
 
 // The settings the view opened with, as the viewer first wrote them: a reader who changes any of them has adjusted the
 // model's view, and the address says so.
@@ -20,13 +21,13 @@ export function noteAddress(location = globalThis.location, history = globalThis
 
 const clip = (text, n) => { const s = String(text ?? '').replace(/\s+/gu, ' ').trim(); return s.length > n ? `${s.slice(0, n - 1)}…` : s; };
 // A moment's name is its first sentence, when that is short enough to read at a glance.
-const firstSentence = (text, n) => { const s = String(text ?? '').replace(/\s+/gu, ' ').trim(), end = s.search(/[.!?](\s|$)/u); return clip(end > 0 && end < n ? s.slice(0, end) : s, n); };
+const firstSentence = (text, n) => { const s = String(text ?? '').replace(/\s+/gu, ' ').trim(), end = sentenceEnd(s); return clip(end > 0 && end < n ? s.slice(0, end) : s, n); };
 // What a highlight names, in the reader's words: a note's title, a moment's name, a reading's question and when, and a
 // link as the one moving the other.
 export function highlightName(data, target) {
   if (target.nodeId) { const node = (data.graph?.nodes ?? []).find((item) => item.id === target.nodeId); return clip(node?.title || node?.text || target.nodeId, 90); }
   const [kind, ...rest] = String(target.record).split(':'), id = rest.join(':');
-  const calendar = isCalendarTime(data.timeUnit), when = (t) => (Number.isFinite(t) ? (calendar ? String(Math.floor(t)) : t.toFixed(1)) : '');
+  const calendar = isCalendarTime(data.timeUnit), when = (t) => (Number.isFinite(t) ? (calendar ? yearName(calendarYearOf(t, data.timeUnit)) : t.toFixed(1)) : '');
   const reading = (cut) => `${clip(cut.question, 64)}${when(cut.t) ? `, ${when(cut.t)}` : ''}`;
   const name = (eventId, n) => {
     const event = (data.events ?? []).find((item) => item.id === eventId); if (event) return firstSentence(event.label, n);

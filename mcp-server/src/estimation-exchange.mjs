@@ -291,10 +291,17 @@ export function validateEstimationRequestInput({
   }
 }
 
-function claimConflicts(existing, incoming, incomingValueTime) {
+// The engine stores a reading's time as a step's number times its length, which can lie a rounding step beside the time
+// written out (0.30000000000000004 for 0.3); this is the tolerance it allows there.
+function sameTime(left, right) {
+  return left === right || (Number.isFinite(left) && Number.isFinite(right) &&
+    Math.abs(left - right) <= Number.EPSILON * 16 * Math.max(Math.abs(left), Math.abs(right), 1));
+}
+
+function claimConflicts(existing, incoming, incomingValueTime, same = (left, right) => left === right) {
   const existingValueTime = existing.value_time ?? existing.evidence_cutoff;
   return existing.subject === incoming.subject &&
-    existingValueTime === incomingValueTime &&
+    same(existingValueTime, incomingValueTime) &&
     canonicalJson(existing.value) !== canonicalJson(incoming.value);
 }
 
@@ -602,12 +609,12 @@ export function validateEstimationResponseInput({
       existingClaims
         .filter((existing) =>
           STRONG_EVIDENCE_TYPES.has(existing.evidence_type) &&
-          claimConflicts(existing, entry.claim, entry.valueTime))
+          claimConflicts(existing, entry.claim, entry.valueTime, sameTime))
         .map((existing) => ({
           coordinateId: entry.coordinateId,
           acceptedClaimId: existing.id,
           acceptedEvidenceType: existing.evidence_type,
-          acknowledged: true,
+          acknowledged: (entry.acknowledgedClaimIds ?? []).includes(existing.id),
           overwritePerformed: false,
         }))),
   };
@@ -617,12 +624,14 @@ export function validateEstimationResponseInput({
  * Compile reviewed provider output into the exact Rust observation fragment.
  * This is deliberately a plan only: it never calls Rust and cannot advance a
  * world. Current/past values remain blocked because the Rust transition field
- * accepts only positive forward offsets from its frozen parent.
+ * accepts only positive forward offsets from its frozen parent, and so do values
+ * further ahead than the longest roll (maximumDeltaTime) reaches.
  */
 export function buildObservationMaterializationPlan({
   request,
   provisionalClaims,
   baseModel,
+  maximumDeltaTime = Infinity,
 }) {
   const observed = provisionalClaims.filter(({ outputMode }) => outputMode === 'observed');
   if (observed.length === 0) return { status: 'not_requested' };
@@ -633,7 +642,9 @@ export function buildObservationMaterializationPlan({
 
   for (const entry of observed) {
     const process = processById.get(entry.claim.subject);
-    const offset = entry.valueTime - request.acceptedHeadTime;
+    // A rounding error past the longest roll, as from 2.02 to 32.02, is the end of that roll.
+    const ahead = entry.valueTime - request.acceptedHeadTime;
+    const offset = ahead > maximumDeltaTime && ahead <= maximumDeltaTime + 1e-9 ? maximumDeltaTime : ahead;
     if (!(offset > 0)) {
       blockedOutputs.push({
         coordinateId: entry.coordinateId,
@@ -645,6 +656,17 @@ export function buildObservationMaterializationPlan({
           offset === 0
             ? 'Rust observations cannot replace the frozen parent at offset zero.'
             : 'Rust observations cannot append historical values before the frozen parent.',
+      });
+      continue;
+    }
+    if (offset > maximumDeltaTime) {
+      blockedOutputs.push({
+        coordinateId: entry.coordinateId,
+        processId: entry.claim.subject,
+        valueTime: entry.valueTime,
+        acceptedHeadTime: request.acceptedHeadTime,
+        offset,
+        reason: `This value lies ${offset} time units ahead of the accepted head, and one roll covers at most ${maximumDeltaTime}. Roll and accept the time before it first, then make a new estimation request from the head reached.`,
       });
       continue;
     }
@@ -694,7 +716,7 @@ export function buildObservationMaterializationPlan({
   if (blockedOutputs.length > 0) {
     return {
       ...common,
-      status: 'blocked_current_or_historical_values',
+      status: blockedOutputs.every(({ offset }) => offset > 0) ? 'blocked_beyond_one_roll' : 'blocked_current_or_historical_values',
       materializableObservationCount: observations.length,
       blockedOutputs,
       queryFragment: null,

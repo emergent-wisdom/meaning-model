@@ -130,6 +130,21 @@ test('narrative anchors resolve both endpoints, model hash, exact answer paths a
   assert.ok(graph.nodes.find((node) => node.kind === 'unresolved_anchor').reason.includes('path'));
 });
 
+test('a note about a dated value is linked to the process the value belongs to', () => {
+  const about = (name, series, path) => ({ id: name, source: nodeEndpoint('note'), target: endpoint('value_series', series, path), family: 'semantic', relation: 'about' });
+  const graph = buildModelGraph({ model: { processes: [{ id: 'town.fish' }],
+    value_series: [{ id: 'values.town.fish~d41c', process_id: 'town.fish', points: [{ time: 1825, value: 85 }, { time: 1850, value: 110 }] }] },
+  graph: { nodes: [{ id: 'note', text: 'The catch of 1850' }], edges: [about('dated', 'values.town.fish~d41c', '/points/1'), about('series', 'values.town.fish~d41c'),
+    about('no-point', 'values.town.fish~d41c', '/points/7'), about('no-series', 'values.town.salt~77b1', '/points/0')] } });
+  const link = (name) => links(graph, 'narrative_edge').find((value) => value.record.id === name), reason = (name) => graph.nodes.find((node) => node.id === link(name).target).reason;
+  assert.equal(link('dated').target, id('process', 'town.fish'));
+  assert.equal(link('dated').targetPath, '/points/1', 'which value it is stays on the link');
+  assert.equal(link('series').target, id('process', 'town.fish'));
+  assert.equal(graph.counts.unresolved, 2);
+  assert.equal(reason('no-point'), 'Anchor path is absent from the referenced record.');
+  assert.equal(reason('no-series'), 'Referenced record is absent from this snapshot.');
+});
+
 test('withdrawn records and superseding references are retained, and annotation IDs never become edges', () => {
   const model = { meaning_model: { concepts: [{ id: 'old', withdrawn: { reason: 'revised', superseded_by: ['new'] } }, { id: 'new' }],
     events: [event('event', { participants: { subject: 'not-a-reference' }, region: 'old', substrate: 'new', provenance: ['new'] })] } };

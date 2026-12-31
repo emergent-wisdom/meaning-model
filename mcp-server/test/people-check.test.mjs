@@ -251,3 +251,16 @@ test('the report names a tool only where the surface offers it', (t) => {
   delete process.env.MEANING_MODEL_SURFACE; process.env.MEANING_MODEL_ADDONS = 'construction-archive';
   assert.match(coverageReport(m).next[1], /\(or compile person_scaffold with life_profile_compile\)/u, 'the add-on that holds the tool brings its name back');
 });
+
+test('a surname that is also the name of a slow process says nothing about the processes of that person', () => {
+  const named = (name) => {
+    const m = complete(model());
+    m.meaning_model.referents[0].boundary = `${name}, a tailor`;
+    m.processes = m.processes.filter((process) => process.id !== 'ada.place');
+    m.value_series = m.value_series.filter((series) => series.process_id !== 'ada.place');
+    for (const process of m.processes) process.scale.label = `${name}: ${process.id.split('.').at(-1).replace('_', ' ')}`;
+    return peopleCheck(m, indexModel(m), tracksFor(m)).incomplete.map(({ name: _, ...gaps }) => gaps);
+  };
+  assert.deepEqual(named('Francis Place'), named('Francis Hall'));
+  assert.deepEqual(named('Place')[0].missingSlow, ['place']);
+});

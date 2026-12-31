@@ -2,6 +2,8 @@
 // is described here in short: what it does, what it requires and refuses, and where its complete instructions are. The
 // complete text is served unchanged as a guide that life_modeling_read opens, so nothing it requires is lost; the
 // delivery tests hold every description to the limit and every guide to the full text.
+import { ADDON_TOOL_GROUPS, surfaceModes } from './addon-config.mjs';
+
 export const DESCRIPTION_LIMIT = 2_048;
 
 export const toolGuideUri = (name) => (name === 'life_understanding_record' ? 'life-sim://guide/construction-record' : `life-sim://tool/${name}`);
@@ -46,6 +48,28 @@ export function openingOf(description, room) {
   return opening.trim() || description.slice(0, room);
 }
 
+// A guide is the same text on every surface, so it can name tools that this server runs without. One line then says
+// which add-on holds them, and what there is here for the same purpose.
+const insteadHere = {
+  life_construction_replay: 'To take up earlier thoughts without a replay, use life_understanding_read with mode "reenter".',
+  life_narrative_batch: 'To link a passage to the thought behind it, use inspiredBy in life_passage_write.',
+};
+function absentTools(text) {
+  const { surface, has } = surfaceModes();
+  if (surface === 'full') return '';
+  const absent = [...new Set(text.match(/\blife_[a-z_]+\b/gu) ?? [])].filter((tool) => !has(tool))
+    .map((tool) => ({ tool, addon: Object.keys(ADDON_TOOL_GROUPS).find((addon) => ADDON_TOOL_GROUPS[addon].has(tool)) })).filter(({ addon }) => addon);
+  if (!absent.length) return '';
+  const byAddon = [...new Set(absent.map(({ addon }) => addon))].map((addon) => `${absent.filter((item) => item.addon === addon).map(({ tool }) => tool).join(', ')} (add-on ${addon})`);
+  return [`Not on this server, though named below: ${byAddon.join('; ')}.`, ...absent.map(({ tool }) => insteadHere[tool]).filter(Boolean)].join(' ');
+}
+
+// A long starting prompt is the same text on every surface as well: the line comes first.
+export function withAbsentTools(text) {
+  const absent = absentTools(text);
+  return absent ? `${absent}\n\n${text}` : text;
+}
+
 // The description a client is given, and the guide that holds the complete text when the description is too long.
 export function describeTool(name, description, { ours = true } = {}) {
   const full = String(description ?? '');
@@ -56,7 +80,7 @@ export function describeTool(name, description, { ours = true } = {}) {
     uri: toolGuideUri(name), id: name === 'life_understanding_record' ? 'construction-record' : `tool-${name}`, category: 'tool',
     title: name === 'life_understanding_record' ? 'The construction record, and the complete instructions of life_understanding_record' : `The complete instructions of ${name}`,
     description: `The complete description of ${name}, which clients that keep only 2,048 characters of a description cut short.`,
-    load: async () => `# ${name}\n\n${full}\n`,
+    load: async () => { const absent = absentTools(full); return `# ${name}\n\n${absent ? `${absent}\n\n` : ''}${full}\n`; },
   };
   return { description: short + tail, guide };
 }

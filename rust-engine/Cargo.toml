@@ -1,6 +1,6 @@
 [package]
 name = "life-sim-engine"
-version = "0.25.0"
+version = "0.26.0"
 edition = "2021"
 license = "MIT"
 description = "Meaning Model construction, revision, persistence, and optional numerical simulation"
@@ -15,7 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
-serde_json = { version = "1.0", features = ["float_roundtrip"] }
+serde_json = { version = "1.0", features = ["float_roundtrip", "unbounded_depth"] }
 sha2 = "0.10"
 rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
 # Persistent sorted maps: each stored narrative revision shares its unchanged records with its parent.

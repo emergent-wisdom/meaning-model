@@ -47,6 +47,7 @@
 // Followed over time means values at two or more dates, or levels in two or more Events. A reason to add nothing
 // (keepWhole, not_modeled) settles its question and is no addition. Nothing is counted but whether an addition
 // exists: no depth, no number of processes, no share. When the checklist asks nothing, nothing waits.
+import { AREA_PREFIX } from './areas.mjs';
 import { breadthAnswers } from './breadth.mjs';
 import { carvesOf } from './carve-index.mjs';
 import { revisionHeader } from './model-lineage.mjs';
@@ -72,7 +73,7 @@ const modelOf = (node) => {
 // one revision that would take it past that begin the next. Gives the models the two newest stretches began against,
 // as hashes (null where the text has no such stretch), the revision number of the newest of them, the words the
 // newest stretch holds, and the revision the newest passages of all were written against. A passage that names no
-// model revision is not counted.
+// model revision is not counted, and neither is the old text that a split or a merge keeps out of the render.
 export async function textStretches(service, definition) {
   const numbers = new Map();
   const numberOf = async (hash) => {
@@ -81,7 +82,7 @@ export async function textStretches(service, definition) {
   };
   const written = new Map();
   for (const node of definition?.nodes ?? []) {
-    if (!isPassage(node)) continue;
+    if (!isPassage(node) || node.render === 'exclude') continue;
     const hash = modelOf(node);
     if (!hash) continue;
     const number = await numberOf(hash);
@@ -159,8 +160,9 @@ function additions(model) {
     }
   }
   for (const person of wholeLives(model)) found.set(`life:${person.id}`, { kind: 'tree', division: true, life: true, text: `${person.name}, given the least a life needs` });
+  // An answer to the breadth check, for the process it names. An area of the review is waited for on its own (areas.mjs).
   for (const answer of breadthAnswers(model).values()) {
-    if (answer.answer !== 'modeled' || !answer.followedBy || !processes.has(answer.followedBy) || !followed(answer.followedBy)) continue;
+    if (answer.answer !== 'modeled' || answer.candidate.startsWith(AREA_PREFIX) || !answer.followedBy || !processes.has(answer.followedBy) || !followed(answer.followedBy)) continue;
     found.set(`answer:${answer.candidate}:${answer.followedBy}`, { kind: 'tree', process: answer.followedBy, text: `${label(answer.followedBy)}, opened in answer to ${answer.candidate}` });
   }
   const weighed = new Set((mm.cause_assessments ?? []).filter((item) => !item.withdrawn).map((item) => item.question_id));

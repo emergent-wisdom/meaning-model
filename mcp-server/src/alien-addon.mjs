@@ -11,6 +11,8 @@ import { diagnoseSearch, mechanismCondition, ontologyGaps } from './alien-diagno
 import { runEstimatorRequest } from './estimator-receipts.mjs';
 import { expandTexInputs, serveReadableResource } from './modeling-guidance.mjs';
 import { PURE_AXES, PURE_STATUSES, cardsFor, checkVerification, levelOf, probeAt, pureResult } from './alien-verify.mjs';
+import { textStart } from './paging.mjs';
+import { withAbsentTools } from './tool-guides.mjs';
 
 const RESOURCE_URI = 'life-sim://addon/alien';
 const RECORD_SCHEMA_URI = `${RESOURCE_URI}/record-schema/{kind}`;
@@ -224,6 +226,9 @@ const reviseSchema = z.object({
   isolation: z.object({ curator: isolation }).strict().default({ curator: 'same_context' }),
 }).strict();
 
+// An import records a library's regimes and the classification of all its worlds as one revision, however many they are.
+const importedRegimesSchema = reviseSchema.extend({ operations: z.array(operationSchema) });
+
 const readSchema = z.object({ graphHash: hash, searchRootId: id, accessScopes: scopes }).strict();
 const atlasSchema = readSchema.extend({ includeWorldTexts: z.boolean().default(false) }).strict();
 const checkSchema = readSchema.extend({
@@ -262,7 +267,8 @@ const librarySchema = z.object({
   source: z.object({ searchRootId: id, graphHash: hash, provenance: z.string().max(400) }).strict(),
   worlds: z.array(libraryWorld).min(1).max(200),
   regimes: z.object({ concepts: z.array(z.json()).max(500), partitions: z.array(z.json()).max(500), relations: z.array(z.json()).max(2_000) }).strict(),
-  excluded: z.array(z.object({ worldNodeId: id, reason: prose(400) }).strict()).max(200).default([]),
+  // The export names every target term a world's task gave away, so a reason is as long as those terms together.
+  excluded: z.array(z.object({ worldNodeId: id, reason: prose(20_000) }).strict()).max(200).default([]),
   bundleHash: hash,
 }).strict();
 const importSchema = z.object({
@@ -586,7 +592,7 @@ export class AlienAddon {
         if (item.binding.kind !== 'model') continue;
         const resolved = resolveModelRef(model, item.binding.ref);
         if (resolved.anchorKind) anchors.push({ relation: 'maps_role', anchorKind: resolved.anchorKind, anchorId: resolved.recordId,
-          explanation: `Role ${item.roleId}: ${item.binding.how}`.slice(0, 8_000) });
+          explanation: textStart(`Role ${item.roleId}: ${item.binding.how}`, 8_000) });
       }
       data.families = search.ontologyState('mechanisms').instances.filter((item) => item.subjectNodeId === mechanism.nodeId).map((item) => item.conceptId);
       links.push({ relation: 'transfers', targetNodeId: mechanism.nodeId });
@@ -658,7 +664,11 @@ export class AlienAddon {
   }
 
   async reviseOntology(raw) {
-    const input = reviseSchema.parse(raw);
+    return this.applyOntologyRevision(reviseSchema.parse(raw));
+  }
+
+  // An import also brings aliases, which a curator records with the verdict equivalent, one subject a revision.
+  async applyOntologyRevision(input, { aliases = [] } = {}) {
     const search = await readSearch(this.service, input);
     const worlds = input.ontology === 'worlds';
     const decision = input.decision;
@@ -675,6 +685,7 @@ export class AlienAddon {
     const previous = normalizeOntology(head?.data.state);
     const { state, createdConceptIds } = applyOperations(previous, input.operations, { step: search.step,
       subjectExists: (nodeId) => search.records.some((record) => record.nodeId === nodeId && record.kind === subjectKind) });
+    for (const alias of aliases) state.instances.push({ ...alias, relation: 'alias', assignedAt: search.step });
     const verdict = decision.verdict;
     const noun = worlds ? 'regime' : input.ontology === 'outcomes' ? 'outcome class' : 'family';
     if (verdict === 'restructure_only') {
@@ -778,7 +789,7 @@ export class AlienAddon {
     const operatorPhrase = worlds ? 'primary causal operator of the world' : ontology === 'outcomes' ? 'primary claimed outcome' : 'primary causal operator';
     const previous = normalizeOntology(revision.data.previousRevisionNodeId ? search.record(revision.data.previousRevisionNodeId, 'ontology_revision').data.state : null);
     const after = normalizeOntology(revision.data.state);
-    const describe = (concept) => `${concept.label}. ${ontology === 'outcomes' ? 'Outcome' : 'Operator'}: ${concept.operator.slice(0, 700)}${concept.boundary ? ` Boundary: ${concept.boundary.slice(0, 500)}` : ''}`;
+    const describe = (concept) => `${concept.label}. ${ontology === 'outcomes' ? 'Outcome' : 'Operator'}: ${textStart(concept.operator, 700)}${concept.boundary ? ` Boundary: ${textStart(concept.boundary, 500)}` : ''}`;
     const candidates = previous.concepts.filter((concept) => concept.status === 'active');
     const subject = search.record(decision.subjectNodeId, worlds ? 'world' : 'mechanism');
     const subjectText = worlds
@@ -944,12 +955,14 @@ export class AlienAddon {
     if (input.includeRegimes && library.regimes.concepts.length) {
       if (search.heads.worlds) warnings.push('This search already has a regime ontology, so the library\'s regimes were not imported; classify the imported worlds with world_curator tasks.');
       else {
-        const assignments = chosen.flatMap((world) => world.regimes.filter((item) => item.relation === 'instance').map((item) => ({ op: 'assign_instance', subjectNodeId: `${input.nodeIdPrefix}.${world.sourceNodeId}`, conceptId: item.conceptId, fit: item.fit })));
-        const revised = await this.reviseOntology({ graphHash: stored.graphHash, requestId: `${input.requestId}.regimes`, nodeId: `${input.nodeIdPrefix}.regimes.${bundleHash.slice(0, 12)}`,
+        const classified = (relation) => chosen.flatMap((world) => world.regimes.filter((item) => item.relation === relation)
+          .map((item) => ({ subjectNodeId: `${input.nodeIdPrefix}.${world.sourceNodeId}`, conceptId: item.conceptId, fit: item.fit })));
+        const assignments = classified('instance').map((item) => ({ op: 'assign_instance', ...item }));
+        const revised = await this.applyOntologyRevision(importedRegimesSchema.parse({ graphHash: stored.graphHash, requestId: `${input.requestId}.regimes`, nodeId: `${input.nodeIdPrefix}.regimes.${bundleHash.slice(0, 12)}`,
           searchRootId: input.searchRootId, authorId: input.authorId, accessScopes: input.accessScopes, ontology: 'worlds', expectedHeadNodeId: null,
           decision: { verdict: 'restructure_only', rationale: `Imported the regime ontology of world library ${bundleHash} (search ${library.source.searchRootId}) with the imported worlds' classification; its curators' isolation is recorded with the source search.` },
           operations: [...library.regimes.concepts.map((concept) => ({ op: 'add_concept', concept })), ...library.regimes.partitions.map((partition) => ({ op: 'add_partition', partition })),
-            ...library.regimes.relations.map((relation) => ({ op: 'add_relation', relation })), ...assignments], isolation: { curator: 'imported' } });
+            ...library.regimes.relations.map((relation) => ({ op: 'add_relation', relation })), ...assignments], isolation: { curator: 'imported' } }), { aliases: classified('alias') });
         stored = { ...stored, graphHash: revised.graphHash, previousGraphHash: stored.previousGraphHash };
         regimesImported = true;
       }
@@ -989,7 +1002,7 @@ export class AlienAddon {
       if (worldModel) lines.push(...worldModelLines(search, worldModel), '');
       if (input.includeWorldTexts) lines.push(world.data.text, '');
       for (const solution of solutions) lines.push(`Solve (${solution.nodeId}, solver isolation ${solution.data.isolation.solver}${solution.data.runIds?.length ? `, runs cited: ${solution.data.runIds.join(', ')}` : ''}):`, '',
-        input.includeWorldTexts ? solution.data.text : `${solution.data.text.slice(0, 600)}${solution.data.text.length > 600 ? '...' : ''}`, '');
+        input.includeWorldTexts ? solution.data.text : `${textStart(solution.data.text, 600)}${solution.data.text.length > 600 ? '...' : ''}`, '');
     }
     lines.push('## Mechanisms', '');
     for (const mechanism of search.mechanisms) {
@@ -1104,7 +1117,7 @@ export function registerAlienAddon(server, service, { estimator = null } = {}) {
     title: 'Search for mechanisms through invented worlds',
     description: 'Read the operational guide, settle the problem, the target model and the human role, then build target-blind worlds, solve and compile them, curate the mechanisms and outcomes found, commission the next world or explorer into the gaps, transfer promising mechanisms onto the target model, and verify them with PURE.',
     argsSchema: z.object({}),
-  }, async () => ({ messages: [{ role: 'user', content: { type: 'text', text: `${thinkInTheModelInstructions}\n\n${constructionRecordInstructions}\n\nRead ${RESOURCE_URI} and follow the returned role task instructions. Then settle with the user: the problem statement and any context; the target model the ideas should land in (build it with the general modeling workflow if none exists); terms that would disclose the target; how many worlds to try; and who curates, the user or you under delegation. Record the problem with life_alien_search_start.\n\n${alienInstructions}` } }] }));
+  }, async () => ({ messages: [{ role: 'user', content: { type: 'text', text: withAbsentTools(`${thinkInTheModelInstructions}\n\n${constructionRecordInstructions}\n\nRead ${RESOURCE_URI} and follow the returned role task instructions. Then settle with the user: the problem statement and any context; the target model the ideas should land in (build it with the general modeling workflow if none exists); terms that would disclose the target; how many worlds to try; and who curates, the user or you under delegation. Record the problem with life_alien_search_start.\n\n${alienInstructions}`) } }] }));
   for (const [name, method, schema, description, readOnly, idempotent] of [
     ['life_alien_search_start', 'startSearch', searchStartSchema,
       'Start an alien search: record the problem as an author-scoped record and create a search root, either in a new graph bound to the target model or in an existing graph. Returns the derived target terms that builder tasks are checked against. worldModelling: on (default) writes every world as a model the engine runs, and the solver sets the problem in it before solving; off keeps worlds as text.', false, false],

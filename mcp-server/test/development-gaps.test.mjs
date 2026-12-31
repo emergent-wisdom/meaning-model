@@ -36,6 +36,19 @@ test('a dossier character whose development the model does not follow gets a pre
   assert.ok(args.readings.every((reading) => reading.tag === 'invented'));
 });
 
+test('the series calls prepared for different people never share a series id', () => {
+  const ids = (cast) => {
+    const dossier = lifeTrendsDossier(); const [leo] = dossier.characters;
+    dossier.characters = cast.map((characterId) => ({ ...structuredClone(leo), characterId, name: characterId }));
+    return developmentFromDossier(dossier, base()).map((item) => item.call.arguments.series.id);
+  };
+  const long = 'person.the-youngest-daughter-of-the-old-ferryman';
+  const made = ids(['анна', 'борис', 'märta', 'm-rta', `${long}-at-the-bridge`, `${long}-at-the-ford`]);
+  assert.equal(new Set(made).size, 6, made.join(', '));
+  assert.ok(made.every((id) => /^[a-z0-9][a-z0-9_-]{0,79}$/u.test(id)), 'each is an id life_series_record takes');
+  assert.deepEqual(ids(['referent.ada', 'Leo']), ['referent-ada-agency', 'leo-agency'], 'an id that loses nothing stays as it was');
+});
+
 test('a character already followed over time is not asked again, and unplaceable phase times say so', () => {
   assert.equal(followedSubjects(followLeo(withLives(base(), ['Leo']))).has('Leo'), true);
   assert.deepEqual(developmentFromDossier(lifeTrendsDossier(), followLeo(withLives(base(), ['Leo']))), []);
@@ -55,6 +68,21 @@ test('a person with nothing followed over time is asked about it, with the quest
   assert.match(changeQuestions, /over the relevant later timescales/u);
   const followed = modelQuestions(followLeo(withLives(base(), ['Leo'])), { people, limit: 200 }).questions.filter((item) => item.kind === 'development-missing');
   assert.equal(followed.length, 0, 'two dated readings of one question about him answer it');
+});
+
+test('the question about a person\'s development says what it looked at, so it is true of someone with dated values too', () => {
+  const model = withLives(base(), ['Leo']);
+  model.processes.push({ id: 'Leo.trust', value_type: { kind: 'scalar', bounds: { minimum: 0, maximum: 1 } }, scale: { semantic_role: 'how far he trusts', subject_referent_id: 'Leo' } });
+  model.value_series = [{ id: 'v.trust', process_id: 'Leo.trust', holder: 'modeler', points: [{ time: -30, value: 0.7, tag: 'sketch' }, { time: -10, value: 0.2, tag: 'sketch' }] }];
+  const [asked] = modelQuestions(model, { people: [{ id: 'Leo', name: 'Leo', principal: true }], limit: 200 }).questions.filter((item) => item.kind === 'development-missing');
+  assert.match(asked.question, /^Nothing about Leo is followed over time as shares \(dated values do not count\)\. Which of their processes/u);
+  assert.equal(asked.tool, 'life_series_record', 'what it asks for stays');
+  assert.ok(asked.question.indexOf('holds steady.') < 340, 'a short reply, cut at 420 characters, still says how to record it where three people share the question');
+  // The same for someone known by their inner perspective alone.
+  model.meaning_model.events.push({ id: 'Leo.inner', boundary: 'What Leo holds', interval: null, participants: { subject: 'Leo' } });
+  model.meaning_model.context_roots = [...(model.meaning_model.context_roots ?? []), { event_id: 'Leo.inner', kind: 'inner' }];
+  const [inner] = modelQuestions(model, { people: [], limit: 200 }).questions.filter((item) => item.kind === 'development-missing');
+  assert.match(inner.question, /is followed over time as shares \(dated values do not count\)\./u);
 });
 
 test('someone the model gives a mind is asked about their development, though built without the person template', () => {

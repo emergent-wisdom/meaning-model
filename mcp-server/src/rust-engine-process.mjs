@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { accessSync, constants, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { stringifyJson } from './exact-json.mjs';
+import { stringifyJson, wellFormedJson } from './exact-json.mjs';
 
 const COMMAND_SCHEMA = 'life-sim-rust-command/v1';
 const RESPONSE_SCHEMA = 'life-sim-rust-response/v1';
@@ -177,6 +177,7 @@ export class RustEngineProcess {
     const { LIFE_SIM_STATE_FILE: _stateFile, ...withoutStateFile } = process.env;
     const heartbeat = heartbeatIntervalMs > 0 ? { LIFE_SIM_HEARTBEAT_MS: String(heartbeatIntervalMs) } : {};
     this.childEnvironment = { ...(stateless ? withoutStateFile : process.env), ...heartbeat, ...(testFixture?.env ?? {}) };
+    this.stateless = stateless;
     this.testFixture = testFixture !== null;
     this.timeoutMs = timeoutMs;
     this.timeouts = { ...DEFAULT_TIMEOUTS_MS, ...timeouts };
@@ -326,7 +327,8 @@ export class RustEngineProcess {
     };
     let encoded;
     try {
-      encoded = `${stringifyJson(command)}\n`;
+      // The engine cannot read a line that holds half of a character, nor tell whose request it was.
+      encoded = `${wellFormedJson(stringifyJson(command))}\n`;
     } catch (cause) {
       return Promise.reject(errorWithCause(`Could not encode Rust command: ${cause.message}`, cause));
     }
@@ -574,23 +576,30 @@ export class RustEngineProcess {
   }
 
   // Once the engine beats, a pending call fails when the beats stop: the engine has stopped (killed, frozen, or
-  // swapped out entirely), not merely slowed down.
+  // swapped out entirely), not merely slowed down. Only time in which this process ran counts: after the computer slept
+  // the watch can wake before the engine's next beat, or before the beats that came meanwhile are read.
   #watchHeartbeat() {
     if (this.heartbeatWatch || !(this.heartbeatSilenceMs > 0)) return;
+    const interval = Math.min(5_000, Math.max(10, Math.floor(this.heartbeatSilenceMs / 4)));
+    let looked = Date.now();
     this.heartbeatWatch = setInterval(() => {
+      const now = Date.now();
+      const paused = now - looked - interval;
+      looked = now;
+      if (paused > interval && this.heartbeat) this.heartbeat.at = Math.min(now, this.heartbeat.at + paused);
       if (this.failure || this.closed) {
         clearInterval(this.heartbeatWatch);
         return;
       }
       if (!this.pending.size || !this.heartbeat) return;
-      const silent = Date.now() - this.heartbeat.at;
+      const silent = now - this.heartbeat.at;
       if (silent < this.heartbeatSilenceMs) return;
       const [first] = this.pending.values();
       this.#fail(new Error(
         `Life Simulation Rust process stopped answering: no heartbeat for ${silent} ms while ${first.operation} ran. ` +
-        `Its last beat said ${this.#describeBeat()}. The process was stopped; restart the server to reopen the store.`,
+        `Its last beat said ${this.#describeBeat()}. The process was stopped.`,
       ));
-    }, Math.min(5_000, Math.max(10, Math.floor(this.heartbeatSilenceMs / 4))));
+    }, interval);
     this.heartbeatWatch.unref?.();
   }
 
@@ -612,9 +621,21 @@ export class RustEngineProcess {
         : '; its progress count did not move during the call, so it may be stuck.');
   }
 
+  // The server starts its engine once, so the failure that ends it is the answer to every later call too: it says what
+  // to do, and what became of the stored work. A stateless engine serves one run, and the server's own goes on.
+  #afterTheEnd() {
+    if (this.stateless) return '';
+    const work = this.description === null ? ''
+      : this.status().persistenceConfigured ? ' What was stored stays in the state file.'
+        : ' No state file was set (LIFE_SIM_STATE_FILE), so what was recorded since the server started is gone.';
+    return ` Every call fails until the server is restarted.${work}`;
+  }
+
   #fail(cause) {
     if (this.failure || this.closed) return;
     this.failure = cause;
+    const after = this.#afterTheEnd();
+    if (after) cause.message = `${/[.!?]$/u.test(cause.message) ? cause.message : `${cause.message}.`}${after}`;
     for (const [requestId, pending] of this.pending.entries()) {
       clearTimeout(pending.timer);
       const rejection =

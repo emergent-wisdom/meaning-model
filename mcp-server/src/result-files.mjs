@@ -21,6 +21,10 @@ export function resultFilesDirectory(environment = process.env) {
   return store ? resolve(`${store}.results`) : join(tmpdir(), 'meaning-model-results');
 }
 
+// Why a file could not be written, for a result that is given without it: what was stored is stored all the same, so a
+// full disk or a folder without permission must not turn its reply into an error.
+export const notSavedToFile = (what, error) => `${what} could not be saved to a file (${String(error?.message ?? error).slice(0, 300)}).`;
+
 // Writes the value as JSON text (the exact JSON the result would have carried) and returns where it is.
 export function writeResultFile(value, environment = process.env) {
   const text = stringifyJson(value, null, 2);

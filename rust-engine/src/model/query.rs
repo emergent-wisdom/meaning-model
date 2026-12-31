@@ -20,7 +20,8 @@ use crate::model::compile::{
     validate_uncertainty, CompiledModel,
 };
 use crate::model::definition::{
-    ClaimAuthority, ClaimUncertainty, EvidenceType, ProcessUpdateMode, ProcessValue, StateEffect,
+    ClaimAuthority, ClaimUncertainty, EffectMode, EvidenceType, ProcessUpdateMode, ProcessValue,
+    StateEffect,
 };
 use crate::model::randomness::random_schedule_hash;
 use crate::model::MODEL_QUERY_SCHEMA;
@@ -182,6 +183,79 @@ pub(super) fn transition_identity(
     ))
 }
 
+/// How far a time written as a decimal may lie from the step boundary it names. A boundary is computed as a step's
+/// number times its length, which can round to just beside the same time written out.
+fn boundary_tolerance(delta_time: f64, offset: f64) -> f64 {
+    f64::EPSILON * 16.0 * delta_time.abs().max(offset.abs()).max(1.0)
+}
+
+/// The step in which a roll applies an intervention with this offset: the first whose end is not before it.
+fn step_of(offset: f64, actual_step: f64) -> u64 {
+    let nearest = (offset / actual_step).round();
+    let step = if nearest * actual_step < offset {
+        nearest + 1.0
+    } else {
+        nearest
+    };
+    step.max(1.0) as u64
+}
+
+/// The query with each intervention that is written at a step's own time on that step's boundary, where rounding puts the
+/// boundary just before it. Without this the intervention waits for the next step, and at the end of the roll, where
+/// there is none, it is lost. With `only_lost`, only those at the end are moved.
+///
+/// One step takes one `set` on a process and refuses a second, so a `set` is not moved into a step that another one on
+/// the same process is written in.
+pub(crate) fn aligned(query: &ModelTransitionSpec, only_lost: bool) -> ModelTransitionSpec {
+    let step_count = (query.delta_time / query.step_size).ceil();
+    let actual_step = query.delta_time / step_count;
+    let mut aligned = query.clone();
+    let mut in_time: Vec<&mut TimedIntervention> = aligned.interventions.iter_mut().collect();
+    in_time.sort_by(|left, right| left.offset.total_cmp(&right.offset));
+    let mut taken = BTreeSet::new();
+    for intervention in in_time {
+        let offset = intervention.offset;
+        let boundary = (offset / actual_step).round() * actual_step;
+        let just_after = boundary > 0.0
+            && boundary < offset
+            && offset - boundary <= boundary_tolerance(query.delta_time, offset);
+        let lost = step_of(offset, actual_step) as f64 > step_count;
+        let sets =
+            intervention.application.is_none() && intervention.effect.mode == EffectMode::Set;
+        let place = |time| {
+            (
+                intervention.effect.target.clone(),
+                step_of(time, actual_step),
+            )
+        };
+        if just_after && (lost || !only_lost) && !(sets && taken.contains(&place(boundary))) {
+            intervention.offset = boundary;
+        } else if sets {
+            taken.insert(place(offset));
+        }
+    }
+    aligned
+}
+
+/// The query with each intervention that `aligned` has moved back where it was written: the short decimal just after the
+/// boundary it lies on. One whose own offset is that decimal was never moved, and stays.
+pub(crate) fn as_written(query: &ModelTransitionSpec) -> ModelTransitionSpec {
+    let step_count = (query.delta_time / query.step_size).ceil();
+    let actual_step = query.delta_time / step_count;
+    let mut written = query.clone();
+    for intervention in &mut written.interventions {
+        let offset = intervention.offset;
+        let decimal: f64 = format!("{offset:.11e}").parse().unwrap_or(offset);
+        if decimal > offset
+            && decimal - offset <= boundary_tolerance(query.delta_time, decimal)
+            && step_of(decimal, actual_step) > step_of(offset, actual_step)
+        {
+            intervention.offset = decimal;
+        }
+    }
+    written
+}
+
 fn normalize_observation_boundaries(
     query: &mut ModelTransitionSpec,
     step_count: usize,
@@ -191,13 +265,7 @@ fn normalize_observation_boundaries(
     for observation in &mut query.observations {
         let raw_step = observation.offset / actual_step;
         let rounded = raw_step.round();
-        let tolerance = f64::EPSILON
-            * 16.0
-            * query
-                .delta_time
-                .abs()
-                .max(observation.offset.abs())
-                .max(1.0);
+        let tolerance = boundary_tolerance(query.delta_time, observation.offset);
         if !rounded.is_finite()
             || rounded < 1.0
             || rounded > step_count as f64
@@ -313,6 +381,9 @@ fn validate_query(model: &CompiledModel, query: &mut ModelTransitionSpec) -> Eng
         }
         validate_effect(&intervention.effect, &model.processes, &intervention.id)?;
     }
+    // An observation is kept at its step's boundary, and the last one can round to just above `delta_time`.
+    let step_count = (query.delta_time / query.step_size).ceil();
+    let last_boundary = step_count * (query.delta_time / step_count);
     let mut observation_ids = BTreeSet::new();
     for observation in &query.observations {
         finite(
@@ -328,7 +399,7 @@ fn validate_query(model: &CompiledModel, query: &mut ModelTransitionSpec) -> Eng
                 observation.id
             )));
         }
-        if observation.offset <= 0.0 || observation.offset > query.delta_time {
+        if observation.offset <= 0.0 || observation.offset > query.delta_time.max(last_boundary) {
             return Err(error(format!(
                 "observation {} offset must satisfy 0 < offset <= delta_time",
                 observation.id

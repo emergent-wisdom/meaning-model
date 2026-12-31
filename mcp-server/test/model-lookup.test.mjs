@@ -115,6 +115,32 @@ test('a record is looked up by id, by words, by time or by kind, and a series is
   assert.match(read.holds.lookUp[0], /^To look something up, ask for the part you need: life_model_inspect returns exact records by ids/u);
 });
 
+test('a series is read by its current readings, and the withdrawn ones are listed apart', async (t) => {
+  const { ok } = await connect(t);
+  let { modelHash } = await ok('life_model_register', { requestId: 'base', model });
+  ({ modelHash } = await ok('life_series_record', { requestId: 'series', previousModelHash: modelHash, subject: 'referent.protocol', series: priorities,
+    reason: 'Three stretches.', readings: [reading(2014, 2016, 0.7, 0.3), reading(2016, 2018, 0.5, 0.5), reading(2018, 2020, 0.4, 0.6)] }));
+  const look = async (args) => (await ok('life_model_inspect', { modelHash, ...args })).series[0];
+  const withdraw = async (requestId, stretches, reason) => {
+    const items = (await ok('life_model_inspect', { modelHash, ids: stretches.map((stretch) => `cut.series.protocol-priorities.${stretch}`) })).items;
+    ({ modelHash } = await ok('life_model_revise', { requestId, previousModelHash: modelHash,
+      change: { reason, upsert: { normalized_cuts: items.map(({ definition }) => ({ ...definition, withdrawn: { reason } })) } } }));
+  };
+  assert.equal((await look({ series: ['protocol-priorities'] })).withdrawn, undefined, 'nothing is said while nothing is withdrawn');
+
+  await withdraw('one', ['2016-2018'], 'The survey behind it was about another chain.');
+  const series = await look({ series: ['protocol-priorities'] });
+  assert.deepEqual([series.readings, series.span, series.gaps, series.intervals.map((item) => [item.start, item.end])], [2, [2014, 2020], [[2016, 2018]], [[2014, 2016], [2018, 2020]]]);
+  assert.deepEqual(series.withdrawn, [{ start: 2016, end: 2018, reason: 'The survey behind it was about another chain.' }]);
+  assert.equal((await look({ series: ['protocol-priorities'], from: 2019 })).withdrawn, undefined, 'a span narrows the withdrawn readings like the others');
+  assert.deepEqual(await look({ series: [] }), { id: 'protocol-priorities', subject: 'referent.protocol', question: priorities.question, readings: 2, span: [2014, 2020], withdrawn: 1 });
+
+  // A series with no current reading is still found, with its question and what was withdrawn.
+  await withdraw('rest', ['2014-2016', '2018-2020'], 'The question was wrong.');
+  const empty = await look({ series: ['protocol-priorities'] });
+  assert.deepEqual([empty.subject, empty.question, empty.readings, empty.gaps, empty.intervals, empty.withdrawn.length], ['referent.protocol', priorities.question, 0, [], [], 3]);
+});
+
 test('a series the model holds is extended by its id alone, and a drawn answer is linked from the Event that carries it out', async (t) => {
   const { ok, refused } = await connect(t);
   let { modelHash } = await ok('life_model_register', { requestId: 'base', model });
@@ -169,4 +195,28 @@ test('the read carries the spatial counts and a few declarations, not every posi
   // A model with few positions shows them all and says nothing more.
   const few = modelQuestions({ ...model, processes: [...model.processes, position('a')] }, {}).depth.spatial;
   assert.deepEqual([few.positions.length, few.positionsOmitted, few.shown], [1, 0, undefined]);
+});
+
+test('every record asked for by id comes with the records around it, each named once', async (t) => {
+  const { ok } = await connect(t);
+  const years = Array.from({ length: 13 }, (_, index) => `event.year.${String(index).padStart(2, '0')}`);
+  const wide = structuredClone(model);
+  wide.meaning_model.events.push(...years.map((id, index) => event(id, `Half-year ${index}`, 2014 + index / 2, 2014.5 + index / 2)));
+  wide.meaning_model.event_relations.push(...years.map((id) => contains(`life.contains.${id}`, 'event.protocol.life', id)));
+  const { modelHash } = await ok('life_model_register', { requestId: 'wide', model: wide });
+  const { items } = await ok('life_model_inspect', { modelHash, ids: years });
+  assert.deepEqual(items.map((item) => item.referredBy?.event_relations.ids), years.map((id) => [`life.contains.${id}`]));
+  // The world is an Event and a context root under one id.
+  const world = (await ok('life_model_inspect', { modelHash, ids: ['event.world'] })).items;
+  assert.deepEqual(world.map((item) => item.referredBy.event_relations), Array(2).fill({ ids: ['world.contains.life'] }));
+});
+
+test('the list of series holds to the limit it is given, as every other lookup does', async (t) => {
+  const { ok } = await connect(t);
+  let { modelHash } = await ok('life_model_register', { requestId: 'base', model });
+  for (const id of ['first', 'second', 'third']) ({ modelHash } = await ok('life_series_record', { requestId: id, previousModelHash: modelHash, subject: 'referent.protocol', series: { ...priorities, id }, reason: 'One stretch.', readings: [reading(2014, 2016, 0.7, 0.3)] }));
+  const page = await ok('life_model_inspect', { modelHash, series: [], limit: 2 });
+  assert.deepEqual([page.series.map((item) => item.id), page.matched, page.nextOffset], [['first', 'second'], 3, 2]);
+  const rest = await ok('life_model_inspect', { modelHash, series: [], limit: 2, offset: page.nextOffset });
+  assert.deepEqual([rest.series.map((item) => item.id), rest.nextOffset], [['third'], null]);
 });

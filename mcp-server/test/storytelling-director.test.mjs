@@ -35,6 +35,21 @@ test('without findings the director returns its task: the principles of the stag
   assert.ok(task.instructions.includes(grammarReadingInstructions), 'a fresh director gets the model grammar reading route');
 });
 
+test('the task is read at the newest head, also with a request id that has already recorded something, and names the graph it read', async () => {
+  const before = 'b'.repeat(64), newest = 'c'.repeat(64);
+  const read = [];
+  const used = { ...service, async queryNarrativeGraph(request) { read.push(request.graphHash); return service.queryNarrativeGraph(); },
+    narrativeBatchReceipt: (requestId) => (requestId === 'r' ? { previousGraphHash: before } : null),
+    async listNarrativeRevisions() { return { revisions: [{ graph_hash: before, child_hashes: [graphHash] }, { graph_hash: graphHash, child_hashes: [newest] }, { graph_hash: newest, is_head: true, child_hashes: [] }] }; } };
+  const task = await direct(used, input({ nodeId: undefined, summary: undefined }));
+  assert.deepEqual([read.at(-1), task.graphHash, task.advancedFrom], [newest, newest, graphHash]);
+  const exact = await direct(used, input({ nodeId: undefined, summary: undefined, exactRevision: true }));
+  assert.deepEqual([read.at(-1), exact.graphHash, 'advancedFrom' in exact], [graphHash, graphHash, false]);
+  // Recording again with that id is still a retry: it reads the revision the first attempt wrote against.
+  await assert.rejects(direct(used, input({ findings: findings('world'), nodeId: undefined })), /needs nodeId and summary/);
+  assert.equal(read.at(-1), before);
+});
+
 test('a failing direction stays open until the model changed and a record answers it', () => {
   const node = (id, modelHash, verdict, time) => ({ id, node_type: 'storytelling.direction', subject: 'book', value_time: time,
     text: JSON.stringify({ data: { schema: DIRECTION_SCHEMA, stage: 'draft', modelHash, findings: [{ principleId: 'draft.ending', verdict }] } }) });

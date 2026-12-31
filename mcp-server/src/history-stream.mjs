@@ -4,7 +4,7 @@
 // still grows with the number of revisions. The output format and canonical bytes remain compatible.
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { lstat, open, unlink } from 'node:fs/promises';
+import { lstat, open, stat, unlink } from 'node:fs/promises';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { stringifyJson } from './exact-json.mjs';
 import { computeModelDelta } from './model-delta.mjs';
@@ -249,7 +249,7 @@ export class HistoryFileWriter {
       throw new Error('destinationPath already exists; construction exports never overwrite a file.');
     }
     const directory = dirname(path);
-    if (!(await lstat(directory).then((found) => found.isDirectory(), () => false))) throw new Error('destinationPath parent directory must already exist.');
+    if (!(await stat(directory).then((found) => found.isDirectory(), () => false))) throw new Error('destinationPath parent directory must already exist.');
     const part = (name) => join(directory, `.${basename(path)}.${randomUUID()}.${name}.part`);
     const writer = new HistoryFileWriter(path);
     try {

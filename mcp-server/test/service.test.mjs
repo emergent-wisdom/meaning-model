@@ -2104,6 +2104,33 @@ test('large model mutation receipts are compact and replay without re-executing 
   assert.equal(registrations, 1);
 });
 
+test('receipts of a large undescribed model leave room for hundreds of writes, and a retry returns the same one', async () => {
+  const model = (id) => ({ ...minimalModel(id), meaning_model: { schema: 'life-sim-rust-meaning-model/v1',
+    events: Array.from({ length: 2_000 }, (_, i) => ({ id: `event.${i}.the-council-divides-over-the-price-of-grain`, process_ids: ['world.value'] })) } });
+  let writes = 0;
+  const service = new LifeSimulationService({
+    maxReceiptBytes: 8 * 1_024 * 1_024,
+    backend: fakeBackend(async () => ({ summary: { model_hash: (writes += 1).toString(16).padStart(64, '0') } })),
+  });
+  const first = await service.registerModel({ requestId: 'write-0', model: model('grain-0') });
+  assert.equal(first.descriptionCoverage.undescribedProcessEvents.length, 2_000, 'the reply lists every Event');
+  // Each reply is about 100 KB: kept whole, some eighty of them would fill this store.
+  for (let i = 1; i < 120; i += 1) await service.registerModel({ requestId: `write-${i}`, model: model(`grain-${i}`) });
+  assert.deepEqual(await service.registerModel({ requestId: 'write-0', model: model('grain-0') }), first);
+  assert.equal(writes, 120, 'a retry writes nothing');
+});
+
+test('thirty-two model writes at once are taken, as the README and life_engine_status say', async () => {
+  const waiting = []; let writes = 0;
+  const service = new LifeSimulationService({ backend: fakeBackend(() => new Promise((resolve) => {
+    writes += 1; const hash = writes.toString(16).padStart(64, '0'); waiting.push(() => resolve({ summary: { model_hash: hash } }));
+  })) });
+  const all = Promise.allSettled(Array.from({ length: 32 }, (_, i) => service.registerModel({ requestId: `at-once-${i}`, model: minimalModel(`model-${i}`) })));
+  await new Promise((resolve) => { setTimeout(resolve, 20); });
+  for (const answer of waiting) answer();
+  assert.deepEqual((await all).filter((item) => item.status === 'rejected').map((item) => item.reason.message), []);
+});
+
 test('unexpected post-mutation receipt overflow is retained as indeterminate', async () => {
   let createCalls = 0;
   const service = new LifeSimulationService({

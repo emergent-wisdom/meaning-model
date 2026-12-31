@@ -80,7 +80,7 @@ const share = (w) => (w <= 0 ? '0%' : w < 0.005 ? 'under 1%' : `${Math.round(w *
 function scaleFor(values, unit) {
   const finite = values.filter(Number.isFinite);
   if (!finite.length) return { kind: 'linear', lo: 0, hi: 1 };
-  const hi = Math.max(...finite), lo = Math.min(...finite);
+  const hi = finite.reduce((a, b) => Math.max(a, b)), lo = finite.reduce((a, b) => Math.min(a, b));
   if (lo > 0 && !isPercent(unit) && hi / lo > 200) return { kind: 'log', lo: 10 ** Math.floor(Math.log10(lo)), hi: 10 ** Math.ceil(Math.log10(hi)) };
   if (lo >= 0 && lo <= hi * 0.35) return { kind: 'linear', lo: 0, hi: hi * 1.06 || 1 };
   const pad = (hi - lo) * 0.08 || Math.abs(hi) * 0.1 || 1;
@@ -184,8 +184,9 @@ export function showChart(data, { host: surface, tools, onSelect = () => {}, not
 
   // Controls in the viewer's row: which importance scale sorts the Event rows, and every causal link at once.
   const controls = [];
+  let rankedFor = null;
   if (C.scaleChoices.length > 1) {
-    const select = el('select', { 'aria-label': 'Which importance scale sorts the Event rows' }, C.scaleChoices.map((s) => el('option', { value: s.id, text: `${capital(s.audience ?? words(s.id))} (${s.count})` })));
+    const select = rankedFor = el('select', { 'aria-label': 'Which importance scale sorts the Event rows' }, C.scaleChoices.map((s) => el('option', { value: s.id, text: `${capital(s.audience ?? words(s.id))} (${s.count})` })));
     select.value = scaleId;
     select.addEventListener('change', () => { scaleId = select.value; layoutParts(); relayout(true); showOpened(); });
     controls.push(el('label', { class: 'tool picker cv-scale', title: 'Rows of Events by the levels of one importance scale' }, [el('i', { text: 'Ranked for' }), select]));
@@ -268,7 +269,7 @@ export function showChart(data, { host: surface, tools, onSelect = () => {}, not
         const values = points.flatMap((p) => [p.v, p.uncertainty?.lower, p.uncertainty?.upper]);
         // Layers stand on zero and add up in the row's own unit, so a stacked row reads on a straight scale from zero.
         rowScale.set(row.id, row.series.states ? { kind: 'states', lo: -0.5, hi: row.series.states.length - 0.5 }
-          : stacksParts(row) ? { kind: 'linear', lo: 0, hi: Math.max(row.layers.top, ...values.filter(Number.isFinite)) * 1.06 || 1 } : scaleFor(values, row.unit));
+          : stacksParts(row) ? { kind: 'linear', lo: 0, hi: values.filter(Number.isFinite).reduce((a, b) => Math.max(a, b), row.layers.top) * 1.06 || 1 } : scaleFor(values, row.unit));
       } else if (row.kind === 'stack') {
         const times = [...new Set(row.members.flatMap((m) => m.series.points.map((p) => p.t)))];
         const sums = times.map((t) => row.members.reduce((sum, m) => sum + Math.max(0, readSeries(m.series, t)?.v ?? 0), 0));
@@ -1218,7 +1219,7 @@ export function showChart(data, { host: surface, tools, onSelect = () => {}, not
       }
       L = measure(); computeUnits(); render();
       if (state.chart) {
-        if (state.chart.scale && C.scaleChoices.some((s) => s.id === state.chart.scale) && state.chart.scale !== scaleId) { scaleId = state.chart.scale; rowsOfEvents = C.eventRows(scaleId); L = measure(); computeUnits(); render(); }
+        if (state.chart.scale && C.scaleChoices.some((s) => s.id === state.chart.scale) && state.chart.scale !== scaleId) { scaleId = state.chart.scale; if (rankedFor) rankedFor.value = scaleId; layoutParts(); L = measure(); computeUnits(); render(); }
         if (state.chart.reading === false) showPanel(false);
         if (state.chart.links !== undefined) { showAllLinks = Boolean(state.chart.links); linksButton.setAttribute('aria-pressed', String(showAllLinks)); }
       }

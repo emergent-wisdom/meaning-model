@@ -79,3 +79,39 @@ test('the filter is an address setting a chosen view can set too', () => {
   assert.deepEqual(viewSettingsProblems({ about: 'continent' }), []);
   assert.match(viewSettingsProblems({ about: ' ' })[0], /^about=.* must be not empty/);
 });
+
+test('a curve read from support text stands with the person its process names, and by its id only when it names nobody', () => {
+  const context = { data: { people: [] }, boundedMeasure: () => false, principals: [{ id: 'john_carter', name: 'John Carter' }, { id: 'john', name: 'John Smith' }, { id: 'person.ada', name: 'Ada Lovelace' }] };
+  vm.createContext(context);
+  vm.runInContext(`${slice('const first = (person) =>', ';')}\n${slice('const ownerOf = (measure) =>', '?? null;\n')}\nthis.whose = (measure) => ownerOf(measure)?.id ?? null;`, context);
+  assert.equal(context.whose({ id: 'john.income', subject: 'john' }), 'john');
+  assert.equal(context.whose({ id: 'person.ada.debt', subject: 'person.ada' }), 'person.ada');
+  assert.equal(context.whose({ id: 'john.mill', subject: 'thing.mill' }), null, 'what is about a thing stands with the world');
+  assert.equal(context.whose({ id: 'ada.debt' }), 'person.ada');
+  assert.equal(context.whose({ id: 'debt', frame: 'person:ada' }), 'person.ada');
+});
+
+test("a person's Events and decisions are drawn in the colour the key gives them, as their curves are", () => {
+  const measure = (id, label) => ({ id: `cut-answer:${id}`, kind: 'cut-answer', owner: id, group: { id, label }, points: [{ t: 1 }, { t: 2 }] });
+  const colours = (names, curves) => {
+    const context = { data: { people: names.map((name, order) => ({ id: name.toLowerCase(), name, principal: true, order })), measures: [] }, recordedMeasures: curves.map(([id, label]) => measure(id, label)), hasPaths: true, boundedMeasure: () => true, processLabel: () => '' };
+    vm.createContext(context);
+    vm.runInContext(`${slice('const HUES =', "WORLD = '#9085e9';")}\n${slice('const nativeMeasureById =', 'group.rows.push(measure);\n}')}\n${slice('const hueOf =', 'const hueOfOwner = (owner) => hueOf.get(owner) ?? WORLD;')}
+      this.key = groups.map((group) => [group.id, group.hue]); this.drawn = hueOfOwner; this.HUES = HUES; this.WORLD = WORLD;`, context);
+    return context;
+  };
+  const context = colours(['Zoe', 'Adam', 'Ida'], [['adam', 'Adam'], ['mill', 'The mill'], ['zoe', 'Zoe']]);
+  assert.deepEqual([...context.key].map(([id]) => id), ['adam', 'mill', 'zoe'], 'the key follows the rows, not the order of the people');
+  const hues = new Map(context.key); for (const [id, hue] of hues) assert.equal(context.drawn(id), hue, id);
+  assert.equal(context.drawn('ida'), hues.get('mill'), 'with no colour left, a person without a curve takes that of curves that are nobody\'s');
+  const four = colours(['Ana', 'Ben', 'Cy', 'Dora'], [['ana', 'Ana'], ['ben', 'Ben'], ['cy', 'Cy']]); assert.equal(four.drawn('dora'), four.HUES[0], 'and then that of their place');
+  for (const [names, curves] of [[['Ana', 'Ben'], [['ben', 'Ben']]], [['Ana', 'Ben', 'Cy'], [['cy', 'Cy']]], [['Ana', 'Ben', 'Cy'], [['ben', 'Ben'], ['cy', 'Cy']]], [['Ana', 'Ben'], [['mill', 'The mill']]]]) {
+    const { key, drawn } = colours(names, curves), hues = new Map(key); for (const name of names) hues.set(name.toLowerCase(), drawn(name.toLowerCase()));
+    for (const [id, hue] of key) assert.equal(hues.get(id), hue, id);
+    assert.equal(new Set(hues.values()).size, hues.size, `${names} with curves of ${curves.map(([id]) => id)}: nobody is drawn in the colour of another`);
+  }
+  const beside = colours(['Ana', 'Ben', 'Cy'], [['dated', 'Dated process values']]);
+  assert.equal(new Set(['ana', 'ben', 'cy'].map(beside.drawn)).size, 3, 'where the colours run out, two people do not share one while curves that are nobody\'s have one');
+  assert.equal(context.drawn('world'), context.WORLD); assert.equal(context.drawn(null), context.WORLD);
+  assert.match(source, /const own = ownRows\(person\);\n  const hue = hueOfOwner\(person\.id\);/u, 'and their decisions');
+});

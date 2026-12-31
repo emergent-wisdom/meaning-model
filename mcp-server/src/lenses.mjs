@@ -13,12 +13,13 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { recordUnderstanding, targetSchema } from './construction-record.mjs';
-import { resolveAppendHead } from './graph-head.mjs';
+import { inTurn, resolveAppendHead } from './graph-head.mjs';
 import { rebindNarrativeGraph } from './narrative-rebind.mjs';
 import { constructionNoteIn, eventTextSignature, proposeCutShares } from './cut-shares.mjs';
 import { readingTextEvidence } from './reading-evidence.mjs';
 import { READING_MARK, contextKindOf, cutKind, eventDescendants, indexModel, modeledPeople, readDraws, readPerson, storyProfile } from './model-questions.mjs';
 import { keepAnswerReferences } from './answer-references.mjs';
+import { textStart } from './paging.mjs';
 
 const id = z.string().trim().min(1).max(256);
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -143,7 +144,11 @@ export const lensDefineSchema = z.object({
   about: z.array(targetSchema).max(32).default([]).describe('Who or what the lens looks at: the people, Events or processes it is for. For act, period and life it is asked of the people named here, or of every principal when none is.'),
 }).strict();
 
-export async function defineLens(service, raw) {
+export function defineLens(service, raw) {
+  return inTurn(service, raw?.graphHash, () => storeLens(service, raw));
+}
+
+async function storeLens(service, raw) {
   const input = lensDefineSchema.parse(raw);
   const { lens } = input;
   if (treeDepth(lens.answers) > MAX_LENS_DEPTH) throw new Error(`A lens's answers are nested more than ${MAX_LENS_DEPTH} levels, which is taken for a runaway definition.`);
@@ -172,7 +177,7 @@ export async function defineLens(service, raw) {
 // ---------------------------------------------------------------------------------------------
 // Asking the lenses of the model.
 
-const clip = (text, n) => { const value = String(text ?? '').replace(/\s+/gu, ' ').trim(); return value.length > n ? `${value.slice(0, n - 1)}…` : value; };
+const clip = (text, n) => { const value = String(text ?? '').replace(/\s+/gu, ' ').trim(); return value.length > n ? `${textStart(value, n - 1)}…` : value; };
 const labelOf = (event) => clip(event?.boundary ?? event?.description ?? event?.id, 140);
 const startOf = (event) => (Number.isFinite(event?.interval?.start) ? event.interval.start : null);
 // A person's name as the model states it, the lead of the referent's boundary, else the id's last part.
@@ -273,6 +278,15 @@ function availableTemplates(view, selected) {
 // on an inner Event of theirs at the decision. It links to the record by about, and the Cut is parented on it.
 const holderSlug = (text) => String(text ?? 'modeler').toLowerCase().replace(/[^a-z0-9._-]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 80) || 'modeler';
 export const understandingRootId = (holder) => `understanding.${holderSlug(holder)}`;
+// That id is shortened from the holder's name, so two names can arrive at the same one. The root says whose it is: one
+// made for someone else stays theirs, and this holder's gets an id made from the whole name.
+const nameLetters = (name) => String(name ?? 'modeler').normalize('NFC').toLowerCase().replace(/[^\p{L}\p{M}\p{N}\p{So}]+/gu, ' ').trim();
+function holderRootId(holder, events) {
+  const id = understandingRootId(holder);
+  const whose = /^What (.+) understands of this model$/su.exec(events.get(id)?.boundary ?? '')?.[1];
+  return !whose || understandingRootId(whose) !== id || nameLetters(whose) === nameLetters(holder) ? id
+    : `${id}.${createHash('sha256').update(nameLetters(holder)).digest('hex').slice(0, 12)}`;
+}
 const isAbout = (relation) => relation.kind === 'about' || (relation.kind === 'other' && /^about\b/iu.test(String(relation.description ?? '')));
 function innerRootOf(index, roots, personId) {
   const inner = roots.filter((root) => root.kind === 'inner').map((root) => root.event_id);
@@ -280,7 +294,7 @@ function innerRootOf(index, roots, personId) {
   return inner.find((id) => [index.events.get(id)?.participants?.subject].flat().includes(personId))
     ?? inner.find((id) => { let at = id; for (let step = 0; step < 32 && at; step += 1) { if (at === life) return true; at = [...(index.parents.get(at) ?? [])][0]; } return false; }) ?? null;
 }
-function placementOf(lens, subject, index, roots, holder) {
+function placementOf(lens, subject, index, roots, holder, events = index.events) {
   const perspective = lens.perspective ?? 'modeler';
   const record = subject.eventId;
   if (perspective === 'actor') {
@@ -291,7 +305,7 @@ function placementOf(lens, subject, index, roots, holder) {
     const at = index.events.get(decidedAt ?? record)?.interval ?? null;
     return { perspective, rootKind: 'inner', root, rootExists: Boolean(root), eventId: `inner.${lens.id}.${record}`, about: record, person: personId, ...(decidedAt ? { decidedAt } : {}), ...(at ? { interval: at } : {}) };
   }
-  const root = understandingRootId(holder);
+  const root = holderRootId(holder, events);
   return { perspective, rootKind: 'understanding', root, rootExists: roots.some((item) => item.event_id === root), eventId: `reading.${lens.id}.${record}`, about: record };
 }
 
@@ -723,8 +737,12 @@ export async function placeReadings(service, raw) {
   const declines = readDeclines(view); const drawn = new Set(readDraws(view).map((draw) => draw.cutId));
   const fallbackHolder = input.holder ?? lenses.find((lens) => lens.holder)?.holder ?? 'modeler';
   const asked = new Set(input.eventIds); const found = new Set(); const resolutions = new Map(input.resolve.map((item) => [item.cutId, item.as]));
+  // A reading already placed stays beneath the root it has: earlier versions held two people's readings under one.
+  const isRoot = new Set(mm.context_roots.filter((root) => root.kind === 'understanding').map((root) => root.event_id));
+  const rootOver = new Map(mm.event_relations.filter((relation) => relation.kind === 'contains' && isRoot.has(relation.source_event_id)).map((relation) => [relation.target_event_id, relation.source_event_id]));
   // The root and the reading Event a placement needs, made when missing. False when there is nowhere to put it.
-  const ensure = (place, lens, subject, holder) => {
+  const ensure = (wanted, lens, subject, holder) => {
+    const place = wanted.rootKind === 'understanding' && rootOver.has(wanted.eventId) ? { ...wanted, root: rootOver.get(wanted.eventId) } : wanted;
     if (!place.root) { refused.push({ lens: lens.id, eventId: subject.eventId, reason: `${subject.person ?? 'this person'} has no inner root to hold ${place.perspective === 'actor' ? 'their own reasons' : 'their reading'}: declare one (a context root of kind inner beneath their life) first` }); return false; }
     if (place.rootKind === 'understanding' && !mm.context_roots.some((root) => root.event_id === place.root)) {
       if (events.has(place.root)) { refused.push({ lens: lens.id, eventId: subject.eventId, reason: `an Event ${place.root} already exists and is not a declared root, so it cannot hold readings` }); return false; }
@@ -736,8 +754,8 @@ export async function placeReadings(service, raw) {
       const whose = place.perspective === 'actor' ? `${subject.person ?? 'the actor'}'s own reasons, as canon` : `${holder}'s reading`;
       const decision = place.decidedAt ? (index.cutsByEvent.get(place.decidedAt) ?? []).filter((cut) => cutKind(cut) === 'decision') : [];
       const afterDraw = decision.some((cut) => drawn.has(cut.id));
-      const reading = { id: place.eventId, boundary: `${whose} under "${lens.name}": ${phrase(subject)}`.slice(0, 900),
-        description: `${whose}, under the lens "${lens.name}", of ${phrase(subject)}. It is about that record and does not take part in it.`.slice(0, 2_000),
+      const reading = { id: place.eventId, boundary: textStart(`${whose} under "${lens.name}": ${phrase(subject)}`, 900),
+        description: textStart(`${whose}, under the lens "${lens.name}", of ${phrase(subject)}. It is about that record and does not take part in it.`, 2_000),
         process_ids: [], ...(place.interval ? { interval: place.interval } : {}), ...(place.rootKind === 'inner' && place.person ? { participants: { subject: place.person } } : {}),
         provenance: [...provenance, `lens:${lens.id}`, `perspective:${place.perspective}`, `holder:${holder}`, ...(place.decidedAt ? [`decided-at:${place.decidedAt}`] : []),
           ...(afterDraw ? ['after-draw: these reasons were set after the decision was drawn, a retrospective account'] : [])] };
@@ -754,7 +772,7 @@ export async function placeReadings(service, raw) {
       && (asked.has(subject.eventId) || input.records === 'all' || subject.matched || (input.records === 'open' ? !subject.answer && !subject.declined : Boolean(subject.inWorld))));
     for (const subject of [...wanted, ...subjects.candidates.filter((candidate) => asked.has(candidate.eventId))]) {
       found.add(subject.eventId);
-      const place = placementOf(lens, subject, index, mm.context_roots, holder);
+      const place = placementOf(lens, subject, index, mm.context_roots, holder, events);
       if (!ensure(place, lens, subject, holder)) continue;
       if (input.migrate) for (const cutId of subject.inWorldIds ?? []) {
         const cut = cuts.get(cutId); if (!cut) continue;
@@ -773,7 +791,7 @@ export async function placeReadings(service, raw) {
         if (as === 'direction') { if (!(cut.provenance ?? []).includes('lens-resolved:direction')) cut.provenance = [...(cut.provenance ?? []), 'lens-resolved:direction']; resolved.push({ cutId, as }); continue; }
         if (chained.has(cutId)) { refused.push({ lens: lens.id, eventId: subject.eventId, cutId, reason: 'it conditions, is conditioned on, or recomposes with another Cut: move the chain together' }); continue; }
         const other = { ...lens, perspective: as === 'canon' ? 'actor' : 'modeler' };
-        const target = placementOf(other, subject, index, mm.context_roots, holder);
+        const target = placementOf(other, subject, index, mm.context_roots, holder, events);
         if (!ensure(target, other, subject, holder)) continue;
         cut.parent_event_id = target.eventId; resolved.push({ cutId, as, eventId: target.eventId });
       }

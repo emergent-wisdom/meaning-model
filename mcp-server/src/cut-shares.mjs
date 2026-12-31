@@ -10,6 +10,7 @@ import { rebindNarrativeGraph, preflightNarrativeRebind } from './narrative-rebi
 import { retainEstimatorProposal, readEstimatorProposal, runEstimatorRequest } from './estimator-receipts.mjs';
 import { contextKindOf, displayName, indexModel, modeledPeople, personStateAt, readDraws, readPerson } from './model-questions.mjs';
 import { keepAnswerReferences } from './answer-references.mjs';
+import { textStart } from './paging.mjs';
 
 const id = z.string().trim().min(1).max(256);
 const longId = z.string().trim().min(1).max(1_024);
@@ -28,9 +29,10 @@ export const cutSharesSchema = z.object({
   subject: z.string().trim().min(1).max(1_000).nullable().default(null),
   situations: z.array(z.object({ id, parentEventId: longId.nullable().default(null), text: prose }).strict()).max(32).default([]),
   modelHash: hash.nullable().default(null),
-  // conditionedOn names a stored Cut and one of its answers: this Cut divides only that part.
+  // conditionedOn names a stored Cut and one of its answers: this Cut divides only that part. Left out, a Cut estimated
+  // again keeps the part it divides; null makes it divide the whole.
   events: z.array(z.object({ eventId: longId, cutId: longId.nullable().default(null), situationText: prose.nullable().default(null),
-    conditionedOn: z.object({ cutId: longId, answerKey: id }).strict().nullable().default(null) }).strict()).max(32).default([]),
+    conditionedOn: z.object({ cutId: longId, answerKey: id }).strict().nullable().optional() }).strict()).max(32).default([]),
   distributions: z.array(z.object({ situationId: longId, probabilities: probabilityMap, confidence: z.number().min(0).max(1).nullable().default(null),
     suppliedBy: z.string().trim().min(1).max(256).nullable().default(null).describe('Who holds this distribution, such as the modeler; it is recorded as theirs, not as estimator output.') }).strict()).max(32).default([]),
   idPrefix: id.default('cut.estimated'),
@@ -96,8 +98,11 @@ export function proposalFromProbabilities(input, target, probabilities, meta) {
   answers.find((answer) => answer.key === REMAINDER_KEY).weight = Math.max(0, 1 - named);
   const top = answers.slice().sort((a, b) => b.weight - a.weight)[0].key;
   // A distribution the caller supplied is theirs, not estimator output; say who holds it.
+  const missing = 1 - providedTotal;
+  const asGiven = Object.hasOwn(probabilities, REMAINDER_KEY) && missing > 1e-6
+    ? `which summed to ${providedTotal.toFixed(4)}: the missing ${missing.toFixed(4)} was added to the remainder, given as ${probabilities[REMAINDER_KEY]}` : 'recorded as given';
   const origin = meta.label === 'supplied'
-    ? `supplied:${meta.suppliedBy ?? 'caller'}; a distribution supplied by ${meta.suppliedBy ?? 'the caller'} over the answer keys, recorded as given; not estimator output, not canon`
+    ? `supplied:${meta.suppliedBy ?? 'caller'}; a distribution supplied by ${meta.suppliedBy ?? 'the caller'} over the answer keys, ${asGiven}; not estimator output, not canon`
     : `estimator:${meta.label}; choice probabilities over the answer keys; AI inference, not canon`;
   const rounding = Math.abs(providedTotal - 1) > 1e-6 && meta.label !== 'supplied' && meta.requireComplete ? [`the shares summed to ${providedTotal.toFixed(4)} and were normalized`] : [];
   return { id: target.cutId ?? `${input.idPrefix}.${target.id}`, parent_event_id: target.parentEventId, question: input.question, unit: input.unit, answers, provenance: [origin, `confidence ${meta.confidence === null || meta.confidence === undefined ? 'unknown' : Number(meta.confidence).toFixed(3)}; top ${top}`, ...rounding, ...(target.eventText ? [`event-text:${target.eventText}`] : []),
@@ -141,7 +146,7 @@ export function modeledStateText(definition, event, prebuilt = null, exclude = [
       lines.push(`${personName(definition, person.id) ?? person.name ?? displayName(person.id)}${period ? `, in ${period.replace(/^in\s+/iu, '')}` : ''}${latest.length ? `; ${latest.join('; ')}` : ''}${adapting.length ? `; adapting to ${adapting.join('; ')}` : ''}.`);
       if (lines.length >= 4) break;
     }
-    return lines.length ? `What the model holds at this moment: ${lines.join(' ')}`.slice(0, 3_000) : null;
+    return lines.length ? textStart(`What the model holds at this moment: ${lines.join(' ')}`, 3_000) : null;
   } catch {
     return null;
   }
@@ -178,6 +183,13 @@ function withinOf(definition, target) {
   return { answerKey: target.conditionedOn.answerKey, question: enclosing.question, ...(meaning ? { meaning } : {}) };
 }
 
+// The part a stored Cut divides, when the same question is asked again under its id and the call does not name a part.
+function keptCondition(definition, input, target) {
+  if (target.conditionedOn !== undefined) return null;
+  const stored = (definition.meaning_model?.normalized_cuts ?? []).find((cut) => cut.id === (target.cutId ?? `${input.idPrefix}.${target.eventId}`));
+  return stored?.conditioning && stored.question === input.question && stored.unit === input.unit ? { cutId: stored.conditioning.cut_id, answerKey: stored.conditioning.answer_key } : null;
+}
+
 export async function resolveTargets(service, input) {
   const targets = input.situations.map((situation) => ({ id: situation.id, parentEventId: situation.parentEventId, cutId: null, text: situation.text }));
   let definition = null;
@@ -190,25 +202,66 @@ export async function resolveTargets(service, input) {
     for (const target of input.events) {
       const event = events.get(target.eventId);
       if (!event) throw new Error(`Event ${target.eventId} does not exist in model ${input.modelHash}.${/^(reading|inner)\./u.test(target.eventId) ? ' A reading Event is made by life_lens_place: run it first, with eventIds for candidates, and estimate on the model it returns.' : ''}`);
+      const kept = keptCondition(definition, input, target);
+      const conditionedOn = target.conditionedOn ?? kept;
       // A reading Event is judged by the record it is about.
-      // An estimate is not told the answer it is estimating: a Cut being estimated again is left out of the state.
-      const how = readingOf(definition, event, index, target.cutId ? [target.cutId] : []);
+      // An estimate is not told the answer it is estimating: a Cut being estimated again is left out of the state, under
+      // whichever id it is stored, and so is the Cut whose answer it divides, which would tell that answer's weight.
+      const how = readingOf(definition, event, index, [target.cutId, conditionedOn?.cutId, ...(definition.meaning_model?.normalized_cuts ?? [])
+        .filter((cut) => cut.parent_event_id === target.eventId && cut.question === input.question).map((cut) => cut.id)].filter(Boolean));
       const read = how.read;
       const text = target.situationText ?? [read.boundary, read.description].filter((part) => typeof part === 'string' && part.trim()).join(' ');
       if (!text.trim()) throw new Error(`Event ${target.eventId} has no boundary or description text to estimate from; supply situationText.`);
       // A Cut needs its Event described; the situation text judged becomes the description when there is none.
       const described = typeof event.description === 'string' && event.description.trim();
       if (!described && !target.situationText) throw new Error(`Event ${target.eventId} has no description to judge or to give its Cut meaning; describe what happens in it, or pass situationText, which becomes its description.`);
-      targets.push({ id: target.eventId, parentEventId: target.eventId, cutId: target.cutId, text, conditionedOn: target.conditionedOn, describeWith: described ? null : target.situationText,
+      targets.push({ id: target.eventId, parentEventId: target.eventId, cutId: target.cutId, text, conditionedOn, conditionKept: Boolean(kept), describeWith: described ? null : target.situationText,
         modeled: how.modeled, subject: subjectName(definition, read) ?? (how.record ? subjectName(definition, how.record) : null),
         eventText: eventTextSignature(read),
-        within: withinOf(definition, target) });
+        within: withinOf(definition, { ...target, conditionedOn }) });
     }
   }
   return { targets, definition };
 }
 
-const proposalBinding = ({ apply, proposalId, requestId, revisionReason, rebind, ...binding }) => binding;
+// Shares conditioned on a component that carries almost no weight describe almost nothing of the whole. What a part of a
+// part carries is the product of the weights along the way. proposals take the place of the stored Cuts they replace.
+export function smallPartWarnings(conditioning, stored, proposals) {
+  const cuts = new Map(stored.map((cut) => [cut.id, cut]));
+  for (const proposal of proposals) cuts.set(proposal.id, { ...proposal, conditioning: conditioning.get(proposal.id) });
+  const warnings = [];
+  for (const [cutId, condition] of conditioning) {
+    let carried = 1; let nested = -1;
+    for (let outer = condition, seen = new Set([cutId]); outer && !seen.has(outer.cut_id); outer = cuts.get(outer.cut_id)?.conditioning) {
+      const weight = cuts.get(outer.cut_id)?.answers.find((answer) => answer.key === outer.answer_key)?.weight;
+      if (typeof weight !== 'number') break;
+      seen.add(outer.cut_id); carried *= weight; nested += 1;
+    }
+    if (nested >= 0 && carried < 0.05) warnings.push(`${cutId} divides answer ${condition.answer_key} of ${condition.cut_id}, which ${nested ? 'is itself part of a part and ' : ''}carries only ${carried.toFixed(2)}${nested ? ' of the whole' : ''}; its shares describe that small part, not the whole event.`);
+  }
+  return warnings;
+}
+
+// The model keeps a Cut's question and an Event's boundary up to this many bytes and refuses a longer one, which an apply
+// would only learn after its estimate was paid for.
+const KEPT_TEXT_BYTES = 1_024;
+export function tooLongToKeep(text, what, instead) {
+  const size = Buffer.byteLength(text ?? '', 'utf8');
+  return size > KEPT_TEXT_BYTES ? `${what} is ${size} bytes and the model keeps at most ${KEPT_TEXT_BYTES} (about 1,000 Latin or 500 Cyrillic letters). Shorten it and put the rest into ${instead}.` : null;
+}
+export const cannotBeApplied = (reason) => `${reason} As it stands, this estimate cannot be applied.`;
+
+// An id the tool gives names the Event, or the Event and a question id, so a second question can meet the Cut of another
+// one there. Replacing that Cut would take the first question and its answer out of the model.
+const quoted = (question) => `("${String(question).length > 160 ? `${textStart(String(question), 159)}…` : question}")`;
+// A lens keeps one reading of a record under one id, whichever words it asks in.
+export const asksAnother = (stored, question) => stored.question !== question && !stored.id.startsWith('lens.');
+export const cutExists = (stored, question, ownId) => `Cut ${stored.id} already exists${!asksAnother(stored, question) ? '; set'
+  : ` and asks another question ${quoted(stored.question)}. Give this one ${ownId} to keep both, or set`} replaceExisting to supersede it.`;
+export const otherQuestionReplaced = (stored) => `${stored.id} asked another question before ${quoted(stored.question)}. The new one takes its place in this revision, and only earlier revisions still hold the first; under an id of its own both would stay.`;
+
+// replaceExisting says where the result goes, not what was estimated, so a proposal can be adopted with or without it.
+const proposalBinding = ({ apply, proposalId, requestId, revisionReason, rebind, replaceExisting, ...binding }) => binding;
 
 export async function proposeCutShares(raw, estimator, service = null) {
   const input = cutSharesSchema.parse(raw);
@@ -220,9 +273,11 @@ export async function proposeCutShares(raw, estimator, service = null) {
 async function executeCutShares(input, estimator, service, checkpoint = null) {
   if ((input.modelHash || input.apply) && !service) throw new Error('Model-bound targets and apply require the modeling service.');
   const { targets, definition } = await resolveTargets(service, input);
+  const tooLong = tooLongToKeep(input.question, 'The question', 'the answers\' meanings or the situation text');
   if (input.apply) {
+    if (tooLong) throw new Error(tooLong);
     const eventIds = new Set((definition.meaning_model?.events ?? []).map((event) => event.id));
-    const cutIds = new Set((definition.meaning_model?.normalized_cuts ?? []).map((cut) => cut.id));
+    const cutIds = new Map((definition.meaning_model?.normalized_cuts ?? []).map((cut) => [cut.id, cut]));
     const generatedIds = new Set();
     for (const target of targets) {
       const cutId = target.cutId ?? `${input.idPrefix}.${target.id}`;
@@ -230,7 +285,7 @@ async function executeCutShares(input, estimator, service, checkpoint = null) {
       if (!eventIds.has(target.parentEventId)) throw new Error(`Unknown parent event ${target.parentEventId}.`);
       if (generatedIds.has(cutId)) throw new Error(`Duplicate generated Cut ID ${cutId}.`);
       generatedIds.add(cutId);
-      if (cutIds.has(cutId) && !input.replaceExisting) throw new Error(`Cut ${cutId} already exists; set replaceExisting to supersede it.`);
+      if (cutIds.has(cutId) && !input.replaceExisting) throw new Error(cutExists(cutIds.get(cutId), input.question, 'a cutId of its own'));
       // Refused before any estimate is paid for: a realized forecast keeps the weights it was drawn from.
       if (cutIds.has(cutId) && (definition.meaning_model?.event_relations ?? []).some((relation) => relation.kind === 'realizes_forecast' && relation.forecast_answer?.cut_id === cutId))
         throw new Error(`Cut ${cutId} was drawn, so its weights stay as drawn. Record the new estimate as its own assessment under a new cutId (for example ${cutId}.recheck), or revise the history explicitly, keeping the draw.`);
@@ -245,10 +300,14 @@ async function executeCutShares(input, estimator, service, checkpoint = null) {
   const requests = buildCutShareQuestions(input, targets);
   const supplied = new Map(input.distributions.map((distribution) => [distribution.situationId, distribution]));
   const common = { schema: 'meaning-model-cut-shares/v1', question: input.question, unit: input.unit, answerKeys: [...input.answers.map((answer) => answer.key), REMAINDER_KEY], canonical: false, epistemicStatus: 'ai_inference', evidenceType: 'estimate', worldMutation: false, requestHash: digest(input) };
+  if (tooLong && targets.some((target) => target.parentEventId)) common.warnings = [cannotBeApplied(tooLong)];
+  const conditions = new Map(targets.filter((target) => target.conditionedOn).map((target) => [target.cutId ?? `${input.idPrefix}.${target.id}`, { cut_id: target.conditionedOn.cutId, answer_key: target.conditionedOn.answerKey }]));
+  const smallParts = (proposed) => smallPartWarnings(conditions, definition?.meaning_model?.normalized_cuts ?? [], proposed);
   const needEstimator = requests.filter((request) => !supplied.has(request.situationId));
   if (needEstimator.length && !estimator && !input.proposalId && !checkpoint?.get('estimates')) {
     if (input.apply) throw new Error('apply needs a distribution for every target: configure an estimator or supply distributions.');
-    return { ...common, evaluator: 'calling_llm', proposals: null, tasks: needEstimator, graphMutation: false, instructions: 'No external estimator is configured (MEANING_MODEL_ESTIMATOR unset). Answer each task yourself with probabilities over the listed answers including the remainder, then call again with those distributions and apply to place the Cuts, or build the model revision yourself. Estimates are not world facts.' };
+    const small = smallParts([]);
+    return { ...common, ...(small.length ? { warnings: [...(common.warnings ?? []), ...small] } : {}), evaluator: 'calling_llm', proposals: null, tasks: needEstimator, graphMutation: false, instructions: 'No external estimator is configured (MEANING_MODEL_ESTIMATOR unset). Answer each task yourself with probabilities over the listed answers including the remainder, then call again with those distributions and apply to place the Cuts, or build the model revision yourself. Estimates are not world facts.' };
   }
   let estimated = checkpoint?.get('estimates') ?? (input.proposalId ? readEstimatorProposal(service ?? estimator, 'cut-shares', proposalBinding(input), input.proposalId) : null);
   let callsNow = 0;
@@ -269,8 +328,12 @@ async function executeCutShares(input, estimator, service, checkpoint = null) {
     checkpoint?.set('estimates', estimated);
   }
   const { proposals, usage, evaluator } = estimated;
+  const small = smallParts(proposals ?? []);
+  if (small.length) common.warnings = [...(common.warnings ?? []), ...small];
   // usage belongs to the estimate, which a saved proposal carries over; estimatorCallsThisRequest counts this request's calls.
   common.estimatorCallsThisRequest = callsNow;
+  const stillDividing = targets.filter((target) => target.conditionKept);
+  if (stillDividing.length) common.warnings = [...(common.warnings ?? []), ...stillDividing.map((target) => `${target.cutId ?? `${input.idPrefix}.${target.id}`} still divides answer ${target.conditionedOn.answerKey} of ${target.conditionedOn.cutId}, as the stored Cut does; pass conditionedOn: null to make it divide the whole.`)];
   // A share this lopsided is often the situation text answering its own question.
   // A lens reads an act that has happened, where stating the outcome is right, so its readings are not warned about.
   const lopsided = (proposals ?? []).filter((item) => !String(item?.id ?? '').startsWith('lens.') && item?.answers?.some((answer) => answer.key !== REMAINDER_KEY && answer.weight > 0.9));
@@ -313,7 +376,8 @@ async function executeCutShares(input, estimator, service, checkpoint = null) {
   }
   const drawnReplaced = proposals.filter((proposal) => existing.has(proposal.id) && (forecastNamed.has(proposal.id) || drawnInGraph.has(proposal.id))).map((proposal) => proposal.id);
   if (drawnReplaced.length) throw new Error(`${drawnReplaced.join(', ')} ${drawnReplaced.length === 1 ? 'was' : 'were'} drawn, so ${drawnReplaced.length === 1 ? 'its weights stay' : 'their weights stay'} as drawn. Record the new estimate as its own assessment under a new cutId (for example ${drawnReplaced[0]}.recheck), or revise the history explicitly, keeping the draw.`);
-  const conditions = new Map(targets.filter((target) => target.conditionedOn).map((target) => [target.cutId ?? `${input.idPrefix}.${target.id}`, { cut_id: target.conditionedOn.cutId, answer_key: target.conditionedOn.answerKey }]));
+  const others = proposals.filter((proposal) => existing.has(proposal.id)).map((proposal) => successor.meaning_model.normalized_cuts[existing.get(proposal.id)]).filter((cut) => asksAnother(cut, input.question));
+  if (others.length) common.warnings = [...(common.warnings ?? []), ...others.map(otherQuestionReplaced)];
   for (const proposal of proposals) {
     const condition = conditions.get(proposal.id);
     const cut = { id: proposal.id, parent_event_id: proposal.parent_event_id, question: proposal.question, unit: proposal.unit, answers: proposal.answers.map(({ key, weight, meaning }) => ({ key, weight, ...(meaning == null ? {} : { meaning }) })), ...(condition ? { conditioning: condition } : {}), provenance: proposal.provenance };

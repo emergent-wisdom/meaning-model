@@ -7,8 +7,11 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
-import { flatStretches, modelQuestions } from '../src/model-questions.mjs';
+import { surfaceModes } from '../src/addon-config.mjs';
+import { flatStretches, modelQuestions, readOpenQuestions } from '../src/model-questions.mjs';
+import { applyModelChange } from '../src/model-change.mjs';
 import { seriesPlan } from '../src/series-plan.mjs';
+import { seriesChange } from '../src/series-record.mjs';
 
 const t = ['lives-test'];
 const event = (id, start, end, extra = {}) => ({ id, boundary: id, description: `What happens in ${id}.`, interval: start === null ? null : { start, end }, participants: { subject: 'ref.kim' }, process_ids: [], provenance: t, ...extra });
@@ -44,6 +47,48 @@ test('the stretches still read once come worst first: where most happens, then t
   assert.ok(questions.findIndex((item) => item.kind === 'reading-stretch-unopened') < 3, 'a life that does not move is among the first things asked');
 });
 
+// Kim's life again, held by no wider Event and with a choice in it, and beside it a person and a machine that are names
+// with dates and a workshop that takes part in two Events and has no history.
+function thinLives() {
+  const model = { ...lifeModel(), revision: { number: 3 } }, native = model.meaning_model;
+  native.events.push(event('event.kim.life.is.work', 1990, 2023.25), { ...event('event.lee.life', 1980, 2023), participants: {} },
+    { ...event('event.press.life', 1985, 2023), participants: {} }, event('p.away', 2019.8, 2019.9), event('e.choice', 2021, 2021.5));
+  native.context_roots = []; native.events = native.events.filter((item) => item.id !== 'event.world');
+  native.event_relations = native.event_relations.filter((item) => item.source_event_id !== 'event.world');
+  native.event_relations.push(contains('event.kim.life', 'event.kim.life.is.work'), contains('event.kim.life', 'p.away'), contains('p.story', 'e.choice'));
+  native.referents.push({ id: 'ref.lee', boundary: 'Lee, born 1980', lifecycle_event_id: 'event.lee.life', provenance: t },
+    { id: 'ref.press', boundary: 'The press, built in 1985', lifecycle_event_id: 'event.press.life', provenance: t }, { id: 'ref.workshop', boundary: 'The workshop', provenance: t });
+  for (const id of ['e.job', 'e.flat']) native.events.find((item) => item.id === id).participants.place = 'ref.workshop';
+  native.normalized_cuts.push({ id: 'cut.choice', parent_event_id: 'e.choice', question: 'Does Kim sell the press?', unit: 'decision',
+    answers: [{ key: 'sell', weight: 0.6 }, { key: 'remainder', weight: 0.4 }], provenance: t });
+  return model;
+}
+
+test('an open question names the tools the surface offers, and every one of them where it is there', async (t2) => {
+  const before = { MEANING_MODEL_ADDONS: process.env.MEANING_MODEL_ADDONS, MEANING_MODEL_SURFACE: process.env.MEANING_MODEL_SURFACE };
+  const set = (values) => { for (const [key, value] of Object.entries(values)) if (value === undefined) delete process.env[key]; else process.env[key] = value; };
+  t2.after(() => set(before));
+  const draw = { id: 'draw.choice', node_type: 'direction_draw', text: JSON.stringify({ kind: 'decision', cutId: 'cut.choice', realized: 'remainder' }) };
+  const service = { inspectModel: async () => ({ model: thinLives() }),
+    queryNarrativeGraph: async () => ({ graph: { source: { model_hash: 'a'.repeat(64) } }, roots: [], nodes: [draw], edges: [] }) };
+  const people = [{ id: 'ref.kim' }, { id: 'ref.lee' }, { id: 'ref.nobody', name: 'Mo' }];
+  const ask = async (values) => { set({ MEANING_MODEL_ADDONS: undefined, MEANING_MODEL_SURFACE: undefined, ...values });
+    return (await readOpenQuestions(service, { modelHash: 'a'.repeat(64), graphHash: 'b'.repeat(64), people, limit: 200 })).questions; };
+  const named = (text) => String(text).match(/\blife_[a-z_]+[a-z]/gu) ?? [];
+  const depend = ['life-missing', 'processes-few', 'process-empty', 'periods-missing', 'period-uncut', 'wants-missing', 'shocks-few', 'moment-unmodeled', 'why-local', 'choices-missing',
+    'macro-missing', 'remainder-unopened', 'life-thin', 'weights-unestimated', 'secondary-without-life', 'reading-stretch-unopened', 'understanding-outside'];
+  const all = await ask({ MEANING_MODEL_SURFACE: 'full' });
+  assert.deepEqual(depend.filter((kind) => !all.some((item) => item.kind === kind)), [], 'the model raises the questions whose tools depend on the surface');
+  assert.deepEqual([...new Set(all.flatMap((item) => named(item.tool)))].filter((tool) => ['life_meaning_query', 'life_profile_compile', 'life_estimate_cut_shares', 'life_series_plan'].includes(tool)).sort(),
+    ['life_estimate_cut_shares', 'life_meaning_query', 'life_profile_compile', 'life_series_plan']);
+  for (const values of [{}, { MEANING_MODEL_ADDONS: 'estimation' }, { MEANING_MODEL_ADDONS: 'construction-archive' }]) {
+    const open = await ask(values), offered = surfaceModes().has;
+    assert.deepEqual(open.map((item) => item.kind), all.map((item) => item.kind), 'the same questions, whatever is offered');
+    assert.deepEqual(open.flatMap((item) => [item.tool, item.question].flatMap(named).filter((tool) => !offered(tool)).map((tool) => `${item.kind}: ${tool}`)), [], JSON.stringify(values));
+    for (const [i, item] of open.entries()) if (named(all[i].tool).every(offered)) assert.deepEqual(item, all[i], 'a question whose tools are all there is unchanged');
+  }
+});
+
 test('a reading the viewer would draw apart from its curve is named, with the process its Event names', () => {
   const { questions } = modelQuestions(lifeModel(), { limit: 40 });
   const split = questions.find((item) => item.kind === 'series-split');
@@ -65,6 +110,84 @@ test('the plan lays out quarters nested in the readings they detail, with the sh
   assert.throws(() => seriesPlan(lifeModel(), { subject: 'ref.nobody', from: 2013, to: 2020 }), /has no series to plan/u);
   const yearly = seriesPlan(lifeModel(), { subject: 'ref.kim', from: 1990, to: 2013, step: 'year' }).series[0];
   assert.ok(yearly.slots.every((slot) => slot.end - slot.start <= 1 + 1e-9) && yearly.slots[0].label === '1990');
+});
+
+test('a plan by month names every month once, and by quarter every quarter, in any year', () => {
+  for (const year of [1993, 2013, 2014]) {
+    const model = lifeModel();
+    const labels = (step) => seriesPlan(model, { subject: 'ref.kim', from: year, to: year + 1, step }).series[0].slots.map((slot) => slot.label);
+    assert.deepEqual(labels('month'), Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`));
+    assert.deepEqual(labels('quarter'), ['Q1', 'Q2', 'Q3', 'Q4'].map((quarter) => `${year} ${quarter}`));
+  }
+});
+
+test('where finer readings already stand inside a long one, the plan gives what the open slots must average to', () => {
+  const planned = (finer, step = 'year') => {
+    const model = lifeModel();
+    const mm = model.meaning_model;
+    const add = (id, start, end, assurance, threat) => { mm.events.push(event(id, start, end)); mm.event_relations.push(contains('event.kim.life', id)); mm.normalized_cuts.push(outlook(`cut.${id}`, id, assurance, threat)); };
+    add('p.turn', 2023.25, 2029.25, 0.7, 0.3);
+    mm.events.find((item) => item.id === 'event.kim.life').interval.end = 2029.25;
+    for (const item of finer) add(...item);
+    return seriesPlan(model, { subject: 'ref.kim', from: 2023.25, to: 2029.25, step }).series[0].keep;
+  };
+  // Six years at 0.3 with two of them already read at 0.7: the four others average 0.1.
+  const [turn] = planned([['p.crisis', 2024.25, 2026.25, 0.3, 0.7]], 0.25);
+  assert.deepEqual([turn.shares, turn.readingShares.threat], [{ assurance: 0.9, threat: 0.1, remainder: 0 }, 0.3], 'the long reading\'s own shares stay beside them');
+  assert.equal(planned([['p.crisis', 2024.25, 2026.25, 0.3, 0.7]], 0.25)[1].shares.threat, 0.7, 'the slots inside the finer reading keep that one');
+  const [whole] = planned([['p.weeks', 2023.3, 2023.4, 0.1, 0.9]]);
+  assert.deepEqual([whole.shares.threat, whole.readingShares], [0.3, undefined], 'a reading inside a slot is part of what the slot averages');
+  const [over] = planned([['p.crisis', 2024.25, 2026.25, 0.05, 0.95]], 0.25);
+  assert.deepEqual([over.shares.threat, over.cannotHold], [0.3, 'The finer readings inside it already take more threat than it allows for the whole stretch: revise it or them.'], 'no shares of the slots could keep it');
+});
+
+// A second question about Kim, whose readings a test records and whose plan it reads.
+const question = 'How do Kim\'s waking hours divide?';
+const record = (model, stretches) => applyModelChange(model, 'a'.repeat(64), seriesChange(model, { subject: 'ref.kim', reason: 'r',
+  series: { id: 'hours', question, unit: 'waking hours', answers: [{ key: 'work', meaning: 'Work.' }, { key: 'home', meaning: 'Home.' }] },
+  readings: stretches.map(({ start, end, work = 0.6 }) => ({ start, end, weights: { work, home: Number((1 - work).toFixed(6)) }, tag: 'sketch', why: 'w' })) })).successor;
+const hours = (model, from, to, step) => seriesPlan(model, { subject: 'ref.kim', question, from, to, step }).series[0];
+const slotsOf = (...asked) => hours(...asked).slots;
+const recordable = () => ({ ...lifeModel(), revision: { number: 0, previous_model_hash: null, reason: 'r', provenance: t } });
+
+test('where a step\'s edge falls inside a short reading, the slots beside it end and begin where the reading does', () => {
+  const stretches = (slots) => slots.map((slot) => [slot.start, slot.end, slot.label]);
+  // Mid-March to mid-April, across the edge of a quarter.
+  const spring = record(recordable(), [{ start: 2012.2, end: 2012.3 }]);
+  const year = slotsOf(spring, 2012, 2013, 'quarter');
+  assert.deepEqual(stretches(year), [[2012, 2012.2, '2012 Q1'], [2012.3, 2012.5, '2012 Q2'], [2012.5, 2012.75, '2012 Q3'], [2012.75, 2013, '2012 Q4']]);
+  assert.deepEqual(slotsOf(record(spring, year), 2012, 2013, 'quarter'), [], 'recorded as they are, the year is read');
+  // Where the plan itself begins or ends inside the reading, no slot reaches into it or past what was asked for.
+  assert.deepEqual(stretches(slotsOf(spring, 2012.25, 2012.5, 'quarter')), [[2012.3, 2012.5, '2012 Q2']]);
+  assert.deepEqual(stretches(slotsOf(spring, 2012, 2012.25, 'quarter')), [[2012, 2012.2, '2012 Q1']]);
+  // A finer reading inside the short one changes nothing, and inside a long one the open slots average to what is left of it.
+  const nested = record(spring, [{ start: 2012.22, end: 2012.28 }]);
+  assert.deepEqual(stretches(slotsOf(nested, 2012, 2012.5, 'quarter')), [[2012, 2012.2, '2012 Q1'], [2012.3, 2012.5, '2012 Q2']]);
+  const long = hours(record(recordable(), [{ start: 2012, end: 2013 }, { start: 2012.2, end: 2012.3, work: 0.9 }]), 2012, 2013, 'quarter');
+  assert.deepEqual([long.keep[0].slots, long.keep[0].shares, long.keep[0].readingShares], [4, { work: 0.566667, home: 0.433333 }, { work: 0.6, home: 0.4 }]);
+  // A plan that lies inside the reading divides it, as before.
+  assert.deepEqual(stretches(slotsOf(spring, 2012.2, 2012.3, 'quarter')), [[2012.2, 2012.25, '2012 Q1'], [2012.25, 2012.3, '2012 Q2']]);
+});
+
+test('a plan keeps the edges of the readings as they are stored, so its slots nest in them and can be recorded as given', () => {
+  // A reading from May to April, whose edges are thirds of a year.
+  const life = recordable();
+  const long = record(life, [{ start: 2012 + 1 / 3, end: 2013 + 1 / 3 }]);
+  for (const [from, to] of [[2012 + 1 / 3, 2013 + 1 / 3], [2012.333333, 2013.333333], [2012, 2014]]) {
+    const inside = slotsOf(long, from, to, 'quarter').filter((slot) => slot.start > 2012.3 && slot.end < 2013.4);
+    assert.deepEqual(inside.map((slot) => [slot.start, slot.end, slot.label, Boolean(slot.within)]), [[2012 + 1 / 3, 2012.5, '2012 Q2', true], [2012.5, 2012.75, '2012 Q3', true],
+      [2012.75, 2013, '2012 Q4', true], [2013, 2013.25, '2013 Q1', true], [2013.25, 2013 + 1 / 3, '2013 Q2', true]]);
+    assert.deepEqual(slotsOf(record(long, inside), 2012 + 1 / 3, 2013 + 1 / 3, 'quarter'), [], 'recorded as they are, they are read');
+  }
+  // From the start of a life that begins at a third, and to an end like it, no slot lies outside the life.
+  const young = { ...life, meaning_model: { ...life.meaning_model, events: life.meaning_model.events.map((item) => (item.id === 'event.kim.life' ? { ...item, interval: { start: 1989 + 1 / 3, end: 2023 + 2 / 3 } } : item)) } };
+  const later = record(young, [{ start: 2012, end: 2013 }]);
+  const edges = slotsOf(later, 1989 + 1 / 3, 2023 + 2 / 3, 'year');
+  assert.deepEqual([edges[0].start, edges.at(-1).end], [1989 + 1 / 3, 2023 + 2 / 3]);
+  assert.ok(record(later, edges));
+  // Months already read, at exact twelfths, are not laid out again.
+  const months = Array.from({ length: 12 }, (_, i) => ({ start: 2014 + i / 12, end: 2014 + (i + 1) / 12 }));
+  assert.deepEqual(slotsOf(record(life, months), 2014, 2015, 'month'), []);
 });
 
 test('numeric steps in a day calendar retain calendar-year inputs and nest in the existing readings', () => {

@@ -101,6 +101,20 @@ test('the world is counted from the model alone: the tree, what the Events move 
   assert.equal(workHolds({ processes: [] }), null);
 });
 
+test('a process belongs to the person it is recorded as being about, whatever its id begins with', () => {
+  const model = engineModel(); const before = workHolds(model).counts;
+  // As life_values_record stores process.subject: on the scale.
+  model.processes.push({ id: 'debt', scale: { subject_referent_id: 'person.ana' } });
+  const { counts } = workHolds(model);
+  assert.deepEqual([counts.ofPeople, counts.ofWorld], [before.ofPeople + 1, before.ofWorld]);
+});
+
+test('an answer to the review of areas is not counted among the concepts', () => {
+  const model = engineModel();
+  model.meaning_model.concepts = [{ id: 'breadth.area.places', label: 'Looked at: places', provenance: ['sketch: answered', 'breadth-candidate:area:places', 'breadth-answer:not_modeled'] }, { id: 'concept.engine', label: 'An engine', provenance: ['sketch: named'] }];
+  assert.equal(workHolds(model).counts.concepts, 1);
+});
+
 test('a model with no people and no tree says so in the same words, for any mode', () => {
   const model = engineModel();
   model.meaning_model.referents = []; model.decomposition = [];
@@ -129,6 +143,25 @@ test('with the graph: how the draws fell, each part of the text against the time
   const view = engineView();
   view.nodes.push({ id: 'n3', role: 'externalized_reflection', node_type: 'understanding.question', text: 'Who pays?' });
   assert.match(workHolds(engineModel(), view).notes[0], /^3 thoughts recorded\. 1 is recorded as looking ahead/u);
+});
+
+test('a passage that was split counts as what it was split into, not as the text it had', () => {
+  const view = engineView();
+  const under = (parentId, id, order, count, eventId) => {
+    view.nodes.push({ id, role: 'story_passage', node_type: 'document.passage', text: Array.from({ length: count }, (_, index) => `word${index}`).join(' '), render: 'include' });
+    view.edges.push({ family: 'structural', relation: 'contains', source: node(parentId), target: node(id), order }, { family: 'grounding', relation: 'renders', source: node(id), target: event(eventId) });
+  };
+  // The 20 words of p1 are now 12, in three passages: it was split in two, and its second half was split again. Each
+  // of the two stays as the hidden container of its parts, with the text and the links it had.
+  under('p1', 'p1.a', 0, 5, 'e2'); under('p1', 'p1.b', 1, 15, 'e2'); under('p1.b', 'p1.b.a', 0, 4, 'e2'); under('p1.b', 'p1.b.b', 1, 3, 'e4');
+  for (const id of ['p1', 'p1.b']) view.nodes.find((item) => item.id === id).render = 'exclude';
+  const holds = workHolds(engineModel(), view);
+  assert.deepEqual(holds.text.slice(0, 3), [
+    '6 passages, 32 words, in 2 parts. Each part against the time it tells:',
+    '  One: The Trial: 22 words, 2 Events, 1846.3 to 1862.5, 1 words a year',
+    '  Two: Afterwards: 10 words, 2 Events, 1846.3 to 1862.5, 1 words a year',
+  ]);
+  assert.deepEqual({ passages: holds.counts.passages, words: holds.counts.words, textParts: holds.counts.textParts }, { passages: 6, words: 32, textParts: 2 });
 });
 
 test('what this server process did is given only once it has written passages', () => {
@@ -380,4 +413,32 @@ test('through the real server: on return the first write of any kind says what t
   assert.equal(Object.keys(read)[0], 'holds');
   assert.equal('holds' in await readFirst.ok('life_values_record', value('v.read', modelHash, 51)), false, 'it has been given already');
   await readFirst.close();
+});
+
+test('through the real server: a history exported first on return is the history alone, and imports as it came', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'work-holds-export-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const start = async (file) => {
+    const client = new Client({ name: 'work-holds-export', version: '1' });
+    const env = { ...process.env, MEANING_MODEL_ADDONS: 'construction-archive', LIFE_SIM_STATE_FILE: join(directory, file) };
+    for (const key of ['MEANING_MODEL_SURFACE', 'MEANING_MODEL_INSTRUCTIONS', 'MEANING_MODEL_SIMPLE']) delete env[key];
+    await client.connect(new StdioClientTransport({ command: process.execPath, args: [SERVER], env, stderr: 'ignore' }));
+    t.after(() => client.close().catch(() => {}));
+    return { close: () => client.close(), ok: async (name, args) => {
+      const result = await client.callTool({ name, arguments: args });
+      assert.ok(!result.isError, `${name} failed: ${JSON.stringify(result.content)}`);
+      return result.structuredContent;
+    } };
+  };
+  const note = (nodeId, of) => ({ requestId: nodeId, ...of, holder: 'writer', notes: [{ nodeId, kind: 'observation', text: 'The debt is the whole of the harbor so far.', about: [{ record: 'process:harbor.debt' }] }] });
+  const maker = await start('here.sqlite');
+  let { modelHash } = await maker.ok('life_model_register', { requestId: 'reg', model: harborModel() });
+  for (const value of [41, 42]) ({ modelHash } = await maker.ok('life_values_record', { requestId: `v.${value}`, previousModelHash: modelHash, holder: 'writer', reason: 'A later count of the debt.', values: [{ processId: 'harbor.debt', points: [{ time: 1848 + value / 100, value, tag: 'inferred' }] }] }));
+  const { graphHash } = await maker.ok('life_understanding_record', note('note.1', { modelHash }));
+  await maker.close();
+  const back = await start('here.sqlite');
+  const history = await back.ok('life_construction_export', { graphHash, accessScopes: ['author'] });
+  assert.equal('holds' in history, false);
+  assert.equal((await back.ok('life_understanding_record', note('note.2', { graphHash }))).holds?.schema, WORK_HOLDS_SCHEMA, 'the first write that can carry the report does');
+  assert.equal((await (await start('elsewhere.sqlite')).ok('life_construction_import', { requestId: 'moved', history })).verified, true);
 });

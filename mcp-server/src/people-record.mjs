@@ -19,13 +19,16 @@ import * as z from 'zod/v4';
 import { applyModelChange } from './model-change.mjs';
 import { newProcess, seriesIdOf, valuesChange, VALUE_TAGS } from './values-record.mjs';
 import { COVERAGE_START, FILED_FOR_NOW, LIFE_PART, birthOfLife, edgeId, isLife, rootProcess } from './process-root.mjs';
-import { acceptedWorldRoots, fitsWithin, outsideWorld, slug } from './events-record.mjs';
+import { acceptedWorldRoots, fitsWithin, idFromName, namesIn, outsideWorld, plainName, slug } from './events-record.mjs';
 import { INNER_PROCESSES, SLOW_PROCESSES } from './model-questions.mjs';
+import { textStart } from './paging.mjs';
+import { isPersonReferent } from './thing-lines.mjs';
+import { clipBytes } from './carve-record.mjs';
 
 const POINTERS = 3;
 const HASH = '0'.repeat(64);
 const digest = (parts, length = 8) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, length);
-const clip = (text, max) => { const value = String(text).replace(/\s+/gu, ' ').trim(); return value.length > max ? `${value.slice(0, max - 1)}…` : value; };
+const clip = (text, max) => { const value = String(text).replace(/\s+/gu, ' ').trim(); return value.length > max ? `${textStart(value, max - 1)}…` : value; };
 
 // The nine slow processes, each a starting scale: what it covers (the person template's words), and its two ends.
 export const SLOW_SCALES = Object.freeze({
@@ -90,10 +93,24 @@ export const peopleRecordSchema = z.object({
   }).strict().refine(p => (p.born === undefined) !== (p.observedFrom === undefined), 'Supply exactly one of born or observedFrom.')).min(1).max(100),
 }).strict();
 
-const madeId = (name) => `person.${slug(name) || digest([name])}`;
 const lastSegment = (id) => String(id).split('.').filter(Boolean).at(-1).toLowerCase().replace(/[^a-z0-9_-]+/gu, '-').replace(/^-+|-+$/gu, '') || digest([id], 6);
 const nameOf = (referent) => String(referent?.boundary ?? referent?.id ?? '').split(/[,(]/u)[0].trim() || referent?.id;
 const ours = (record) => (record?.provenance ?? []).some((line) => / life_people_record by /u.test(String(line)));
+// The label and description this tool gave a life, which follow what is recorded; ones written since stay.
+const LIFE_TEXT = /^The life of (.+), (?:birth unknown, observed )?from \S+ to \S+\.$/su;
+// The engine takes 1,024 bytes for the line that says who someone is. A longer one is cut, and is whole in the description
+// of their life, where it is read again when nothing new is said about them.
+const LINE_BYTES = 1_024;
+const asLine = (text) => (Buffer.byteLength(text, 'utf8') > LINE_BYTES ? clipBytes(text, LINE_BYTES) : text);
+const wholeLine = (person, life) => {
+  const told = LIFE_TEXT.exec(life?.description ?? '')?.[1];
+  return told && told !== person.boundary && asLine(told) === person.boundary ? told : person.boundary;
+};
+const nameInLabel = (life) => /^(.+)'s life$/su.exec(life?.boundary ?? '')?.[1];
+const ourLabel = (life, person) => {
+  const name = nameInLabel(life);
+  return !life.boundary || (name !== undefined && (String(person?.boundary ?? '').startsWith(name) || (LIFE_TEXT.test(life.description ?? '') && life.description.startsWith(`The life of ${name},`))));
+};
 
 // The change for one call: the people, their lives and holder Events, their processes and values, in one revision.
 export function peopleChange(previous, input) {
@@ -108,8 +125,11 @@ export function peopleChange(previous, input) {
   const provenance = [`sketch: life_people_record by ${holder}`];
 
   // Ids first, so a relationship may name a person of the same call.
+  const claimed = new Map();
+  const madeId = (name) => idFromName('person', name, namesIn(referents, events, claimed));
   const entries = input.people.map((person, index) => {
     const id = person.id ?? madeId(person.name);
+    claimed.set(id, person.name);
     const where = `people[${index}] (${id})`;
     if ((person.born === undefined) === (person.observedFrom === undefined)) throw new Error(`${where}: supply exactly one of born or observedFrom.`);
     const start = person.born ?? person.observedFrom;
@@ -134,13 +154,25 @@ export function peopleChange(previous, input) {
     if (byId.has(made) || referents.has(made)) return made;
     const asked = words(name);
     if (!asked.length) return null;
-    const same = known.filter((person) => words(person.name).join(' ') === asked.join(' '));
-    if (same.length === 1) return same[0].id;
-    const fits = known.filter((person) => { const have = new Set([...words(person.name), ...words(person.id)]); return asked.every((word) => have.has(word)); });
-    return fits.length === 1 ? fits[0].id : null;
+    const fitting = (list) => {
+      const same = list.filter((person) => words(person.name).join(' ') === asked.join(' '));
+      return same.length === 1 ? same : list.filter((person) => { const have = new Set([...words(person.name), ...words(person.id)]); return asked.every((word) => have.has(word)); });
+    };
+    // The people first: a place or a Thing may bear the same name.
+    const people = fitting(known.filter((one) => byId.has(one.id) || isPersonReferent(referents.get(one.id))));
+    const fits = people.length ? people : fitting(known);
+    return (fits.length === 1 ? fits[0] : fits.find((person) => person.id === `person.${slug(name)}`))?.id ?? null;
   };
   // A relationship that cannot be written is left out and named; the people are recorded.
   const leftOut = [];
+  // So is what is given for a process the model has, which stays as it is, when it differs from what is stored.
+  const notTaken = (at, processId, { label, meaning, unit, scale, states }) => {
+    const held = processes.get(processId); const bounds = held.value_type?.bounds; const says = (key, text) => held.scale?.[key] === text;
+    const differs = [label && !says('label', label) && 'label', meaning && !String(held.scale?.semantic_role ?? '').includes(meaning) && 'meaning', unit && unit !== held.unit && 'unit',
+      scale && (scale.minimum !== bounds?.minimum || scale.maximum !== bounds?.maximum || (scale.anchors ?? []).some(([value, text]) => !says(`anchor:${value}`, text))) && 'scale',
+      states && states.some(([state, text]) => !says(`state:${state}`, text)) && 'states'].filter(Boolean);
+    if (differs.length) leftOut.push(`${at}: the model has ${processId} already, so its ${differs.join(', ')} as given here ${differs.length > 1 || states ? 'are' : 'is'} left out. life_model_revise changes a process that is open${scale ? ', and life_values_record widens its scale (process: {scale})' : ''}.`);
+  };
   const personName = (id) => byId.get(id)?.name ?? nameOf(referents.get(id));
 
   const containsInto = new Map(); const containsFrom = new Map();
@@ -158,13 +190,19 @@ export function peopleChange(previous, input) {
 
   for (const entry of entries) {
     const { where, base, interval, name } = entry;
+    const ofOthers = new Set(upsertedEvents.keys());
     const before = referents.get(entry.id);
     const lifeId = before?.lifecycle_event_id ?? `event.${base}.life`;
     const oldLife = events.get(lifeId);
-    const boundary = entry.who ? `${name}, ${entry.who}` : before?.boundary ?? name;
+    // A new name takes the place of the old one in the line that says who they are, and in their life. A name whose words
+    // are all in that line, such as the first name alone, changes neither.
+    const stored = before ? wholeLine(before, oldLife) : null;
+    const oldName = stored === null ? null : [nameInLabel(oldLife), nameOf(before)].find((item) => item && stored.startsWith(item)) ?? null;
+    const sameName = !entry.who && oldName !== null && plainName(name).split(' ').every((word) => plainName(stored).split(' ').includes(word));
+    const line = entry.who ? `${name}, ${entry.who}` : stored === null ? name : sameName || oldName === null || !ours(oldLife) ? stored : `${name}${stored.slice(oldName.length)}`;
     upsert.referents.push(before
-      ? { ...structuredClone(before), boundary, interval, lifecycle_event_id: lifeId, provenance: [...new Set([...provenance, ...(before.provenance ?? [])])] }
-      : { id: entry.id, boundary, continuity_criterion: 'one continuous human life', interval, lifecycle_event_id: lifeId,
+      ? { ...structuredClone(before), boundary: asLine(line), interval, lifecycle_event_id: lifeId, provenance: [...new Set([...provenance, ...(before.provenance ?? [])])] }
+      : { id: entry.id, boundary: asLine(line), continuity_criterion: 'one continuous human life', interval, lifecycle_event_id: lifeId,
         uncertainty: { kind: 'unknown' }, authority: null, provenance });
 
     // The life, merged into the one the model has so its other fields stay.
@@ -175,12 +213,13 @@ export function peopleChange(previous, input) {
     if (observed && birthOfLife(oldLife) !== null) {
       throw new Error(`${where}: the existing life already has a birth. Keep born when updating it.`);
     }
-    const lifeText = `The life of ${name}${entry.who ? `, ${entry.who}` : ''}, ${observed ? 'birth unknown, observed ' : ''}from ${interval.start} to ${entry.until}.`;
+    const lifeText = `The life of ${line}, ${observed ? 'birth unknown, observed ' : ''}from ${interval.start} to ${entry.until}.`;
     const lifeSources = new Set([...provenance, ...(oldLife?.provenance ?? [])]);
     if (observed) lifeSources.add(COVERAGE_START);
     else lifeSources.delete(COVERAGE_START);
     putEvent(oldLife
-      ? { ...structuredClone(oldLife), interval, ...(ours(oldLife) ? { boundary: `${name}'s life`, description: lifeText } : {}), provenance: [...lifeSources] }
+      ? { ...structuredClone(oldLife), interval, ...(ours(oldLife) && ourLabel(oldLife, before) ? { boundary: `${sameName ? oldName : name}'s life` } : {}),
+        ...(ours(oldLife) && (!oldLife.description || LIFE_TEXT.test(oldLife.description)) ? { description: lifeText } : {}), provenance: [...lifeSources] }
       : { id: lifeId, boundary: `${name}'s life`, description: lifeText, interval, participants: { subject: entry.id }, process_ids: [], observation_process_ids: [],
         region: null, substrate: null, provenance: [...lifeSources] });
     const lifeBinding = `binding.${base}.life.subject`;
@@ -230,7 +269,7 @@ export function peopleChange(previous, input) {
     if (oldLife?.interval) {
       for (const binding of mm.event_referent_bindings ?? []) {
         const target = binding.target?.event_id;
-        if (!binding.interval || !target || !upsertedEvents.has(target) || binding.interval.start !== oldLife.interval.start || binding.interval.end !== oldLife.interval.end) continue;
+        if (!binding.interval || !target || !upsertedEvents.has(target) || ofOthers.has(target) || binding.interval.start !== oldLife.interval.start || binding.interval.end !== oldLife.interval.end) continue;
         upsert.event_referent_bindings.push({ ...structuredClone(binding), interval });
       }
     }
@@ -257,7 +296,7 @@ export function peopleChange(previous, input) {
           meaning: item.meaning ?? `${INNER_SCALES[item.key][0]}; a starting carve of how they respond, to replace with their own where the person calls for it` };
         else throw new Error(`${where}: processes.${item.key} has no scale, states or unit; give one, such as scale {minimum: 0, maximum: 10, anchors: [[0, "..."], [10, "..."]]}.`);
         plans.set(processId, { entry, key: item.key, spec: { ...spec, subject: entry.id }, part });
-      }
+      } else if (processes.has(processId)) notTaken(`${where}: processes.${item.key}`, processId, item);
       if (!holds) continue;
       // The holder Event inside the life, as the person template lays it out; one the model has takes the process.
       const holderId = `event.${base}.is.${item.key}`;
@@ -282,10 +321,13 @@ export function peopleChange(previous, input) {
       const other = resolvePerson(relationship.with);
       if (!other) { leftOut.push(`${where}: relationships[${at}] names ${relationship.with}, which fits no one person of the model or of this call: left out. Record it with life_people_record again, naming them by id: {id: "${entry.id}", name, ${entry.born === undefined ? 'observedFrom' : 'born'}, until, relationships: [{with: "<their id>"}]}.`); continue; }
       if (other === entry.id) { leftOut.push(`${where}: relationships[${at}] names this person: left out, since a relationship is with someone else.`); continue; }
-      const processId = `${base}.with.${lastSegment(other)}`;
+      // Named by the end of the other's id; by the whole id when that process is about someone else.
+      const processId = [lastSegment(other), lastSegment(other.replace(/\./gu, '-')), `${lastSegment(other)}-${digest([other], 6)}`].map((end) => `${base}.with.${end}`)
+        .find((id) => (plans.get(id)?.about ?? processes.get(id)?.scale?.about_referent_id ?? other) === other);
       relationship.processId = processId;
+      if (processes.has(processId)) notTaken(`${where}: relationships[${at}]`, processId, relationship);
       if (processes.has(processId) || plans.has(processId)) continue;
-      plans.set(processId, { entry, key: `with.${lastSegment(other)}`, part: 'relationship', about: other,
+      plans.set(processId, { entry, key: processId.slice(base.length + 1), part: 'relationship', about: other,
         spec: { label: relationship.label ?? `${name}: closeness and trust toward ${personName(other)}`, scale: scaleOf(RELATIONSHIP), subject: entry.id,
           meaning: `how close and how trusting ${name} feels toward ${personName(other)}, as ${name} feels it` } });
       const binding = `binding.${processId}.other`;
@@ -314,7 +356,11 @@ export function peopleChange(previous, input) {
       // A value that cannot be written is left out and named; the rest of the call is recorded.
       if (kind !== 'scalar' && kind !== 'category' && kind !== 'regime') { leftOut.push(`${at}: ${processId} is a ${kind} process, which takes no values here: left out. Record a Cut with life_series_record.`); return; }
       const seen = new Set();
-      const converted = list.map(([time, raw, tag = 'sketch']) => {
+      // A value this holder already has there, given without a tag, says nothing new: its band, note and source stay.
+      const held = new Map((previous.value_series ?? []).filter((series) => series.process_id === processId && series.holder === holder).flatMap((series) => series.points.map((point) => [point.time, point.value ?? point.state])));
+      const converted = list.map(([time, raw, given]) => {
+        const tag = given ?? 'sketch';
+        if (given === undefined && !seen.has(time) && held.get(time) === raw) { seen.add(time); return null; }
         if (seen.has(time)) { leftOut.push(`${at} at ${time}: a second value at one time: left out. Give each time once.`); return null; }
         seen.add(time);
         if (kind === 'scalar') {
@@ -412,10 +458,13 @@ export function peopleChange(previous, input) {
     } else if (Number.isFinite(held.value_type?.bounds?.maximum) && held.value_type.bounds.maximum < age) {
       upsert.processes.push({ ...structuredClone(held), value_type: { ...held.value_type, bounds: { ...held.value_type.bounds, maximum: age } } });
     }
-    // Rebuild the endpoints when the dates or the meaning of the clock change.
+    // Rebuild the endpoints when the dates or the meaning of the clock change. While the birth is the same, the ages
+    // recorded between them stay.
     const before = (previous.value_series ?? []).find((series) => series.process_id === lifeProcessId);
-    const same = !learnedBirth && before && JSON.stringify((before.points ?? []).map((point) => [point.time, point.value])) === JSON.stringify(agePoints.map((point) => [point.time, point.value]));
-    if (!same) lifeSeries.push(before ? { ...structuredClone(before), points: agePoints }
+    const has = (point) => (before?.points ?? []).some((item) => item.time === point.time && item.value === point.value);
+    const between = learnedBirth || !has(agePoints[0]) ? [] : before.points.filter((point) => point.time > entry.interval.start && point.time < entry.until && point.time !== previousLife?.interval?.end);
+    const same = !learnedBirth && before && agePoints.every(has) && before.points.length === between.length + agePoints.length;
+    if (!same) lifeSeries.push(before ? { ...structuredClone(before), points: [agePoints[0], ...between, agePoints[1]] }
       : { id: seriesIdOf(lifeProcessId, holder), process_id: lifeProcessId, holder, points: agePoints, provenance: ['life_people_record'] });
     for (const [processId, plan] of plans) if (plan.entry === entry) link(lifeProcessId, processId, kindOf(plan.part));
     for (const process of previous.processes ?? []) {
@@ -446,9 +495,17 @@ export function peopleChange(previous, input) {
       try { valuesChange(structural, { holder, values: own }); } catch (error) { throw new Error(`${entry.where}: ${error.message}`); }
     }
     const values = [...points].map(([processId, list]) => { written += list.length; return { processId, points: list }; });
-    upsert.value_series = valuesChange(structural, { holder, values }).upsert.value_series;
+    const recorded = valuesChange(structural, { holder, values }).upsert;
+    upsert.value_series = recorded.value_series;
+    // An initial value copied from a date given again here follows it.
+    for (const process of recorded.processes ?? []) upsert.processes = [...(upsert.processes ?? []).filter((item) => item.id !== process.id), process];
   }
-  if (lifeSeries.length) upsert.value_series = [...(upsert.value_series ?? []), ...lifeSeries];
+  for (const series of lifeSeries) {
+    // An age given in this call belongs to the same series.
+    const given = series.holder === holder ? points.get(series.process_id) ?? [] : [];
+    const all = new Map([...series.points, ...given].map((point) => [point.time, point]));
+    upsert.value_series = [...(upsert.value_series ?? []).filter((other) => other.id !== series.id), { ...series, points: [...all.values()].sort((one, other) => one.time - other.time) }];
+  }
 
   // At most one line for each person, and only when it is true: nothing yet says how they respond. The slow processes
   // say where a life stands; the inner ones say how the person meets it, and a writer leaves them for last.
@@ -469,7 +526,7 @@ export function peopleChange(previous, input) {
   const receipt = { ids: entries.map((entry) => entry.id), ...(entries.some((entry) => referents.has(entry.id)) ? { updated: entries.filter((entry) => referents.has(entry.id)).length } : {}),
     processes: plans.size, values: written,
     ids_follow: `${first}.trust is a process, ${first}.life the life as a process (${entries[0].observedFrom === undefined ? 'their age' : 'elapsed time since first observation'}, with their processes filed under it), event.${first}.life the life, event.${first}.is.<key> the Event holding a slow process (Cuts of their register go under event.${first}.is.speech), ${first}.with.<other> a relationship.`,
-    ...(leftOut.length ? { leftOut: leftOut.slice(0, 10) } : {}), ...(pointers.length ? { pointers: pointers.slice(0, POINTERS) } : {}) };
+    ...(leftOut.length ? { leftOut: [...leftOut.slice(0, 10), ...(leftOut.length > 10 ? [`and ${leftOut.length - 10} more, each left out for the same kinds of reason`] : [])] } : {}), ...(pointers.length ? { pointers: pointers.slice(0, POINTERS) } : {}) };
   return { change, entries, receipt };
 }
 

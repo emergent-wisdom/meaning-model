@@ -12,15 +12,17 @@
 // long, live only in the notes, since every text field of the meaning layer holds at most 1,024 bytes.
 import { createHash } from 'node:crypto';
 import { FILED_FOR_NOW } from './process-root.mjs';
+import { maxOf } from './arrays.mjs';
 import * as z from 'zod/v4';
 import { applyModelChange } from './model-change.mjs';
-import { readGraph, recordUnderstanding } from './construction-record.mjs';
+import { notesStored, readGraph, recordUnderstanding, requestIdTaken } from './construction-record.mjs';
 import { boundGraphResult, rebindNarrativeGraph } from './narrative-rebind.mjs';
-import { resolveAppendHead } from './graph-head.mjs';
+import { headWhenSent, inTurn, resolveAppendHead } from './graph-head.mjs';
 import { boundLists } from './bounded-lists.mjs';
 import { stringifyJson } from './exact-json.mjs';
 import { PROCESS_ID, VALUE_TAGS, deepenOf } from './values-record.mjs';
 import { CARVE_MARK, DIVIDES_LINE, PART_LINE, KEPT_WHOLE_LINE, KEPT_SIGNALS_LINE, pairingId, pairingRecord, pairingRoles } from './carve-index.mjs';
+import { textStart } from './paging.mjs';
 
 export const CARVE_SCHEMA = 'meaning-model-carve/v1';
 export const CARVE_OUTCOMES = Object.freeze(['part', 'kind', 'frontier', 'merged', 'routed', 'dropped']);
@@ -83,7 +85,7 @@ export const carveRecordSchema = z.object({
   }).strict().describe('Taken together, with everything addressed, would the parts make a working instance of the whole?'),
   routing: z.array(z.object({
     case: text(1_000),
-    homes: z.array(key).max(8).describe('The candidates the case belongs to, by key: none shows a missing part, two show two parts that are not independent.'),
+    homes: z.array(key).max(8).describe('The candidates the case belongs to, by key: none may show a missing part, two equal homes may show two parts that are not independent.'),
   }).strict()).max(200).optional().describe('Real cases sent through the carve, frozen before carving.'),
   synthesis: text(8_000).describe('How the parts together make the whole work.'),
   form: z.enum(['processes', 'cut']).default('processes').describe('processes: parts that can all rise together, each its own process; cut: categories competing for one pool, the answers of one Cut.'),
@@ -203,7 +205,7 @@ export function carveChange(previous, input) {
   const linkLines = [...(input.form === 'processes' && input.concept.process ? [`${DIVIDES_LINE}${input.concept.process}`] : []),
     ...parts.filter((part) => part.processId).map((part) => `${PART_LINE}${part.conceptId}=${part.processId}`)];
   const tooLong = linkLines.find((line) => Buffer.byteLength(line, 'utf8') > FIELD_BYTES);
-  if (tooLong) throw new Error(`The carve cannot name its process in one provenance line of at most ${FIELD_BYTES} bytes: ${tooLong.slice(0, 80)}…; use shorter concept or process ids.`);
+  if (tooLong) throw new Error(`The carve cannot name its process in one provenance line of at most ${FIELD_BYTES} bytes: ${textStart(tooLong, 80)}…; use shorter concept or process ids.`);
   // A kind is a narrower carve under the part or concept it is a kind of; without kindOf it stays in the notes.
   const kinds = judged.filter((item) => item.outcome === 'kind').map(({ candidate }) => {
     if (!candidate.kindOf) return { key: candidate.key, label: candidate.label, conceptId: null, kindOf: null };
@@ -326,7 +328,7 @@ export function carveChange(previous, input) {
     if (!part.processId) return { ...part, process: null };
     if (!processes.has(part.processId)) return { ...part, process: 'to open' };
     const current = parentOf.get(part.processId) ?? null;
-    if (!input.concept.process || current === input.concept.process) return { ...part, process: 'open' };
+    if (!input.concept.process || (current === input.concept.process && !forNow.has(part.processId))) return { ...part, process: 'open' };
     return { ...part, process: current && !forNow.has(part.processId) ? 'to move' : 'to file', currentParent: current };
   });
   return { change, plan: { cutId, conceptId: wholeId, label, cutRecorded, previousCut, besides, ascent, climb, parts: placed, kinds,
@@ -336,10 +338,27 @@ export function carveChange(previous, input) {
     kept, noHome, twoHomes, parentCarve, sameLabel } };
 }
 
+// The parts' keys as the answers of a series take them: lower case, "_" for "-", beginning with a letter, and not
+// `remainder`, which a series names for itself. A key that is one already stays as it is; no two become the same.
+const answerKeys = (parts) => {
+  const usable = (key) => /^[a-z][a-z0-9_]{0,63}$/u.test(key) && key !== 'remainder';
+  const taken = new Set(['remainder', ...parts.map((part) => part.key).filter(usable)]);
+  return parts.map(({ key }) => {
+    if (usable(key)) return key;
+    const plain = key.toLowerCase().replaceAll('-', '_');
+    const whole = (/^[a-z]/u.test(plain) ? plain : `part_${plain}`).slice(0, 64);
+    let own = whole;
+    for (let n = 2; taken.has(own); n += 1) own = `${whole.slice(0, 63 - String(n).length)}_${n}`;
+    taken.add(own);
+    return own;
+  });
+};
+
 // What life_values_record still needs to open each part: a template, never a call to send as it is.
 export function openTemplates(plan, input) {
   if (input.form === 'cut') {
-    return [{ tool: 'life_series_record', series: { answers: plan.parts.map((part) => ({ key: part.key.slice(0, 64), meaning: clipBytes(part.candidate.meaning, 1_000) })) },
+    const keys = answerKeys(plan.parts);
+    return [{ tool: 'life_series_record', series: { answers: plan.parts.map((part, i) => ({ key: keys[i], meaning: clipBytes(part.candidate.meaning, 1_000) })) },
       needs: ['subject: the Thing whose pool this is', 'series id, question and unit: the pool the answers divide', 'readings: the shares at each dated interval, each with why and a tag'] }];
   }
   const templates = [];
@@ -490,21 +509,33 @@ export function carveNotes(plan, input, { prefix, previous = {} }) {
   return [...frameNotes, ...testNotes, ...routingNotes, synthesis];
 }
 
-// The notes of the latest earlier carve under the same id (or the one superseded), by part, so the new notes supersede
-// them. The latest is the one written at the latest graph revision.
-function previousNotes(view, cutIds) {
-  const found = {};
+// The notes the new ones supersede, by part: those of the latest earlier carve under the same id (or the one
+// superseded), and those of the latest attempt since it that recorded none. The latest is the one written at the latest
+// graph revision. An attempt that records no carve leaves the carve that stands, and so the notes that say why it was
+// made: it supersedes only the attempt before it. Which notes belong to a carve, the synthesis among them says.
+function previousNotes(view, cutIds, recorded) {
+  const notes = [];
+  const carved = new Set();
   for (const node of view.nodes ?? []) {
     let payload = null;
     try { payload = JSON.parse(node.text); } catch { continue; }
     const data = payload?.data;
     if (data?.schema !== CARVE_SCHEMA || !cutIds.includes(data.cutId) || !['frame', 'tests', 'routing', 'synthesis'].includes(data.part)) continue;
-    const step = Number(node.value_time ?? 0);
-    const current = found[data.part];
-    if (!current || step > current.step) found[data.part] = { step, ids: [node.id] };
-    else if (step === current.step) current.ids.push(node.id);
+    const attempt = node.id.slice(0, node.id.lastIndexOf('.'));
+    if (data.cutRecorded === true) carved.add(attempt);
+    notes.push({ id: node.id, part: data.part, step: Number(node.value_time ?? 0), attempt });
   }
-  return Object.fromEntries(Object.entries(found).map(([part, item]) => [part, item.ids.sort()]));
+  const ofCarves = notes.filter((note) => carved.has(note.attempt));
+  const since = notes.filter((note) => !carved.has(note.attempt) && !ofCarves.some((other) => other.step > note.step));
+  const found = {};
+  for (const group of recorded ? [ofCarves, since] : [since]) {
+    for (const part of new Set(group.map((note) => note.part))) {
+      const own = group.filter((note) => note.part === part);
+      const step = maxOf(own.map((note) => note.step));
+      found[part] = [...(found[part] ?? []), ...own.filter((note) => note.step === step).map((note) => note.id)].sort();
+    }
+  }
+  return found;
 }
 
 // What a carve's result may hold: the tool declares 500,000 characters (server.ts), and the result is delivered as
@@ -528,7 +559,7 @@ export function fitCarveResult(result) {
 }
 
 export async function recordCarve(service, raw) {
-  return fitCarveResult(await recordWholeCarve(service, raw));
+  return fitCarveResult(await inTurn(service, raw?.graph?.graphHash, () => recordWholeCarve(service, raw)));
 }
 
 async function recordWholeCarve(service, raw) {
@@ -555,9 +586,9 @@ async function recordWholeCarve(service, raw) {
   if (input.completeness.verdict !== 'pass') next.push(`Completeness ${input.completeness.verdict === 'fail' ? 'fails' : 'is not yet shown'}: search for what is missing, best against an outside list made by someone else for another purpose, then carve again under the same id.`);
   // What the verdicts and the routing sample say against each other: warnings, never refusals.
   if (plan.noHome.length && input.completeness.verdict === 'pass') next.push(`Completeness is recorded as pass, but ${plan.noHome.length} routed case(s) have no home among the parts, such as ${plan.noHome.slice(0, 2).map((item) => item.case).join('; ')}: find the part they belong to, or reframe the claim, and carve again under the same id.`);
-  else if (plan.noHome.length) next.push(`${plan.noHome.length} routed case(s) have no home among the parts, such as ${plan.noHome.slice(0, 2).map((item) => item.case).join('; ')}: each points to a missing part.`);
+  else if (plan.noHome.length) next.push(`${plan.noHome.length} routed case(s) have no home among the parts, such as ${plan.noHome.slice(0, 2).map((item) => item.case).join('; ')}: each may show a missing part, or lie outside the range the frame claims.`);
   const coupled = plan.twoHomes.filter((item) => item.partHomes.every((home) => input.candidates.find((candidate) => candidate.key === home)?.independence.verdict === 'pass'));
-  if (coupled.length) next.push(`${coupled.length} routed case(s) belong to two parts whose independence passed, such as ${coupled.slice(0, 2).map((item) => `${item.case} (${item.partHomes.join(', ')})`).join('; ')}: those parts may not vary apart; merge them, redraw the line between them, or say in the verdicts why the case splits cleanly.`);
+  if (coupled.length) next.push(`${coupled.length} routed case(s) belong to two parts whose independence passed, such as ${coupled.slice(0, 2).map((item) => `${item.case} (${item.partHomes.join(', ')})`).join('; ')}: those parts may not vary apart; merge them, redraw the line between them, or say in the verdicts how each can vary or fail without the other, and keep the case as one record linked to both.`);
   if (plan.cutRecorded && !(input.routing ?? []).length) next.push('No routing sample was recorded: send real cases, chosen before the carve and from another source than the candidates, through the parts, and carve again under the same id with them in routing.');
   if (plan.cutRecorded && plan.judged.every((item) => item.outcome === 'part')) next.push('Every candidate became a part: record among the candidates the ones you considered and set aside, with their verdicts, so the carve shows what it was tested against.');
   if (plan.parentCarve) next.push(`${plan.label} is a part in the carve ${plan.parentCarve.id} of ${plan.parentCarve.parent_concept_id}, whose frame is: ${plan.parentCarve.lens}. Check that this carve's frame serves that one.`);
@@ -570,7 +601,7 @@ async function recordWholeCarve(service, raw) {
   if (open.length) next.push(input.form === 'cut'
     ? 'Read the parts as one Cut: complete the life_series_record template in open with its subject, the pool, and dated readings.'
     : 'Open the parts: complete each template in open with a measure that passes the number test and dated values, and send them in one life_values_record call. Then carve each part that matters the same way, again and again.');
-  next.push('Route new real cases through the carve as they come: a case with no home shows a missing part, one with two homes shows two parts that are not independent.');
+  next.push('Route new real cases through the carve as they come: a case with no home may show a missing part, one with two equal homes may show two parts that are not independent.');
   const result = { ...(revised ?? {}), schema: 'meaning-model-carve-record/v1', previousModelHash: input.previousModelHash, modelHash, revisedByChange: Boolean(revised), ...(summary ? { change: summary } : {}),
     carve: { cutId: plan.cutId, conceptId: plan.conceptId, recorded: plan.cutRecorded, ...(input.supersedes && plan.cutRecorded ? { withdrew: input.supersedes } : {}), revised: Boolean(plan.previousCut),
       parts: plan.parts.map(({ candidate, ...part }) => part), kinds: plan.kinds, frontier: plan.frontier, merged: plan.merged, routed: plan.routed, dropped: plan.dropped,
@@ -593,8 +624,11 @@ async function recordWholeCarve(service, raw) {
       const prior = service.narrativeRevisionReceipt?.(`${input.requestId}:rebind`) ?? null;
       const head = prior ? { graphHash: prior.previousGraphHash } : await resolveAppendHead(service, graphHash, `${input.requestId}:rebind`);
       // A retry of a call that already rebound the graph finds it bound to this revision, which is what was wanted.
-      const rebound = await rebindNarrativeGraph(service, { requestId: `${input.requestId}:rebind`, graphHash: head.graphHash, modelHash, accessScopes: scopes, reason: clipBytes(`Carve of ${plan.label}: ${input.reason}`, 4_000) })
-        .catch((error) => { if (/already bound to this model/u.test(error.message)) return { graphHash: head.graphHash }; throw error; });
+      const bind = (at) => rebindNarrativeGraph(service, { requestId: `${input.requestId}:rebind`, graphHash: at, modelHash, accessScopes: scopes, reason: clipBytes(`Carve of ${plan.label}: ${input.reason}`, 4_000) })
+        .catch((error) => { if (/already bound to this model/u.test(error.message)) return { graphHash: at }; throw error; });
+      // Sent together with a call that has since bound the graph to another branch of the model: this branch keeps its
+      // graph from the revision named, as the model keeps both, and the notes are stored.
+      const rebound = await bind(head.graphHash).catch((error) => { if (head.graphHash === graphHash || !headWhenSent(graphHash)) throw error; return bind(graphHash); });
       graphHash = rebound.graphHash;
       check = rebound.revisionCheck;
     } catch (error) {
@@ -602,14 +636,14 @@ async function recordWholeCarve(service, raw) {
         next: [`The model revision is registered (${modelHash}), but the graph was not rebound: rebind it with life_narrative_rebind to ${modelHash}, then call life_carve_record again with the same input on previousModelHash ${input.previousModelHash} and a new requestId to record the notes, or record them with life_understanding_record.`, ...next] };
     }
   }
-  let notes; let written = null; const noteIds = [];
+  let notes; let written = null; const noteIds = []; let absent = 0;
   try {
     // The notes this write supersedes are read from the graph it will be added to: on a retry, the one its first attempt
     // was added to (the receipt says which), so the retry sends the same notes. Earlier attempts that recorded no cut
     // left notes under the same cut id, and they are superseded too.
     const base = await resolveAppendHead(service, graphHash, `${input.requestId}:notes`);
     const baseView = await readGraph(service, base.graphHash, scopes);
-    const earlier = previousNotes(baseView, [plan.cutId, ...(input.supersedes ? [input.supersedes] : [])]);
+    const earlier = previousNotes(baseView, [plan.cutId, ...(input.supersedes ? [input.supersedes] : [])], plan.cutRecorded);
     // Note ids name the attempt as well as the revision: a second attempt that changes nothing in the model has the
     // revision of the first, and an exact retry has the same request id, so it rebuilds the same ids.
     const attempt = createHash('sha256').update(input.requestId).digest('hex').slice(0, 10);
@@ -620,6 +654,9 @@ async function recordWholeCarve(service, raw) {
     // One write holds 512 KiB: a large carve is written in batches, each with its own request id, so a replay of the
     // same call finds the batches already written and writes the rest.
     let at = graphHash;
+    // After a restart there is no receipt, and a batch whose notes stand is refused. The rest is not written then: its notes
+    // would be made from a graph that holds the first ones, and would not belong with them.
+    const held = new Set(baseView.nodes?.map((node) => node.id)); absent = notes.filter((note) => !held.has(note.nodeId)).length;
     for (const [index, batch] of noteBatches(notes).entries()) {
       written = await recordUnderstanding(service, { graphHash: at, requestId: index ? `${input.requestId}:notes-${index + 1}` : `${input.requestId}:notes`, accessScopes: scopes, holder: input.holder, notes: batch });
       at = written.graphHash; noteIds.push(...written.nodeIds);
@@ -628,10 +665,11 @@ async function recordWholeCarve(service, raw) {
       rebound: Boolean(revised), noteIds, understandingRootId: written.understandingRootId } };
     return revised ? boundGraphResult(done, check) : done;
   } catch (error) {
+    const stored = notesStored(error); const taken = stored || requestIdTaken(error);
     const failed = { ...result, partial: true, failure: { stage: 'notes', message: error.message }, graph: { graphHash: written?.graphHash ?? graphHash, previousGraphHash: input.graph.graphHash, rebound: Boolean(revised), noteIds },
-      next: [`The model revision is registered and the graph rebound, but ${noteIds.length ? 'not all of the notes were recorded' : 'the notes were not recorded'}: call life_carve_record again with exactly the same input, requestId ${input.requestId} included. It returns the stored revision and records what is missing.`, ...next] };
+      next: [stored ? `The model revision is registered and the graph rebound. The notes that requestId ${input.requestId} recorded before stand, and this call added none. ${absent ? `But ${absent} of its ${notes.length} notes were never recorded: call` : 'If it says something else, call'} life_carve_record again with a new requestId, and its notes supersede the earlier ones.` : taken ? `The model revision is registered and the graph rebound. The notes that requestId ${input.requestId} recorded before stand, and those of this call, which say something else, were not recorded: call life_carve_record again with a new requestId, and its notes supersede the earlier ones.` : `The model revision is registered and the graph rebound, but ${noteIds.length ? 'not all of the notes were recorded' : 'the notes were not recorded'}: call life_carve_record again with exactly the same input, requestId ${input.requestId} included. It returns the stored revision and records what is missing.`, ...next] };
     // The notes to send by hand as well, while they fit in the result the tool declares; otherwise the replay alone.
-    const withRetry = notes && !noteIds.length ? { ...failed, retry: { tool: 'life_understanding_record', arguments: { graphHash, requestId: `${input.requestId}:notes-retry`, accessScopes: scopes, holder: input.holder, notes } } } : null;
+    const withRetry = notes && !noteIds.length && !taken ? { ...failed, retry: { tool: 'life_understanding_record', arguments: { graphHash, requestId: `${input.requestId}:notes-retry`, accessScopes: scopes, holder: input.holder, notes } } } : null;
     return withRetry && Buffer.byteLength(JSON.stringify(withRetry.retry.arguments)) <= NOTE_BATCH_BYTES ? withRetry : failed;
   }
 }

@@ -8,6 +8,7 @@
 //! checked against its seal before it is used. A session without a file holds every row.
 
 use super::model_delta::{self, ModelDelta};
+use super::persistence::read_stored_json;
 use super::store_rows::{
     check_row, ModelHeader, RowCache, SealKind, SealRef, StoreReader, MODEL_ROWS_CACHED_BYTES,
 };
@@ -68,6 +69,14 @@ impl StoredModel {
         }
     }
 
+    /// The bytes the row takes in the file.
+    fn row_size(&self) -> EngineResult<usize> {
+        match self {
+            StoredModel::Whole { definition, .. } => serialized_size(definition),
+            StoredModel::Changes { delta, .. } => serialized_size(delta),
+        }
+    }
+
     /// Reads a row as the file holds it.
     pub fn from_row(
         model_hash: String,
@@ -76,7 +85,7 @@ impl StoredModel {
     ) -> EngineResult<Self> {
         Ok(match base_model_hash {
             None => StoredModel::Whole {
-                definition: Box::new(serde_json::from_slice(bytes).map_err(|cause| {
+                definition: Box::new(read_stored_json(bytes).map_err(|cause| {
                     error(format!(
                         "failed to decode stored model {model_hash}: {cause}"
                     ))
@@ -84,7 +93,7 @@ impl StoredModel {
                 model_hash,
             },
             Some(base_model_hash) => StoredModel::Changes {
-                delta: serde_json::from_slice(bytes).map_err(|cause| {
+                delta: read_stored_json(bytes).map_err(|cause| {
                     error(format!(
                         "failed to decode stored model {model_hash}: {cause}"
                     ))
@@ -315,7 +324,7 @@ impl ModelStore {
         stored: StoredModel,
     ) -> EngineResult<()> {
         self.check_new(&model, &stored)?;
-        let bytes = serialized_size(&stored)?;
+        let bytes = stored.row_size()?;
         self.entries.insert(
             model.model_hash.clone(),
             ModelEntry {

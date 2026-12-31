@@ -74,6 +74,10 @@ test('the values query returns exactly the values the model holds, in a range, t
   assert.deepEqual(thinned.series[0].thinned, { shown: 4, of: 12, rule: 'evenly spaced, plus the first, last, lowest and highest' });
   assert.deepEqual(thinned.series[0].points.map((p) => p.time).sort((a, b) => a - b), [0, 4, 7, 11], 'first, highest, lowest, last');
   for (const p of thinned.series[0].points) assert.deepEqual(p, held.find((q) => q.time === p.time), 'thinned points are unaltered');
+  // With room for fewer than those four, the rule says which of them are not there.
+  const fewer = async (maxPoints) => { const [{ points, thinned: { rule } }] = (await queryValues(service, { modelHash, processIds: ['bakery.debt_nok'], maxPoints })).series; return [points.map((p) => p.time), rule]; };
+  assert.deepEqual(await fewer(3), [[0, 7, 11], 'the first, last and lowest; the highest did not fit']);
+  assert.deepEqual(await fewer(2), [[0, 11], 'the first and last; the lowest and highest did not fit']);
   const hidden = await queryValues(service, { modelHash, processIds: ['bakery.private_margin'] });
   assert.deepEqual(hidden.series, []);
   assert.deepEqual(hidden.notVisible, ['bakery.private_margin']);
@@ -120,6 +124,28 @@ test('named states and notes come back exactly as stored, and thinning keeps eve
   assert.equal(four.thinned.changesOfStateShown, 2, 'when not every change fits, the result says how many it shows');
   const nine = (await queryValues(service, { modelHash, processIds: ['bakery.phase'], maxPoints: 9 })).series[0];
   for (const time of [0, 5, 10, 15, 18, 19]) assert.ok(nine.points.some((p) => p.time === time), `change at ${time} kept when there is room`);
+});
+
+test('the values query gives the levels of the Events that cover the time asked for, beside the dated values', async (t) => {
+  const { service, stored } = await setup(t);
+  const model = { ...structuredClone(stored), id: 'bakery-with-levels' };
+  const layer = model.meaning_model;
+  const contained = layer.event_relations.find((item) => item.kind === 'contains');
+  const level = (value, extra = {}) => ({ process_id: 'bakery.debt_nok', holder: 'modeler', level: 'mean', value, tag: 'source', ...extra });
+  const add = (id, start, end, levels) => {
+    layer.events.push({ ...structuredClone(layer.events.find((event) => event.id === 'event.world')), id, boundary: `The year of ${id}`, interval: { start, end }, levels });
+    layer.event_relations.push({ ...structuredClone(contained), id: `event.world.contains.${id}`, source_event_id: 'event.world', target_event_id: id });
+  };
+  add('event.strike', 6.1, 6.4, [level(810000, { lower: 800000, upper: 820000, note: 'the audit' }), level(5, { process_id: 'bakery.private_margin' })]);
+  add('event.repair', 6.4, 7, [level(700000, { holder: 'the owner' })]);
+  const { modelHash } = await service.registerModel({ requestId: 'levels', model });
+  const read = (range) => queryValues(service, { modelHash, processIds: ['bakery.debt_nok'], ...range });
+  const strike = { processId: 'bakery.debt_nok', holder: 'modeler', level: 'mean', value: 810000, lower: 800000, upper: 820000, tag: 'source', note: 'the audit', eventId: 'event.strike', event: 'The year of event.strike', from: 6.1, to: 6.4 };
+  assert.deepEqual((await read({ from: 6.2, to: 6.3 })).levels, [strike], 'no value is dated in it, and the level says what held');
+  assert.deepEqual((await read({ from: 6.4, to: 6.4 })).levels.map((item) => item.eventId), ['event.repair'], 'an Event over [6.1, 6.4) is over by 6.4');
+  assert.deepEqual((await read({})).levels.map((item) => item.eventId), ['event.strike', 'event.repair'], 'with no stretch named, every level');
+  assert.equal((await read({ from: 1, to: 2 })).levels, undefined, 'only where there are any');
+  assert.equal((await queryValues(service, { modelHash, from: 6.2, to: 6.3 })).processes[0].levels, 1, 'the directory counts them');
 });
 
 test('the time filter treats an interval as half-open, as the grammar does, and a moment as its instant', async (t) => {

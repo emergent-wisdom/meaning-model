@@ -9,12 +9,12 @@
 // id, a record also says what it refers to and what refers to it, so the records around it are one more call away.
 import { meaningModelCollections, meaningRecordId, recordInTime, recordSummary, recordWords } from './service.mjs';
 import { storedSeries } from './series-record.mjs';
+import { textStart } from './paging.mjs';
 
 const BESIDE = Object.freeze(['processes', 'decomposition', 'dependencies', 'laws', 'initial_claims']);
 export const LOOKUP_COLLECTIONS = Object.freeze([...meaningModelCollections, ...BESIDE]);
 // What one result holds at most, so that it is read in the reply and not written to a file.
 const RESULT_CHARACTERS = 36_000;
-const LINKED_IDS = 12;
 const REFERRED = 12;
 const REFERS = 30;
 const CLOSEST = 5;
@@ -49,7 +49,7 @@ function line({ collection, definition }) {
   if (collection !== 'processes') return recordSummary(collection, definition);
   const name = definition.scale?.label ?? null; const meaning = definition.scale?.semantic_role ?? null;
   return { collection, id: definition.id, ...(name ? { name } : {}), ...(definition.unit ? { unit: definition.unit } : {}),
-    ...(meaning && meaning !== name ? { snippet: meaning.length > 160 ? `${meaning.slice(0, 159)}…` : meaning } : {}) };
+    ...(meaning && meaning !== name ? { snippet: meaning.length > 160 ? `${textStart(meaning, 159)}…` : meaning } : {}) };
 }
 
 // What a process is part of and how far its values reach: what its own record does not say.
@@ -65,11 +65,12 @@ function aboutProcess(model, processId) {
 }
 
 // The series of readings a model holds (life_series_record): for each, whom it follows, its question, unit and answers,
-// and every reading's stretch of time and shares, with the stretches between readings that none covers. With no ids it
-// is a directory: one line per series, which text narrows by id, subject or question.
-const clip = (text, length) => { const flat = String(text ?? '').replace(/\s+/gu, ' ').trim(); return flat.length > length ? `${flat.slice(0, length - 1)}…` : flat; };
+// and every reading's stretch of time and shares, with the stretches between readings that none covers. A withdrawn
+// reading is history: it counts in none of these and is listed apart, with its reason. With no ids it is a directory:
+// one line per series, which text narrows by id, subject or question.
+const clip = (text, length) => { const flat = String(text ?? '').replace(/\s+/gu, ' ').trim(); return flat.length > length ? `${textStart(flat, length - 1)}…` : flat; };
 const number = (value) => Number(Number(value).toFixed(6));
-export function readSeries(model, { ids = [], text, from, to, offset = 0 } = {}) {
+export function readSeries(model, { ids = [], text, from, to, offset = 0, limit = SERIES_LISTED } = {}) {
   const mm = model?.meaning_model ?? {};
   const events = new Map((mm.events ?? []).map((event) => [event.id, event]));
   const bySeries = new Map();
@@ -85,11 +86,12 @@ export function readSeries(model, { ids = [], text, from, to, offset = 0 } = {})
   const spanOf = (list) => (list.length ? [number(Math.min(...list.map((item) => item.interval.start))), number(Math.max(...list.map((item) => item.interval.end)))] : null);
   if (!ids.length) {
     const wanted = typeof text === 'string' ? text.toLowerCase().split(/\s+/u).filter(Boolean) : [];
-    const rows = [...bySeries].map(([id, cuts]) => { const list = stretches(cuts); const span = spanOf(list);
-      return { id, subject: subjectOf(cuts), question: clip(cuts[0].question, 140), readings: cuts.length, ...(span ? { span } : {}) }; })
+    const rows = [...bySeries].map(([id, cuts]) => { const current = cuts.filter((cut) => !cut.withdrawn); const span = spanOf(stretches(current));
+      return { id, subject: subjectOf(cuts), question: clip(cuts[0].question, 140), readings: current.length, ...(span ? { span } : {}),
+        ...(current.length < cuts.length ? { withdrawn: cuts.length - current.length } : {}) }; })
       .filter((row) => wanted.every((word) => `${row.id} ${row.subject ?? ''} ${row.question}`.toLowerCase().includes(word)))
       .sort((a, b) => String(a.subject).localeCompare(String(b.subject)) || a.id.localeCompare(b.id));
-    const shown = rows.slice(offset, offset + SERIES_LISTED);
+    const shown = rows.slice(offset, offset + limit);
     const nextOffset = offset + shown.length < rows.length ? offset + shown.length : null;
     return { schema: 'meaning-model-lookup/v1', revision: model?.revision?.number ?? null, seriesInModel: bySeries.size, matched: rows.length, series: shown, nextOffset,
       next: `Read a series whole with series: [its id]: its answers, every reading's stretch and shares, and the gaps. Add readings with life_series_record and series: { id } alone.${nextOffset !== null ? ` More: pass offset ${nextOffset}, or narrow with text.` : ''}` };
@@ -100,7 +102,8 @@ export function readSeries(model, { ids = [], text, from, to, offset = 0 } = {})
   for (const id of asked.filter((item) => bySeries.has(item))) {
     const cuts = bySeries.get(id);
     const definition = storedSeries(model, id);
-    const all = stretches(cuts);
+    const all = stretches(cuts.filter((item) => !item.withdrawn));
+    const withdrawn = stretches(cuts.filter((item) => item.withdrawn)).filter((item) => within(item.interval));
     // The stretches no reading covers, between the first reading's start and the last one's end.
     const gaps = []; let covered = all[0]?.interval.end ?? null;
     for (const { interval } of all) { if (interval.start > covered) gaps.push([number(covered), number(interval.start)]); covered = Math.max(covered, interval.end); }
@@ -113,7 +116,9 @@ export function readSeries(model, { ids = [], text, from, to, offset = 0 } = {})
       intervals: chosen.slice(0, READINGS).map(({ cut: reading, interval }) => ({ start: number(interval.start), end: number(interval.end),
         shares: Object.fromEntries((reading.answers ?? []).filter((answer) => answer.weight).map((answer) => [answer.key, number(answer.weight)])),
         tag: String(reading.provenance?.[0] ?? '').split(':')[0], why: clip(String(reading.provenance?.[0] ?? '').split(': ').slice(1).join(': '), 100) })),
-      ...(chosen.length > READINGS ? { moreIntervals: chosen.length - READINGS } : {}) };
+      ...(chosen.length > READINGS ? { moreIntervals: chosen.length - READINGS } : {}),
+      ...(withdrawn.length ? { withdrawn: withdrawn.slice(0, READINGS).map(({ cut: reading, interval }) => ({ start: number(interval.start), end: number(interval.end), reason: clip(reading.withdrawn.reason, 100) })) } : {}),
+      ...(withdrawn.length > READINGS ? { moreWithdrawn: withdrawn.length - READINGS } : {}) };
     const size = JSON.stringify(row).length;
     if (out.length && characters + size > RESULT_CHARACTERS) { cut += 1; continue; }
     out.push(row); characters += size;
@@ -135,7 +140,7 @@ export async function lookupModel(service, input) {
   const wanted = typeof input.text === 'string' ? input.text.toLowerCase().split(/\s+/u).filter(Boolean) : [];
   const timed = input.from !== undefined || input.to !== undefined;
   const { model } = await service.inspectModel({ modelHash: input.modelHash, includeDefinition: true });
-  if (input.series !== undefined) return { modelHash: input.modelHash, ...readSeries(model, { ids: input.series, text: input.text, from: input.from, to: input.to, offset }) };
+  if (input.series !== undefined) return { modelHash: input.modelHash, ...readSeries(model, { ids: input.series, text: input.text, from: input.from, to: input.to, offset, limit: input.limit }) };
   const all = everyRecord(model);
   const asked = new Set(ids);
   // A reading of a series is an Event, a Cut and a link of its own. In a search they would crowd out everything else
@@ -153,10 +158,11 @@ export async function lookupModel(service, input) {
   else if (timed) matches.sort((a, b) => (a.definition.interval?.start ?? Infinity) - (b.definition.interval?.start ?? Infinity) || (b.definition.interval?.end ?? 0) - (a.definition.interval?.end ?? 0));
 
   // What refers to a record asked for by id, and what it refers to: the records around it, by id.
+  const page = matches.slice(offset, offset + limit);
   const around = new Map();
   if (asked.size && fields === 'full') {
     const known = new Map(); for (const record of all) if (!known.has(record.id)) known.set(record.id, record.collection);
-    const targets = matches.slice(0, LINKED_IDS).map((record) => record.id);
+    const targets = [...new Set(page.map((record) => record.id))];
     const referred = new Map(targets.map((id) => [id, new Map()]));
     for (const record of all) {
       const held = strings(record.definition);
@@ -165,7 +171,7 @@ export async function lookupModel(service, input) {
         const by = referred.get(id); by.set(record.collection, [...(by.get(record.collection) ?? []), record.id]);
       }
     }
-    for (const record of matches.slice(0, LINKED_IDS)) {
+    for (const record of page) {
       const refers = [...strings(record.definition)].filter((value) => value !== record.id && known.has(value));
       const by = [...referred.get(record.id)].map(([collection, list]) => [collection, { ids: list.slice(0, REFERRED), ...(list.length > REFERRED ? { more: list.length - REFERRED } : {}) }]);
       around.set(record.id, { ...(refers.length ? { refersTo: refers.slice(0, REFERS), ...(refers.length > REFERS ? { moreRefersTo: refers.length - REFERS } : {}) } : {}),
@@ -174,7 +180,7 @@ export async function lookupModel(service, input) {
   }
 
   const items = []; let characters = 0;
-  for (const record of matches.slice(offset, offset + limit)) {
+  for (const record of page) {
     const item = fields === 'summary' ? line(record)
       : { collection: record.collection, id: record.id, definition: record.definition,
         ...(record.collection === 'processes' ? { about: aboutProcess(model, record.id) } : {}), ...(around.get(record.id) ?? {}) };

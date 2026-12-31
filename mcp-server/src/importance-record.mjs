@@ -11,6 +11,7 @@
 // a top level so full that it no longer picks anything out.
 import { createHash } from 'node:crypto';
 import { worldEvents } from './world-events.mjs';
+import { textStart } from './paging.mjs';
 
 const LEVEL_KEY = /^[a-z][a-z0-9_]{0,63}$/u;
 const MIN_LEVELS = 2, MAX_LEVELS = 12;
@@ -33,7 +34,7 @@ const judgmentIdOf = (scaleId, eventId, holder) => `importance.${createHash('sha
 // sentence or two; the judgment's own reason, the audience and the anchors are refused with a plain message when longer.
 const TEXT_BYTES = 1_024;
 const bytes = (text) => Buffer.byteLength(String(text), 'utf8');
-const clip = (text, max = 300) => { const value = String(text).replace(/\s+/gu, ' ').trim(); return value.length > max ? `${value.slice(0, max - 1)}…` : value; };
+const clip = (text, max = 300) => { const value = String(text).replace(/\s+/gu, ' ').trim(); return value.length > max ? `${textStart(value, max - 1)}…` : value; };
 const provenanceOf = (tag, reason) => [`${tag}: ${clip(reason)}`];
 const fits = (text, what) => { if (bytes(text) > TEXT_BYTES) throw new Error(`${what} is ${bytes(text)} bytes; keep it under ${TEXT_BYTES} bytes (about 1,000 Latin or 300 other characters).`); };
 

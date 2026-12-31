@@ -1,13 +1,19 @@
 // Saying what happened in one small call (life_events_record), and many series in one call (life_series_record many).
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { firstWrite } from '../src/first-write.mjs';
+import { thingKind } from '../src/thing-lines.mjs';
 import { applyModelChange } from '../src/model-change.mjs';
 import { eventsChange } from '../src/events-record.mjs';
+import { indexModel } from '../src/model-questions.mjs';
+import { peopleOf } from '../src/people-check.mjs';
+import { peopleChange as recordPeople } from '../src/people-record.mjs';
 import { seriesChange, seriesChangeMany } from '../src/series-record.mjs';
 import { valuesChange } from '../src/values-record.mjs';
 import { causeRelationId } from '../src/cause-record.mjs';
@@ -69,6 +75,13 @@ test('Events, their moves, people, causes and conclusions become one change', ()
   // The whole change applies as one revision.
   const after = applyModelChange(model, HASH, change).successor;
   assert.equal(after.revision.number, model.revision.number + 1);
+});
+
+test('an initial value copied from the date an Event moves its process at follows the move', () => {
+  const model = world();
+  const moved = applyModelChange(model, HASH, eventsChange(model, { holder: 'test', events: [{ label: 'A happy year', start: 1814, end: 1815, people: [{ id: 'ada' }], moves: [{ process: 'ada.trust', after: 9 }] }] }).change).successor;
+  const trust = moved.processes.find((process) => process.id === 'ada.trust');
+  assert.deepEqual([moved.value_series.find((series) => series.process_id === 'ada.trust').points[0].value, trust.initial_value.value], [9, 9]);
 });
 
 test('the world is widened by recording its root again, in the same call as what lies outside it', () => {
@@ -172,10 +185,11 @@ test('many series in one call are one change, and the single form is unchanged',
   assert.throws(() => seriesChangeMany(model, [ask('ada'), ask('nobody')], 'Unknown.'), /many\[1\] \(nobody-outlook\): No referent nobody/u);
 });
 
-async function connect(t) {
+async function connect(t, state = null) {
   const client = new Client({ name: 'events-record-test', version: '1' });
   const env = { ...process.env, MEANING_MODEL_SURFACE: 'full', MEANING_MODEL_ADDONS: '' };
   delete env.LIFE_SIM_STATE_FILE; delete env.MEANING_MODEL_REPLIES; delete env.MEANING_MODEL_LEAN_RESULTS;
+  if (state) env.LIFE_SIM_STATE_FILE = state;
   await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(here, '..', 'src', 'server.ts')], env }));
   t.after(() => client.close());
   const call = async (name, args) => {
@@ -221,6 +235,58 @@ test('through the real server: reusing an id in a batch fails before writing, wi
   const corrected = (await call('life_events_record', correction)).value;
   assert.equal((await call('life_events_record', correction)).value.modelHash, corrected.modelHash);
   assert.deepEqual((await read(corrected.modelHash)).meaning_model.events.find(e => e.id === 'payment').interval, { start: 1843, end: 1844 });
+});
+
+test('Events sent again under their request id with something corrected are told to take a new one', async (t) => {
+  const { client, call } = await connect(t);
+  const modelHash = await built(call);
+  const accessScopes = ['author'];
+  const { graphHash } = (await call('life_understanding_record', { requestId: 'first', modelHash, holder: 'test', accessScopes, notes: [{ nodeId: 'before', kind: 'question', text: 'Will she trust her?', about: [{ record: 'referent:ada' }] }] })).value;
+  const events = (requestId, text, label = 'The letter is gone') => ({ requestId, previousModelHash: modelHash, holder: 'test', graph: { graphHash, accessScopes },
+    events: [{ id: 'letter', label, start: 1835, end: 1836, people: [{ id: 'ada' }], concluded: [{ who: 'ada', text }] }] });
+  const first = (await call('life_events_record', events('loss', 'My letters are read.'))).value;
+  // Only a conclusion differs: the Events are stored, and the note cannot be under this id.
+  const again = (await call('life_events_record', events('loss', 'My letters are burned.'))).value;
+  assert.equal(again.partial, true);
+  assert.match(again.events.conclusions, /new requestId/u);
+  assert.doesNotMatch(again.events.conclusions, /exactly the same input/u);
+  const corrected = (await call('life_events_record', events('loss-2', 'My letters are burned.'))).value;
+  assert.deepEqual([corrected.partial, corrected.modelHash], [undefined, first.modelHash]);
+  // The Event itself differs: a new id on the old revision would make a second branch of the model, and the message says which to use.
+  const refused = await client.callTool({ name: 'life_events_record', arguments: events('loss', 'My letters are read.', 'The letters are gone') });
+  assert.equal(refused.isError, true);
+  assert.match(refused.content[0].text, /already bound to a different revise-model payload\. .*new requestId, on the revision that request made/u);
+});
+
+test('after a restart, a call sent again under its request id is told that what it recorded stands', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'sent-again-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const accessScopes = ['author']; const verdict = { verdict: 'pass', reason: 'Checked against the case.' };
+  const calls = {
+    life_events_record: (text) => ({ events: [{ id: 'the letter', label: 'The letter is gone', start: 1835, end: 1836, people: [{ id: 'ada' }], concluded: [{ who: 'ada', text }] }] }),
+    life_carve_record: (synthesis) => ({ tag: 'sketch', reason: 'What a life consists of.', concept: { id: 'concept.life', label: 'A life' }, frame: { concept: 'a life', purpose: 'what follows', range: 'every life' }, ascent: [{ label: 'being', differentia: 'that lives' }],
+      candidates: ['work', 'love', 'rest'].map((key) => ({ key, label: `The ${key}`, meaning: `The ${key} in it.`, necessity: verdict, independence: verdict, universality: verdict, outcome: 'part' })), completeness: verdict, synthesis }),
+    life_breadth_record: (reason) => ({ tag: 'sketch', candidate: 'tree:whole', answer: 'modeled', process: 'ada.trust', concept: { label: 'Her trust' }, reason }),
+  };
+  for (const [name, input] of Object.entries(calls)) {
+    const state = join(directory, `${name}.sqlite`);
+    const { client, call } = await connect(t, state);
+    const modelHash = await built(call);
+    const { graphHash } = (await call('life_understanding_record', { requestId: 'first', modelHash, holder: 'test', accessScopes, notes: [{ nodeId: 'before', kind: 'question', text: 'Will she trust her?', about: [{ record: 'referent:ada' }] }] })).value;
+    const send = async (to, text) => (await to(name, { requestId: 'once', previousModelHash: modelHash, holder: 'test', graph: { graphHash, accessScopes }, ...input(text) })).value;
+    const first = await send(call, 'As it was.');
+    assert.equal(first.partial, undefined, `${name}: ${JSON.stringify(first.next)}`);
+    await client.close();
+    const later = await connect(t, state);
+    // Unchanged, and with something corrected that stands only in a note: another model revision is refused as such.
+    for (const text of name === 'life_breadth_record' ? ['As it was.'] : ['As it was.', 'As it is.']) {
+      const again = await send(later.call, text); const said = again.events?.conclusions ?? again.next[0];
+      assert.deepEqual([again.partial, again.modelHash], [true, first.modelHash], name);
+      assert.match(said, /recorded (for it )?before stands?.*this call added none.*new requestId/u);
+      assert.doesNotMatch(said, /exactly the same input/u);
+    }
+    await later.client.close();
+  }
 });
 
 test('a second rebind from before a conclusion needs an explicit branch, a retry still replays', async (t) => {
@@ -328,4 +394,109 @@ test('through the real server: Events in one revision, conclusions with and with
   assert.equal(single.value.series.id, 'ada-outlook');
   const both = await client.callTool({ name: 'life_series_record', arguments: { requestId: 'both', previousModelHash: plain.value.modelHash, reason: 'Both.', ...outlook('ada'), many: [outlook('mother')] } });
   assert.equal(both.isError, true);
+});
+
+test('two Things whose labels shorten to the same id stay two Things, and what happened in the first stays there', () => {
+  const house = { label: 'The room on the first floor of the house', kind: 'place' };
+  const school = { label: 'The room on the first floor of the school', kind: 'place' };
+  const talk = { id: 'event.talk', label: 'They talk', start: 1835, end: 1836, place: house.label };
+  const apply = (model, input) => { const recorded = eventsChange(model, { holder: 'test', ...input }); return [applyModelChange(model, HASH, recorded.change).successor, recorded.change]; };
+  const [first] = apply(world(), { things: [house], events: [talk] });
+  const [model] = apply(first, { things: [school] });
+  const label = (id) => model.meaning_model.referents.find((referent) => referent.id === id)?.boundary;
+  const where = model.meaning_model.event_referent_bindings.find((binding) => binding.id === 'binding.event.talk.place').referent_id;
+  assert.equal(where, 'place.the-room-on-the-first-floor', 'whichever came first keeps the short id');
+  assert.equal(label(where), house.label);
+  assert.equal(model.meaning_model.referents.filter((referent) => referent.id.startsWith('place.')).length, 2);
+  // Each is found by its label, and recorded again under it, in one call too.
+  const placed = (input) => apply(model, input)[1].upsert.event_referent_bindings.find((binding) => binding.role === 'setting').referent_id;
+  assert.equal(label(placed({ events: [{ ...talk, id: 'event.lesson', label: 'A lesson', place: school.label }] })), school.label);
+  assert.equal(apply(model, { things: [school, house] })[0].meaning_model.referents.length, model.meaning_model.referents.length);
+  assert.equal(apply(world(), { things: [school, house] })[0].meaning_model.referents.filter((referent) => referent.id.startsWith('place.')).length, 2);
+});
+
+test('through the real server: an Event with a place and a Thing can be given other dates, and what is bound to them follows', async (t) => {
+  const { call } = await connect(t);
+  let requests = 0;
+  const record = async (previousModelHash, input) => (await call('life_events_record', { requestId: `dates-${requests += 1}`, previousModelHash, holder: 'test', ...input })).value.modelHash;
+  const spans = async (modelHash, part) => (await call('life_model_inspect', { modelHash, includeDefinition: true })).value.model.meaning_model.event_referent_bindings
+    .filter((binding) => binding.interval && binding.id.includes(part)).map((binding) => [binding.id, binding.interval.start, binding.interval.end]);
+  const burn = { id: 'event.burn', label: 'The letters burn' };
+  const house = { label: 'The house', kind: 'place', start: 1805, end: 1860, frame: 'the south-west corner' };
+  const first = await record(await built(call), { things: [house, { label: 'The stove', kind: 'object', within: 'The house', at: [2, 6] }],
+    events: [{ ...burn, start: 1835, end: 1836, place: 'The house', people: [{ id: 'ada', at: [1, 2] }] }] });
+  const dated = (start, end) => [['binding.event.burn.place', start, end], ['binding.position.burn.ada', start, end]];
+  assert.deepEqual(await spans(first, 'burn'), dated(1835, 1836));
+  const moved = { ...burn, start: 1840, end: 1841, revises: { start: 1835, end: 1836 } };
+  assert.deepEqual(await spans(await record(first, { events: [moved] }), 'burn'), dated(1840, 1841), 'moved');
+  assert.deepEqual(await spans(await record(first, { events: [{ ...moved, place: 'The house' }] }), 'burn'), dated(1840, 1841), 'moved, with its place given again');
+  assert.deepEqual(await spans(await record(first, { events: [{ ...burn, start: 1835.25, end: 1835.5 }] }), 'burn'), dated(1835.25, 1835.5), 'narrowed');
+  assert.deepEqual(await spans(await record(first, { events: [{ ...burn, start: 1834, end: 1837 }] }), 'burn'), dated(1834, 1837), 'widened');
+  // Within the span of the place and of the person, where the Event reaches past it.
+  assert.deepEqual(await spans(await record(first, { events: [{ ...burn, start: 1804, end: 1837 }] }), 'burn'), [['binding.event.burn.place', 1805, 1837], ['binding.position.burn.ada', 1810, 1837]]);
+  assert.deepEqual(await spans(await record(first, { events: [{ id: 'event.sale', label: 'The house is sold', start: 1804, end: 1806, place: 'The house' }] }), 'sale'), [['binding.event.sale.place', 1805, 1806]]);
+  // A Thing until an earlier end, with where it stands.
+  const shorter = await record(first, { things: [{ label: 'The stove', kind: 'object', end: 1850 }] });
+  assert.deepEqual(await spans(shorter, 'stove'), [['binding.position.thing.the-stove', 1805, 1850], ['binding.thing.the-stove.life.subject', 1805, 1850]]);
+});
+
+test('an Event keeps its written description when it is recorded again, and one made from its label follows the label', () => {
+  const model = world();
+  const root = model.meaning_model.events.find((event) => event.id === 'event.world');
+  root.boundary = 'A mill town'; root.description = 'The mill feeds the town. The river decides which years are good.';
+  const again = (from, event) => eventsChange(from, { holder: 'test', events: [event] }).change.upsert.events.find((item) => item.id === event.id);
+  assert.equal(again(model, { id: 'event.world', label: 'A mill town', start: 1790, end: 1870 }).description, root.description, 'widening the world, as the message on what lies outside it asks');
+  assert.equal(again(model, { id: 'event.world', label: 'A mill town by a river', start: 1790, end: 1870 }).description, root.description);
+  const fair = { id: 'event.fair', label: 'A fair', start: 1840, end: 1841 };
+  const recorded = applyModelChange(model, HASH, eventsChange(model, { holder: 'test', events: [fair] }).change).successor;
+  assert.equal(again(recorded, { ...fair, label: 'The spring fair' }).description, 'The spring fair');
+});
+
+test('someone keeps their role in an Event, and the Event what it rests on, when only their place in it is added', () => {
+  const burn = { id: 'event.burn', label: 'The letters burn', start: 1835, end: 1836 };
+  const recorded = eventsChange(world(), { holder: 'test', things: [{ label: 'The kitchen', kind: 'place', frame: 'the door' }],
+    events: [{ ...burn, place: 'The kitchen', tag: 'source', people: [{ id: 'mother', role: 'the one who burns them' }] }] });
+  assert.match(recorded.pointers.join('\n'), /where does each one stand there/u, 'the tool asks for the next call');
+  const model = applyModelChange(world(), HASH, recorded.change).successor;
+  const again = (event) => { const { change } = eventsChange(model, { holder: 'test', events: [{ ...burn, ...event }] });
+    const mother = change.upsert.event_referent_bindings.find((binding) => binding.id === 'binding.event.burn.mother');
+    return [mother.role, mother.provenance[0], change.upsert.events[0].provenance[0]]; };
+  assert.deepEqual(again({ people: [{ id: 'mother', at: [1, 2] }] }), ['the one who burns them', 'source: life_events_record by test', 'source: life_events_record by test']);
+  // What the call gives still counts.
+  assert.deepEqual(again({ tag: 'invented', people: [{ id: 'mother', role: 'witness' }] }), ['witness', 'invented: life_events_record by test', 'invented: life_events_record by test']);
+});
+
+test('people and Things are found by their name or label in any alphabet, and a Thing also when it was given an id of its own', () => {
+  const life = { born: 1820, until: 1860, processes: false, inner: false };
+  const cast = recordPeople(world(), { holder: 'test', people: [{ name: 'Анна Каренина', ...life }, { name: 'Zoë', ...life }] });
+  const model = applyModelChange(world(), HASH, cast.change).successor;
+  const bound = (event, things) => { const { change } = eventsChange(model, { holder: 'test', things, events: [{ id: 'event.visit', label: 'A visit', start: 1850, end: 1851, ...event }] });
+    return change.upsert.event_referent_bindings.filter((binding) => binding.id.startsWith('binding.event.visit.')).map((binding) => binding.referent_id); };
+  assert.deepEqual(bound({ people: [{ id: 'Анна Каренина' }, { id: 'Zoë' }] }), cast.receipt.ids);
+  assert.match(bound({ place: 'Вокзал' }, [{ label: 'Вокзал', kind: 'place' }])[0], /^place\.[0-9a-f]{8}$/u);
+  assert.deepEqual(bound({ place: 'The old house' }, [{ id: 'house', label: 'The old house', kind: 'place' }]), ['house']);
+  assert.deepEqual(bound({ place: 'house', people: [{ id: 'The bell' }] }, [{ id: 'house', label: 'The old house', kind: 'place' }, { id: 'bell.1', label: 'The bell', kind: 'object' }]), ['house', 'bell.1']);
+  // Two Things with one label: neither is guessed.
+  assert.throws(() => bound({ place: 'The inn' }, [{ id: 'inn.a', label: 'The inn', kind: 'place' }, { id: 'inn.b', label: 'The inn', kind: 'place' }]), /place names The inn, which is not a Thing/u);
+});
+
+test('a Thing whose kind has the word human or person in it stays a Thing', () => {
+  const things = [{ label: 'Old Uppsala', kind: 'human settlement' }, { label: 'The mill company', kind: 'legal person' }];
+  const cast = recordPeople(world(), { holder: 'test', people: [{ name: 'Zoë', born: 1820, until: 1860, processes: false, inner: false }] });
+  let model = applyModelChange(world(), HASH, cast.change).successor;
+  model = applyModelChange(model, HASH, eventsChange(model, { holder: 'test', things }).change).successor;
+  // It can be recorded again, be a place and take part.
+  const { change } = eventsChange(model, { holder: 'test', things, events: [{ id: 'event.market', label: 'A market', start: 1850, end: 1851, place: 'Old Uppsala', people: [{ id: 'The mill company' }] }] });
+  assert.deepEqual(change.upsert.event_referent_bindings.map((binding) => binding.referent_id), ['thing.old-uppsala', 'thing.the-mill-company']);
+  // The people check asks for the life of the person alone.
+  assert.deepEqual(peopleOf(indexModel(model)).map((referent) => referent.id), cast.receipt.ids);
+});
+
+test('the word given for the kind of a Thing is stored as given, in any alphabet', () => {
+  const kinds = ['château', 'кафе', '寺', 'Public House', 'place', 'a school for the children of the poor'];
+  const { change } = eventsChange(world(), { holder: 'test', things: kinds.map((kind, index) => ({ label: `Thing ${index}`, kind })) });
+  assert.deepEqual(change.upsert.referents.map((referent) => [thingKind(referent), referent.continuity_criterion]),
+    ['château', 'кафе', '寺', 'public-house', 'place', 'a school for the children of the poor'].map((kind) => [kind, `the same ${kind.replace('-', ' ')}`]));
+  assert.deepEqual(change.upsert.referents.map((referent) => referent.id.split('.')[0]), ['thing', 'thing', 'thing', 'thing', 'place', 'thing']);
+  assert.throws(() => eventsChange(world(), { holder: 'test', things: [{ label: 'Ada', kind: 'Person' }] }), /a person is recorded with life_people_record/u);
 });

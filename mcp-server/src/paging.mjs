@@ -39,6 +39,13 @@ export function textPart(text, start, size) {
   return { part: text.slice(start, end), end };
 }
 
+/// The start of a text, at most size long and ending on a whole character: what a text is shortened to.
+export function textStart(text, size) {
+  if (size <= 0) return '';
+  const { part, end } = textPart(text, 0, size);
+  return end > size ? '' : part;
+}
+
 /// A whole text read in parts: one part, with its place, the sha256 of the whole (so a reader can check what it put
 /// back together), and the cursor to the next part when there is one. An optional serialized limit includes escaped
 /// text, metadata and the cursor; the raw character count alone does not bound an MCP result's size.

@@ -43,6 +43,28 @@ export function narrativeDefinitionDelta(before, after) {
   };
 }
 
+// A link to one dated value names it twice: by its place in the series, in its path, and by its time, in its provenance
+// (value-at:<series>=<time>), which is how a rebind finds the value again. Where a revision moves the path within one
+// model and leaves the old time beside it, the time is written anew from the series.
+export async function redateMovedLinks(edges, previousEdges, readModel) {
+  const stored = new Map((previousEdges ?? []).map((edge) => [edge.id, edge]));
+  const moves = edges.flatMap((edge) => ['source', 'target'].flatMap((side) => {
+    const end = edge[side]; const before = stored.get(edge.id)?.[side];
+    const index = end?.anchor_kind === 'value_series' ? /^\/points\/(\d+)(?:\/|$)/u.exec(end.path ?? '')?.[1] : undefined;
+    const prefix = `value-at:${end?.anchor_id}=`;
+    return index === undefined || !before || (before.anchor_id === end.anchor_id && before.path === end.path)
+      || !Array.isArray(edge.provenance) || !edge.provenance.some((entry) => String(entry).startsWith(prefix)) ? [] : [{ edge, seriesId: end.anchor_id, index: Number(index), prefix }];
+  }));
+  if (!moves.length) return edges;
+  const series = new Map(((await readModel())?.value_series ?? []).map((item) => [item.id, item]));
+  const provenance = new Map();
+  for (const { edge, seriesId, index, prefix } of moves) {
+    const time = series.get(seriesId)?.points?.[index]?.time;
+    if (Number.isFinite(time)) provenance.set(edge, [...new Set((provenance.get(edge) ?? edge.provenance).map((entry) => (String(entry).startsWith(prefix) ? `${prefix}${time}` : entry)))]);
+  }
+  return edges.map((edge) => (provenance.has(edge) ? { ...edge, provenance: provenance.get(edge) } : edge));
+}
+
 export function validateNarrativeDelta(delta) {
   if (!isRecord(delta)) throw new Error('delta must be an object.');
   const unknown = Object.keys(delta).filter((key) => !DELTA_FIELDS.includes(key));

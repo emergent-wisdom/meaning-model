@@ -3,7 +3,7 @@
 // the model holds it (a number with its band, or a named state, with its tag and note), and says what it left out and
 // how to get it.
 import * as z from 'zod/v4';
-import { questionModel } from './model-questions.mjs';
+import { indexModel, levelsDuring, questionModel } from './model-questions.mjs';
 import { extent } from './arrays.mjs';
 
 const id = z.string().trim().min(1).max(512);
@@ -75,6 +75,8 @@ export async function queryValues(service, raw) {
   const series = model.value_series ?? [];
   const within = (p) => (input.from === undefined || p.time >= input.from) && (input.to === undefined || p.time <= input.to);
   const range = input.from !== undefined || input.to !== undefined ? { from: input.from ?? null, to: input.to ?? null } : null;
+  // A level is no dated value: it reads its process over the whole of an Event, so it is given beside them.
+  const levelsOf = levelsDuring(indexModel(model), input.from ?? -Infinity, input.to ?? Infinity);
 
   if (!input.processIds.length) {
     // A directory of the measures: enough to choose which to read.
@@ -90,7 +92,7 @@ export async function queryValues(service, raw) {
       const own = seriesOf.get(process.id) ?? [];
       const times = own.flatMap((item) => (item.points ?? []).filter(within).map((p) => p.time));
       return { processId: process.id, label: label(process), unit: process.unit ?? null, series: own.length, values: times.length,
-        ...(times.length ? { span: extent(times) } : {}) };
+        ...(times.length ? { span: extent(times) } : {}), ...(levelsOf.has(process.id) ? { levels: levelsOf.get(process.id).length } : {}) };
     });
     return { schema: 'meaning-model-values/v1', modelHash: input.modelHash, ...(range ? { range } : {}),
       processes: listed.slice(0, 200), ...(listed.length > 200 ? { moreProcesses: listed.length - 200 } : {}),
@@ -113,7 +115,12 @@ export async function queryValues(service, raw) {
           const shown = new Set(kept);
           thinned = { shown: kept.length, of: all.length, rule: 'the first and last, every change of state that fits, then evenly spaced',
             changesOfState: changes.length, changesOfStateShown: changes.filter((i) => shown.has(all[i])).length };
-        } else thinned = { shown: kept.length, of: all.length, rule: 'evenly spaced, plus the first, last, lowest and highest' };
+        } else {
+          // With room for only two or three values, the lowest or the highest may not be among them.
+          const [low, high] = extent(all.map((p) => p.value));
+          const [there, left] = [true, false].map((shown) => [['lowest', low], ['highest', high]].filter(([, value]) => kept.some((p) => p.value === value) === shown).map(([name]) => name));
+          thinned = { shown: kept.length, of: all.length, rule: left.length ? `the ${there.length ? `first, last and ${there[0]}` : 'first and last'}; the ${left.join(' and ')} did not fit` : 'evenly spaced, plus the first, last, lowest and highest' };
+        }
       }
       out.push({ processId, label: label(process), unit: process.unit ?? null, ...(item.holder ? { holder: item.holder } : {}), seriesId: item.id,
         values: all.length, ...(thinned ? { thinned } : {}), points: kept.map((p) => ({ ...p })) });
@@ -123,7 +130,10 @@ export async function queryValues(service, raw) {
   const others = processes.size - found.length;
   const edges = model.decomposition ?? [];
   const about = Object.fromEntries(found.map((processId) => [processId, aboutProcess(processes.get(processId), edges)]));
+  const levels = found.flatMap((processId) => thin(levelsOf.get(processId) ?? [], input.maxPoints).map((level) => ({ processId, ...level })));
+  const moreLevels = found.reduce((n, processId) => n + (levelsOf.get(processId)?.length ?? 0), 0) - levels.length;
   return { schema: 'meaning-model-values/v1', modelHash: input.modelHash, ...(range ? { range } : {}), about, series: out,
+    ...(levels.length ? { levels } : {}), ...(moreLevels ? { moreLevels } : {}),
     ...(missing.length ? { notVisible: missing, notVisibleReason: 'Not a process of this model, or not visible with these accessScopes.' } : {}),
     otherProcesses: others, ...(others ? { next: 'Leave processIds empty for the directory of every measure.' } : {}) };
 }

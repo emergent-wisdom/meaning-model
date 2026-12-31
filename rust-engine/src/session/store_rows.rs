@@ -8,6 +8,7 @@
 //! a row read later is checked against its seal before it is used. Validating every revision again is an explicit
 //! audit. The session holds the headers of every revision, the rows it has not yet written, and caches of what it read.
 
+use super::persistence::read_stored_json;
 use crate::model::narrative::{
     MaterializedNarrative, NarrativeGraphRevision, NarrativeGraphSource, NarrativeSourceSnapshot,
     StoredNarrativeRevision,
@@ -584,7 +585,7 @@ impl SnapshotStore {
             ))
         })?;
         let stored: crate::model::narrative::StoredNarrativeSourceSnapshot =
-            serde_json::from_slice(&bytes).map_err(|cause| {
+            read_stored_json(&bytes).map_err(|cause| {
                 error(format!(
                     "failed to decode narrative source snapshot {snapshot_hash}: {cause}"
                 ))

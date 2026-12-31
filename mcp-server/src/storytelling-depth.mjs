@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import * as z from 'zod/v4';
 import { prepareAuthorRecord, readAuthorGraph } from './storytelling-authoring.mjs';
 import { lifeTrendsSchema, verifyLifeTrajectoryRecords } from './storytelling-life-trends.mjs';
+import { textStart } from './paging.mjs';
 
 const id = z.string().trim().min(1).max(256);
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -297,7 +298,7 @@ export async function recordModelDepthReview(service, raw) {
   }
   if (outside.size === 1) {
     const [[nodeId, { index, subject }]] = outside;
-    throw new Error(`Model-depth finding ${index} (${JSON.stringify(subject.slice(0, 80))}) cites node ${nodeId}, which is outside the reviewed evidence. Add it to contextNodeIds and prepare the review again, or cite a reviewed node.`);
+    throw new Error(`Model-depth finding ${index} (${JSON.stringify(textStart(subject, 80))}) cites node ${nodeId}, which is outside the reviewed evidence. Add it to contextNodeIds and prepare the review again, or cite a reviewed node.`);
   }
   if (outside.size > 1) {
     throw new Error(`Model-depth findings cite ${outside.size} nodes outside the reviewed evidence: ${[...outside].map(([nodeId, { index }]) => `${nodeId} (first cited by finding ${index})`).join(', ')}. Add them to contextNodeIds and prepare the review again, or cite reviewed nodes.`);

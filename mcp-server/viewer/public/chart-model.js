@@ -6,7 +6,7 @@
 // scales, relations, cause assessments, the decomposition and its kinds, declared sums, dated values (as the time views
 // project them) and Cut series. Nothing is placed from a name or prose.
 import { snapshotRows } from './snapshot-index.js';
-import { temporalWindow, isCalendarTime, calendarDateOf, calendarTimeOf, calendarTickAt, numericTimeTicks, nativeTimeText, nativeDurationText } from './temporal-layout.js';
+import { temporalWindow, largest, isCalendarTime, calendarDateOf, calendarTimeOf, calendarTickAt, calendarYearOf, numericTimeTicks, nativeTimeText, nativeDurationText } from './temporal-layout.js';
 
 // Records of the world (and of a model that declares no roots). A person's inner process is drawn in rows of its own;
 // readings and any other context (a holder's understanding, a document) are never drawn as Events of the world.
@@ -58,8 +58,8 @@ export function timeLabel(t, { unit, present, span = Infinity }) {
   if (!Number.isFinite(t)) return '';
   if (!isCalendarTime(unit)) return nativeTimeText(t, unit);
   if (present - t >= 5000) { const ago = present - t; const round = ago >= 100000 ? 10000 : ago >= 20000 ? 1000 : 100; return `${grouped(Math.round(ago / round) * round)} years ago`; }
-  // A decimal year is the year it falls in (2025.9 is late 2025); before 1 CE the nearest year is named.
-  if (span > 30 || t < 1) { const year = t >= 1 ? Math.floor(t) : Math.round(t); return year < 0 ? `${grouped(-year)} BCE` : year <= 1 ? '1 CE' : `${year}`; }
+  // A decimal year is the year it falls in: 2025.9 is late 2025, and -43.3 falls in 44 BCE, which runs from -44 to -43.
+  if (span > 30 || t < 1) { const year = calendarYearOf(t, unit); return year < 0 ? `${grouped(-year)} BCE` : year <= 1 ? '1 CE' : `${year}`; }
   const date = calendarDateOf(t, unit);
   if (span > 1.5) return `${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
   const day = `${date.getUTCDate()} ${MONTHS[date.getUTCMonth()]} ${date.getUTCFullYear()}`;
@@ -80,7 +80,7 @@ export function axisTicks(axis, unit, present, widthPx, labelWidth = (text) => t
   const frac = axisFraction(axis);
   const span = axis.end - axis.start;
   const candidates = []; // [t, text]
-  const year = (y) => [calendarTickAt(y, 0, 1, unit), y < 0 ? `${grouped(-y)} BCE` : y <= 1 ? '1 CE' : `${y}`];
+  const name = (y) => (y < 0 ? `${grouped(-y)} BCE` : y <= 1 ? '1 CE' : `${y}`), year = (y) => [calendarTickAt(y, 0, 1, unit), name(y)];
   if (isCalendarTime(unit) && axis.kind === 'log') {
     for (const ago of [1e9, 1e8, 1e7, 1e6, 3e5, 1e5, 3e4, 1e4]) if (present - ago >= axis.start) candidates.push([present - ago, `${grouped(ago)} years ago`]);
     // Calendar years from the first round thousand on, finer steps only where recent time has room for them.
@@ -92,7 +92,7 @@ export function axisTicks(axis, unit, present, widthPx, labelWidth = (text) => t
     for (const t of numericTimeTicks(axis.start, axis.end)) candidates.push(year(Math.round(t)));
   } else if (isCalendarTime(unit) && span > 0.25) {
     for (const every of [12, 6, 3, 1]) for (let y = Math.floor(axis.start); y <= Math.ceil(axis.end); y += 1) for (let month = 0; month < 12; month += every) {
-      candidates.push([calendarTickAt(y, month, 1, unit), month === 0 ? `${y}` : `${MONTHS[month]} ${y}`]);
+      candidates.push([calendarTickAt(y, month, 1, unit), month === 0 ? name(y) : `${MONTHS[month]} ${name(y)}`]);
     }
   } else if (isCalendarTime(unit)) {
     // Days, and hours when the span is a few days or less, at midnight and round hours of the model's calendar.
@@ -207,6 +207,9 @@ export function chartModel(data) {
   const { scalars: series, cuts: cutRows } = snapshotRows(data);
   const seriesOf = new Map();
   for (const s of series) { if (!seriesOf.has(s.processId)) seriesOf.set(s.processId, []); seriesOf.get(s.processId).push(s); }
+  // The dated values a process has, also where they make no line: a single one, or some that conflict.
+  const datedOf = new Map();
+  for (const s of data.typedScalarSeries ?? []) if (s.points?.length) datedOf.set(s.processId, (datedOf.get(s.processId) ?? 0) + s.points.length);
   const label = (id) => processes.get(id)?.scale?.label ?? labelFromId(id);
   const about = (id) => {
     const role = processes.get(id)?.scale?.semantic_role ?? null; if (!role) return null;
@@ -245,7 +248,7 @@ export function chartModel(data) {
       if (processes.get(part)?.value_type?.kind !== 'scalar') { unlisted('not a number'); continue; }
       if (unitOf(part) !== unit) { unlisted(`its unit, ${unitOf(part) || 'none stated'}, is not ${unit || 'none stated'}`); continue; }
       const all = seriesOf.get(part) ?? [];
-      if (!all.length) { unlisted('no dated values'); continue; }
+      if (!all.length) { unlisted(!datedOf.has(part) ? 'no dated values' : datedOf.get(part) === 1 ? 'one dated value, so no line' : 'dated values that make no line'); continue; }
       const mine = all.filter((x) => (x.holder ?? null) === (s.holder ?? null));
       if (!mine.length) { unlisted('held by someone else'); continue; }
       if (mine.length > 1) { unlisted('several series of its holder'); continue; }
@@ -254,7 +257,7 @@ export function chartModel(data) {
       if (wholeBelow) { unlisted('the whole has values below zero'); continue; }
       members.push({ id: part, label: label(part), about: about(part), series: mine[0] });
     }
-    const layers = { members, listed, times: [], gap: false, over: false, exceeds: [], top: 0, peak: Math.max(0, ...s.points.map((p) => p.v)) };
+    const layers = { members, listed, times: [], gap: false, over: false, exceeds: [], top: 0, peak: Math.max(0, largest(s.points.map((p) => p.v))) };
     if (!members.length) return layers;
     // Where the whole and every stacked part are recorded, at the dates any of them is recorded.
     const every = [s, ...members.map((m) => m.series)];
@@ -397,7 +400,7 @@ export function chartModel(data) {
   // else the latest moment an Event reaches.
   const valueTimes = [...series.flatMap((s) => s.points.map((p) => p.t)), ...cutRows.flatMap((r) => r.points.map((p) => p.t))].filter((t) => Number.isFinite(t) && t <= window.end);
   const recorded = valueTimes.length ? valueTimes : events.map((e) => e.end).filter((t) => Number.isFinite(t) && t <= window.end);
-  const latest = recorded.length ? Math.max(...recorded) : window.end;
+  const latest = recorded.length ? largest(recorded) : window.end;
   // The rows are first read at the latest moment when the most of them have a value, so a model of lives that end
   // before its last record does not open on empty rows.
   const domains = series.map((s) => [s.points[0].t, s.points.at(-1).t]);
@@ -411,7 +414,7 @@ export function chartModel(data) {
     wholes, partsOf, events, eventRows, scaleChoices: scaleChoices.map((s) => ({ id: s.id, audience: s.audience ?? null, count: s.count })),
     defaultScale: scaleChoices[0]?.id ?? null, links, why: whyOf, rows, tagCounts,
     tree: { rowOf: (id) => rowOfProcess.get(id) ?? null, from: treeFrom, path: pathTo, up: upOf },
-    unvalued: (model.processes ?? []).filter((p) => !String(p.id).startsWith('profile.') && !seriesOf.has(p.id) && !placed.has(p.id)).length,
+    unvalued: (model.processes ?? []).filter((p) => !String(p.id).startsWith('profile.') && !seriesOf.has(p.id) && !datedOf.has(p.id) && !placed.has(p.id)).length,
     byId: new Map(dated.map((x) => [x.id, x])),
   };
 }

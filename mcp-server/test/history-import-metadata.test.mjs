@@ -73,3 +73,13 @@ test('valid v1 and v2 files, including legacy files without revisionCount, still
   }
   assert.equal(f.writes(), 8);
 });
+
+test('an export that an earlier version returned with its reply\'s report inside still imports, inline and from a file', async (t) => {
+  const f = await setup(t);
+  const exported = { ...f.history, bundleSha256: historyDigest(f.history).sha256, holds: { schema: 'meaning-model-work-holds/v1', world: ['1 process.'] } };
+  assert.equal((await importConstructionHistory(f.service, { requestId: 'inline', history: exported })).verified, true);
+  const sourcePath = await f.write('with-report', f.history); await writeFile(sourcePath, JSON.stringify(exported));
+  assert.equal((await importConstructionHistory(f.service, { requestId: 'file', sourcePath })).verified, true);
+  // Any other field is part of what the checksum covers.
+  await assert.rejects(importConstructionHistory(f.service, { requestId: 'other', history: { ...exported, holds: { world: [] } } }), /does not match its bundleSha256/u);
+});

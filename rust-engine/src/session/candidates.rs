@@ -14,7 +14,7 @@ use crate::model::candidate::{
 };
 use crate::model::compile::CompiledModel;
 use crate::model::trajectory::summarize_model_trajectory;
-use crate::model::transition::roll_model_transition;
+use crate::model::transition::{roll_new_query, roll_stored_query};
 use crate::model::view::{
     candidate_original_view, candidate_record_view, normalize_view, world_view, ViewSpec,
 };
@@ -83,7 +83,7 @@ impl MachineSession {
         let model = self.models.get(&parent.model_hash)?.ok_or_else(|| {
             machine_error("not_found", format!("unknown model {}", parent.model_hash))
         })?;
-        let result = roll_model_transition(&model, &parent, query)?;
+        let result = roll_new_query(&model, &parent, query)?;
         let record = CandidateRecord {
             status: CandidateStatus::Pending,
             candidate: result.candidate,
@@ -201,7 +201,7 @@ impl MachineSession {
             .roll_index
             .checked_add(1)
             .ok_or_else(|| machine_error("invalid_request", "roll_index overflow"))?;
-        let result = roll_model_transition(&model, &original.parent, query)?;
+        let result = roll_stored_query(&model, &original.parent, query)?;
         let record = CandidateRecord {
             status: CandidateStatus::Pending,
             candidate: result.candidate,

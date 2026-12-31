@@ -107,6 +107,21 @@ test('alignment audit selects canon records by default, excludes the title and a
   assert.equal(task.graphMutation, false);
 });
 
+test('an audit that takes only the first sixty records of a graph says how many it left out', async () => {
+  const f = auditFixture();
+  f.view.graph = { revision: { number: 3 } };
+  f.view.nodes.push(...Array.from({ length: 60 }, (_, index) => ({ id: `fact.${index}`, role: 'metadata', node_type: 'authored_fact', text: `Fact ${index}.` })));
+  let stored = null;
+  f.service.applyNarrativeBatch = async (input) => { stored = JSON.parse(input.narrativeBatch.add_nodes[0].text); return { graphHash: 'b2'.repeat(32), stored: true }; };
+  const estimator = { backend: 'typesafe', model: 'jev-test', async estimate(state, questions) { return { answers: Object.fromEntries(Object.keys(questions).map((key) => [key, { type: 'noul', noul: 0.1 }])) }; } };
+  const input = { graphHash, rootId: 'story', accessScopes: ['story-author'], chunk: 'whole' };
+  const audit = await prepareAlignmentAudit(f.service, { ...input, record: { requestId: 'many', nodeId: 'audit.many' } }, estimator);
+  assert.deepEqual([audit.records.length, audit.recordsLeftOut, stored.recordsLeftOut], [60, 2, 2]);
+  assert.match(audit.warnings[0], /^2 of the 62 records .*recordNodeIds/u);
+  const named = await prepareAlignmentAudit(f.service, { ...input, recordNodeIds: ['fact.58', 'fact.59'] });
+  assert.ok(!('recordsLeftOut' in named) && !('warnings' in named), 'the caller chose these');
+});
+
 test('alignment audit scores whole and passages, flags at the threshold, and reports usage', async () => {
   const f = auditFixture();
   const seen = [];
@@ -211,6 +226,19 @@ test('supplied distributions are placed without an estimator, and rebind moves t
   const rebindRead = f.calls.filter(([kind]) => kind === 'query').at(-1)[1];
   assert.deepEqual(reviseGraph.accessScopes, rebindRead.accessScopes, 'the service reads the predecessor with the scopes the rebind read it with');
   assert.equal(result.graphMutation, true);
+});
+
+test('a supplied remainder that is raised to fill the whole is not recorded as given', async () => {
+  const answers = [{ key: 'sold', meaning: 'She signs.' }, { key: 'kept', meaning: 'She does not.' }];
+  const place = async (probabilities) => {
+    const { proposals: [proposal] } = await proposeCutShares({ question: 'Is it sold?', answers, situations: [{ id: 'sale', text: 'Ada sits before the contract.' }],
+      distributions: [{ situationId: 'sale', probabilities, suppliedBy: 'ada' }] });
+    return [Number(proposal.answers.at(-1).weight.toFixed(6)), proposal.provenance[0]];
+  };
+  const [raised, said] = await place({ sold: 0.5, kept: 0.2, remainder: 0.1 });
+  assert.equal(raised, 0.3);
+  assert.match(said, /^supplied:ada; a distribution supplied by ada over the answer keys, which summed to 0\.8000: the missing 0\.2000 was added to the remainder, given as 0\.1; not estimator output/u);
+  for (const whole of [{ sold: 0.5, kept: 0.2, remainder: 0.3 }, { sold: 0.5, kept: 0.2 }]) assert.deepEqual(await place(whole), [0.3, 'supplied:ada; a distribution supplied by ada over the answer keys, recorded as given; not estimator output, not canon']);
 });
 
 test('rebind refuses partial projections, non-model sources, unrelated models and already-bound models', async () => {
@@ -380,6 +408,11 @@ test('ingest notes land under their holder\'s own root, never under whichever ro
     { nodeId: 'note.b', text: 'Two.', holder: 'Ada [modeler]', kind: null, title: null, aboutEventIds: ['event.teen'], links: [] }] });
   assert.equal(twin.narrativeBatch.add_roots.length, 1);
   assert.equal(new Set(twin.narrativeBatch.add_nodes.filter((node) => node.node_type === 'understanding_process_root').map((node) => node.id)).size, 1);
+  // Two names in other alphabets shorten to the same id too, but they are two holders.
+  const two = buildIngestNotes(view, { graphHash, accessScopes: ['research'], eventIds: new Set(['event.teen']), provenance: ['p'], notes: ['李清照', 'Анна'].map((holder, index) => (
+    { nodeId: `note.${index}`, text: 'One.', holder, kind: null, title: null, aboutEventIds: ['event.teen'], links: [] })) });
+  assert.deepEqual(two.narrativeBatch.add_nodes.filter((node) => node.node_type === 'understanding_process_root').map((node) => node.holder), ['李清照', 'Анна']);
+  assert.deepEqual(two.narrativeBatch.add_edges.filter((edge) => edge.relation === 'contains').map((edge) => edge.source.node_id), two.rootIds);
 });
 
 test('ingest validates parents, participants, duplicates and pending estimates', async () => {

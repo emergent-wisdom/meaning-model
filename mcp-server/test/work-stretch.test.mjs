@@ -244,3 +244,28 @@ test('through the real server, with no add-on: every tool that adds to the model
   reply = await back.call('life_values_record', value(40));
   assert.equal(reply.stored, true);
 });
+
+test('through the real server: the round on a model registered here starts with its registration, whatever is written first, and a model an earlier process took further was here before', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'work-stretch-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const stateFile = join(directory, 'state.sqlite');
+  const { call, close } = await connect(t, stateFile);
+  const first = firstWrite().arguments;
+  first.model.meaning_model.events[0].interval = { start: 1800, end: 1900 };
+  let modelHash = (await call('life_model_register', first)).modelHash;
+  // A division is written first, then the harvest year by year: one stretch, and nothing waits.
+  const { concept: { process, ...concept }, candidates, ...division } = carved(modelHash);
+  modelHash = (await call('life_carve_record', { ...division, concept, candidates: candidates.map(({ processId, ...candidate }) => candidate) })).modelHash;
+  const value = (step) => ({ requestId: `v${step}`, previousModelHash: modelHash, ...harvest(1800 + step) });
+  let reply = await call('life_values_record', value(1)); modelHash = reply.modelHash;
+  assert.doesNotMatch(JSON.stringify(reply.values), /here before this round began/u);
+  for (let step = 2; step <= 11; step += 1) { reply = await call('life_values_record', value(step)); modelHash = reply.modelHash; }
+  assert.match(reply.values.next[1], /^Review of areas: 12 revisions of the model since it was begun, .* after 8 more revisions, adding to the model waits until you have\. /u);
+  await close();
+
+  // Another process registers the same model again, finds its newest revision and goes on: the model was here before.
+  const back = await connect(t, stateFile);
+  await back.call('life_model_register', first);
+  reply = await back.call('life_values_record', value(12));
+  assert.match(reply.values.next[1], /^Review of areas: this model was here before this round began, .* after 9 more revisions, adding to the model waits until you have\. /u);
+});

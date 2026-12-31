@@ -32,7 +32,7 @@ const SEED = Object.freeze({
 export function firstWrite() {
   return {
     tool: 'life_model_register',
-    note: 'Your first write can be this seed, before any further reading: give the model an id, its unit of time, the world Event\'s name and interval (the span the work covers), and the root process\'s label, measure and first value, then register it. Your next few writes make a rough model of the whole beneath it, before depth: open its top processes with life_values_record (process {label, unit or scale, parent: "world"}) with guessed values across the whole span, tagged sketch, and say what happened with life_events_record. Read the grammar before you write records by hand.',
+    note: 'Your first write can be this seed, before any further reading: give the request and the model an id of their own, the model its unit of time, the world Event\'s name and interval (the span the work covers), and the root process\'s label, measure and first value, then register it. Your next few writes make a rough model of the whole beneath it, before depth: open its top processes with life_values_record (process {label, unit or scale, parent: "world"}) with guessed values across the whole span, tagged sketch, and say what happened with life_events_record. Read the grammar before you write records by hand.',
     arguments: { requestId: 'seed', model: structuredClone(SEED) },
   };
 }

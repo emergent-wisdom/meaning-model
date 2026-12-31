@@ -35,15 +35,15 @@ import { createHash } from 'node:crypto';
 import * as z from 'zod/v4';
 import { definitionFromCompleteView, narrativeDefinitionDelta } from './narrative-delta.mjs';
 import { noEventLinkDeclaration } from './narrative-grounding.mjs';
-import { resolveAppendHead } from './graph-head.mjs';
+import { inTurn, resolveAppendHead } from './graph-head.mjs';
 import { processSubjects } from './revision-check.mjs';
 import { applyModelChange } from './model-change.mjs';
-import { conclusionNotes, eventsChange, slug as personSlug } from './events-record.mjs';
+import { conclusionNotes, eventsChange, personFinder } from './events-record.mjs';
 import { rebindNarrativeGraph } from './narrative-rebind.mjs';
-import { modelHeadsAfter, recordUnderstanding } from './construction-record.mjs';
+import { addedNow, modelHeadsAfter, notesStored, recordUnderstanding, requestIdTaken, storeMissing } from './construction-record.mjs';
 import { importanceRanks } from './importance-rank.mjs';
 import { saveFolder, saveNarrative } from './narrative-save.mjs';
-import { eventDescendants, indexModel, modelJumps, modelQuestions, NUMBER_KINDS, personStateAt, processValuesAt, readDraws, readPerson } from './model-questions.mjs';
+import { accountsThen, eventDescendants, heldSince, indexModel, modelJumps, modelQuestions, NUMBER_KINDS, personStateAt, processValuesAt, readDraws, readPerson } from './model-questions.mjs';
 import { cutFamily, personGapParts, personGapsIn } from './people-check.mjs';
 import { countProseWords } from '../viewer/public/story-time.js';
 import { MODEL_MARK, additionsSince, beginsStretch, checklistHold, nextStretchLine, stretchRoom, stretchWaitsFor, textStretches, withoutDivision, withoutWorld } from './checklist-hold.mjs';
@@ -52,6 +52,7 @@ import { missingAuthorThought, nextAuthorThought } from './author-thought.mjs';
 import { areasReview, nextStretchPiece, roundStart, stretchWait } from './areas.mjs';
 import { CALL_WORDS, STRETCH_WORDS } from './work-stretch.mjs';
 import { textRoundWait } from './round-hold.mjs';
+import { textStart } from './paging.mjs';
 
 export const LONG_PASSAGE_WORDS = 600;
 const POINTERS = 3;
@@ -60,7 +61,7 @@ const DEFAULT_SCOPE = 'author';
 const EVIDENCE_TYPES = Object.freeze(['fictional_canon', 'report', 'forecast', 'belief', 'estimate', 'observation', 'creative_hypothesis']);
 const MARKER = 'life_passage_write';
 const digest = (parts, length = 8) => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, length);
-const clip = (text, max) => { const value = String(text).replace(/\s+/gu, ' ').trim(); return value.length > max ? `${value.slice(0, max - 1)}…` : value; };
+const clip = (text, max) => { const value = String(text).replace(/\s+/gu, ' ').trim(); return value.length > max ? `${textStart(value, max - 1)}…` : value; };
 const slug = (text) => String(text).normalize('NFKD').toLowerCase().replace(/[^a-z0-9]+/gu, '_').replace(/^_+|_+$/gu, '').slice(0, 40);
 const endpoint = (nodeId) => ({ kind: 'node', node_id: nodeId });
 const sourceId = (edge) => (edge.source?.kind === 'node' ? edge.source.node_id : null);
@@ -142,16 +143,21 @@ export function passageWriteSuccessor(definition, model, input, { graphHash, mod
   };
   const bound = modelHash ? ` (${modelHash.slice(0, 12)})` : '';
 
-  // The document: given, or the one document root passages can go under.
+  // The document: given, or the one document root passages can go under. A part that exists, or the part a new one goes
+  // into, stays in the document it lies in: when the call names another, the passages go where the part is, and the
+  // reply says so.
   let documentId = null; let createdDocument = false;
+  const place = nodes.has(input.part.id) ? input.part.id : input.part.within;
+  const lies = nodes.has(place) ? nodes.get(rootOf(graph, place)) : null;
+  const elsewhere = input.document && lies?.role === 'document_root' && lies.id !== input.document.id ? lies.id : null;
   if (input.document) {
     const existing = nodes.get(input.document.id);
     if (existing && existing.role !== 'document_root') throw new Error(`document.id ${input.document.id} is a ${existing.node_type} node, not a document root; give a new id or the id of a document root.`);
-    if (!existing) {
+    if (!existing && !elsewhere) {
       const root = documentRoot(input.document, input.holder);
       graph.nodes.push(root); nodes.set(root.id, root); graph.roots = [...graph.roots, root.id]; createdDocument = true;
     }
-    documentId = input.document.id;
+    documentId = elsewhere ?? input.document.id;
   }
   const defaultWithin = () => {
     if (documentId) return documentId;
@@ -204,11 +210,11 @@ export function passageWriteSuccessor(definition, model, input, { graphHash, mod
   // The model the graph is bound to: links are checked against it, as the engine checks them.
   const mm = model?.meaning_model ?? {};
   const events = new Map((mm.events ?? []).map((event) => [event.id, event]));
-  const referents = new Set((mm.referents ?? []).map((referent) => referent.id));
   const processes = new Set((model?.processes ?? []).map((process) => process.id));
-  const rebindHint = `; if you recorded it since, rebind the graph to that revision (life_narrative_rebind, or graph on life_events_record) and write again`;
+  const rebindHint = input.modelHash ? '; if you recorded it since, give the modelHash of that revision and write again'
+    : '; if you recorded it since, rebind the graph to that revision (life_narrative_rebind, or graph on life_events_record) and write again';
   // What cannot be linked is left out and named; the passage is written.
-  const leftOut = [];
+  const leftOut = elsewhere ? [`document ${input.document.id}: ${place === elsewhere ? `${place} is a document of its own` : `part ${place} lies in the document ${elsewhere}`}, so the passages were written there. To write into ${input.document.id}, ${place === part.id ? 'give the part an id that is not in use' : `leave part.within out, or name a part of ${input.document.id} in it`}.`] : [];
 
   // Ids first, so after may name a passage of this call.
   const existingChildren = childEdges(part.id).map(targetId).filter(Boolean);
@@ -228,8 +234,7 @@ export function passageWriteSuccessor(definition, model, input, { graphHash, mod
   });
 
   // Each passage's node and links.
-  // A person is named by their id, or by the name life_people_record made the id from.
-  const personOf = (name) => (referents.has(name) ? name : referents.has(`person.${personSlug(name)}`) ? `person.${personSlug(name)}` : null);
+  const personOf = personFinder(mm);
   for (const entry of entries) {
     const { where } = entry;
     const named = [...new Set(entry.tells ?? [])];
@@ -270,35 +275,51 @@ export function passageWriteSuccessor(definition, model, input, { graphHash, mod
   }
 
   // Where each passage goes: after the one it names, by default after the one before it in this call, the first at the end.
-  const order = [...existingChildren];
+  // What a split passage became lies in its hidden original: a passage that follows one of those goes in there with them.
+  const held = new Map([[part.id, existingChildren]]);
+  for (const siblings of held.values()) {
+    for (const nodeId of siblings) {
+      const node = nodes.get(nodeId);
+      if (node?.node_type === 'document.passage' && node.render === 'exclude') held.set(nodeId, childEdges(nodeId).map(targetId).filter(Boolean));
+    }
+  }
+  const orders = new Map([...held].map(([parentId, siblings]) => [parentId, [...siblings]]));
+  const parentIds = new Map();
   let previous = null;
   for (const entry of entries) {
     const anchor = entry.after ?? previous;
-    if (entry.after && !order.includes(entry.after)) {
+    const parentId = anchor === null ? part.id : [...orders.keys()].find((nodeId) => orders.get(nodeId).includes(anchor));
+    if (!parentId) {
       throw new Error(`${entry.where}: after names ${entry.after}, which is not ${callIds.has(entry.after) ? 'a passage written before it in this call' : `in part ${part.id}`}: name a passage of that part, or leave after out to write at the end.`);
     }
+    const order = orders.get(parentId);
     if (anchor === null) order.push(entry.id);
     else order.splice(order.indexOf(anchor) + 1, 0, entry.id);
+    parentIds.set(entry.id, parentId);
     previous = entry.id;
   }
-  const appended = order.slice(0, existingChildren.length).every((nodeId, index) => nodeId === existingChildren[index]);
-  const first = nextOrder(part.id);
-  const placements = new Map(childEdges(part.id).map((edge) => [targetId(edge), edge]));
+  const touched = [...held].filter(([parentId, siblings]) => orders.get(parentId).length > siblings.length)
+    .map(([parentId, siblings]) => ({ siblings, order: orders.get(parentId), first: nextOrder(parentId), edges: childEdges(parentId) }));
+  const placements = new Map(touched.flatMap(({ edges }) => edges).map((edge) => [targetId(edge), edge]));
   for (const entry of entries) {
-    addEdge({ id: `${entry.id}.placement`, source: endpoint(part.id), target: endpoint(entry.id), family: 'structural', relation: 'contains', order: 0,
+    addEdge({ id: `${entry.id}.placement`, source: endpoint(parentIds.get(entry.id)), target: endpoint(entry.id), family: 'structural', relation: 'contains', order: 0,
       access_scopes: [...scopes], provenance });
     placements.set(entry.id, graph.edges.at(-1));
   }
   // Appended passages follow the part's last order; an insertion numbers the part's children afresh.
-  order.forEach((nodeId, index) => {
-    const edge = placements.get(nodeId);
-    const value = appended ? (callIds.has(nodeId) ? first + index - existingChildren.length : edge.order) : index;
-    if (edge.order !== value) edge.order = value;
-  });
+  for (const { siblings, order, first } of touched) {
+    const appended = siblings.every((nodeId, index) => nodeId === order[index]);
+    order.forEach((nodeId, index) => {
+      const edge = placements.get(nodeId);
+      const value = appended ? (callIds.has(nodeId) ? first + index - siblings.length : edge.order) : index;
+      if (edge.order !== value) edge.order = value;
+    });
+  }
+  const inserted = existingChildren.some((nodeId, index) => nodeId !== orders.get(part.id)[index]) || touched.some(({ siblings }) => siblings !== existingChildren);
 
   graph.revision = { number: definition.revision.number + 1, previous_graph_hash: graphHash,
     reason: input.reason ?? clip(`Write ${entries.length} passage(s) into ${part.id}.`, 4_000), provenance: [MARKER] };
-  return { successor: graph, entries, leftOut, part: { id: part.id, created: createdPart }, ...(createdDocument ? { documentId } : {}), inserted: !appended };
+  return { successor: graph, entries, leftOut, part: { id: part.id, created: createdPart }, ...(createdDocument || elsewhere ? { documentId } : {}), inserted };
 }
 
 // A long scene can legitimately draw on one thought. Ask once about the
@@ -315,10 +336,6 @@ export function passagePointers(entries, { author = false, words = 0 } = {}) {
     .slice(0, POINTERS).map((entry) => `${entry.id} tells no Event and names no one: what in the model does it show?`);
 }
 
-const resolvePerson = (mm) => {
-  const referents = new Set((mm?.referents ?? []).map((referent) => referent.id));
-  return (name) => (referents.has(name) ? name : referents.has(`person.${personSlug(name)}`) ? `person.${personSlug(name)}` : null);
-};
 // eventsChange names an Event by its place in the call; the reply names it by its id.
 const byEventId = (message, ids) => String(message).replace(/events\[(\d+)\] (?:\(([^)]*)\)|"[^"]*")/gu, (match, index, eventId) => eventId ?? ids[Number(index)] ?? match);
 
@@ -328,7 +345,7 @@ const byEventId = (message, ids) => String(message).replace(/events\[(\d+)\] (?:
 export function passageModelChange(model, input, entries) {
   const mm = model?.meaning_model ?? {};
   const events = new Map((mm.events ?? []).map((event) => [event.id, event]));
-  const personOf = resolvePerson(mm);
+  const personOf = personFinder(mm);
   // Without context roots eventsChange places nothing: an Event recorded again here keeps where it lies.
   const neutral = model?.meaning_model ? { ...model, meaning_model: { ...mm, context_roots: [] } } : model;
   const leftOut = [];
@@ -383,6 +400,8 @@ export function passageModelChange(model, input, entries) {
     const upsert = {};
     if (upsertEvents.length) upsert.events = upsertEvents;
     if (made.upsert.value_series?.length) upsert.value_series = made.upsert.value_series;
+    // An initial value copied from a date given again here follows it.
+    if (made.upsert.processes?.length) upsert.processes = made.upsert.processes;
     if (upsert.events || upsert.value_series) change = { reason, provenance: ['life_passage_write'], upsert };
     for (const [eventId, item] of groups) for (const move of item.moves) changed.push({ processId: move.process, eventId });
   }
@@ -396,6 +415,14 @@ const readingText = (point) => (point.state !== undefined ? point.state : fmt(po
 const momentOf = (events, entry) => (Number.isFinite(entry.worldTime) ? entry.worldTime
   : Math.max(-Infinity, ...(entry.tells ?? []).map((eventId) => events.get(eventId)?.interval).filter(Boolean).map((interval) => interval.end ?? interval.start).filter(Number.isFinite)));
 
+// The Events that the passages of a graph tell. The links that a split or merged passage keeps beside its old text tell
+// nothing any more.
+const eventsTold = (definition) => {
+  const old = new Set((definition?.nodes ?? []).filter((node) => node.node_type === 'document.passage' && node.render === 'exclude').map((node) => node.id));
+  return (definition?.edges ?? []).filter((edge) => edge.relation === 'renders' && edge.target?.kind === 'anchor' && edge.target.anchor_kind === 'event' && !old.has(sourceId(edge)))
+    .map((edge) => edge.target.anchor_id);
+};
+
 // The world at the moment just written, in a few lines of plain text: where the people of the passages stand then, the
 // Events nearby that no passage tells yet, and how far the text has run since the model last changed. A view, not a
 // list of what is missing, with one exception: a person written at a moment that no reading of theirs covers.
@@ -403,7 +430,7 @@ export function passageWorld(model, definition, entries, { changed = [], holder 
   const mm = model?.meaning_model;
   if (!mm) return [];
   const events = new Map((mm.events ?? []).map((event) => [event.id, event]));
-  const personOf = resolvePerson(mm);
+  const personOf = personFinder(mm);
   const moments = entries.map((entry) => momentOf(events, entry));
   const latest = Math.max(-Infinity, ...moments);
   const lines = [];
@@ -429,8 +456,8 @@ export function passageWorld(model, definition, entries, { changed = [], holder 
     const short = (processId) => (processId.startsWith(`${base}.`) ? processId.slice(base.length + 1) : processId);
     // Their own processes: one an Event of theirs carries but that is about someone else is that person's to show.
     const recorded = values.filter((item) => processSubjects(model, item.processId).includes(who)).map((item) => {
-      const series = item.recorded ?? [];
-      const pick = series.find((entry) => entry.holder === holder) ?? [...series].sort((a, b) => (b.held?.at ?? -Infinity) - (a.held?.at ?? -Infinity))[0];
+      const accounts = accountsThen(item);
+      const pick = accounts.find((entry) => entry.holder === holder) ?? [...accounts].sort((a, b) => (b.held?.at ?? -Infinity) - (a.held?.at ?? -Infinity))[0];
       return pick && (pick.held || pick.next) ? { processId: item.processId, held: pick.held, next: pick.next } : null;
     }).filter(Boolean);
     // Of what is missing the view says one thing: a person written at a moment that none of their readings covers was
@@ -446,7 +473,7 @@ export function passageWorld(model, definition, entries, { changed = [], holder 
     // What this call changed first, then what has a value coming next, then the latest held.
     recorded.sort((a, b) => (changedNow.has(b.processId) - changedNow.has(a.processId)) || (Boolean(b.next) - Boolean(a.next))
       || ((b.held?.at ?? -Infinity) - (a.held?.at ?? -Infinity)) || a.processId.localeCompare(b.processId));
-    const parts = recorded.slice(0, 3).map(({ processId, held, next }) => `${short(processId)} ${held ? `${readingText(held)} since ${fmt(held.at)}${next ? `, ${readingText(next)} by ${fmt(next.at)}` : ''}` : `${readingText(next)} from ${fmt(next.at)}`}`);
+    const parts = recorded.slice(0, 3).map(({ processId, held, next }) => `${short(processId)} ${held ? `${readingText(held)} ${heldSince(held, fmt)}${next ? `, ${readingText(next)} by ${fmt(next.at)}` : ''}` : `${readingText(next)} from ${fmt(next.at)}`}`);
     const open = (state.undecided ?? []).find((item) => item.at === null || item.at >= t);
     lines.push(`${who} at ${fmt(t)}: ${parts.join('; ')}${open ? `; undecided: ${clip(open.question, 80)}${Number.isFinite(open.at) ? ` (${fmt(open.at)})` : ''}` : ''}${unread}`);
   }
@@ -455,7 +482,7 @@ export function passageWorld(model, definition, entries, { changed = [], holder 
   const starts = entries.flatMap((entry, at) => [...(entry.tells ?? []).map((eventId) => events.get(eventId)?.interval?.start), Number.isFinite(entry.worldTime) ? entry.worldTime : moments[at]]).filter(Number.isFinite);
   const lo = Math.min(Infinity, ...starts); const hi = latest;
   if (Number.isFinite(lo) && Number.isFinite(hi)) {
-    const told = new Set((definition?.edges ?? []).filter((edge) => edge.relation === 'renders' && edge.target?.kind === 'anchor' && edge.target.anchor_kind === 'event').map((edge) => edge.target.anchor_id));
+    const told = new Set(eventsTold(definition));
     const roots = new Set((mm.context_roots ?? []).map((root) => root.event_id));
     const lives = new Set((mm.referents ?? []).map((referent) => referent.lifecycle_event_id).filter(Boolean));
     const world = [...roots].map((eventId) => events.get(eventId)?.interval).find((interval) => Number.isFinite(interval?.start) && Number.isFinite(interval?.end));
@@ -479,7 +506,7 @@ export function passageWorld(model, definition, entries, { changed = [], holder 
 
   // How far the text has run since the model it is bound to last changed.
   if (!modelChanged && boundModelHash) {
-    const count = (definition?.nodes ?? []).filter((node) => node.node_type === 'document.passage' && (node.provenance ?? []).includes(`${MODEL_MARK}${boundModelHash}`)).length;
+    const count = (definition?.nodes ?? []).filter((node) => node.node_type === 'document.passage' && node.render !== 'exclude' && (node.provenance ?? []).includes(`${MODEL_MARK}${boundModelHash}`)).length;
     if (count > entries.length) lines.push(`${count} passages written since the model last changed`);
   }
   // Four people, two lines of Events and the run of the text make seven: the Events ahead give way.
@@ -586,21 +613,23 @@ async function startDocument(service, { graphHash, document, holder }, accessSco
   return { graphHash: stored.graphHash, modelHash, definition: successor, created: true };
 }
 
-export async function writePassages(service, raw, { authorOf = null, routeOf = null } = {}) {
+export function writePassages(service, raw, options) {
+  return inTurn(service, raw?.graphHash, () => storePassages(service, raw, options));
+}
+
+async function storePassages(service, raw, { authorOf = null, routeOf = null } = {}) {
   const input = passageWriteSchema.parse(raw);
   const accessScopes = scopesOf(input);
-  let started = null;
-  if (input.modelHash) {
-    // A new graph for this model: its document root, then the passages as its first revision.
-    started = await service.registerNarrativeGraph({ requestId: `${input.requestId}:graph`, narrativeGraph: {
-      schema: 'life-sim-rust-narrative-graph/v1', id: `document.${digest([input.document.id, input.modelHash], 24)}`,
-      revision: { number: 0, reason: clip(`Start the document ${input.document.title}.`, 4_000), provenance: [MARKER] },
-      source: { kind: 'model', model_hash: input.modelHash }, roots: [input.document.id], nodes: [documentRoot(input.document, input.holder)], edges: [] } });
-  }
+  // A new graph for this model: its document root, then the passages as its first revision.
+  const opening = input.modelHash ? {
+    schema: 'life-sim-rust-narrative-graph/v1', id: `document.${digest([input.document.id, input.modelHash], 24)}`,
+    revision: { number: 0, reason: clip(`Start the document ${input.document.title}.`, 4_000), provenance: [MARKER] },
+    source: { kind: 'model', model_hash: input.modelHash }, roots: [input.document.id], nodes: [documentRoot(input.document, input.holder)], edges: [] } : null;
+  const start = () => service.registerNarrativeGraph({ requestId: `${input.requestId}:graph`, narrativeGraph: opening });
   // No passages: the document is started and nothing else, so its author can be recorded before its text.
   if (!input.passages.length) {
     // With graphHash the document is started in that graph, beside whatever it already holds.
-    const here = started ? { graphHash: started.graphHash, modelHash: input.modelHash, definition: null, created: true }
+    const here = opening ? { graphHash: (await start()).graphHash, modelHash: input.modelHash, definition: null, created: true }
       : await startDocument(service, input, accessScopes, input.requestId);
     const author = authorOf && here.definition ? authorOf(here.definition, input.document.id) : null;
     const life = author ? await authorLife(service, author) : null;
@@ -613,15 +642,19 @@ export async function writePassages(service, raw, { authorOf = null, routeOf = n
   // Otherwise from the newest head of the graph.
   const prior = service.narrativeRevisionReceipt?.(`${input.requestId}:rebind`) ?? service.narrativeBatchReceipt?.(`${input.requestId}:notes`)
     ?? service.narrativeRevisionReceipt?.(input.requestId) ?? null;
-  const head = prior ? { graphHash: prior.previousGraphHash, advancedFrom: null }
-    : started ? { graphHash: started.graphHash, advancedFrom: null } : await resolveAppendHead(service, input.graphHash, input.requestId);
+  // A new graph is stored once nothing refuses its first passages: until then they are held against what it will be.
+  const unstored = Boolean(opening && !prior);
+  if (opening && prior) await start();
+  let head = prior ? { graphHash: prior.previousGraphHash, advancedFrom: null }
+    : unstored ? { graphHash: null, advancedFrom: null } : await resolveAppendHead(service, input.graphHash, input.requestId);
   const read = async (graphHash) => {
     const view = await service.queryNarrativeGraph({ graphHash, expectedGraphHash: graphHash, mode: 'full', includeContent: true, accessScopes });
     const definition = definitionFromCompleteView(view, 'life_passage_write');
     const modelHash = boundHashOf(view);
     return { definition, modelHash, model: modelHash ? (await service.inspectModel({ modelHash, includeDefinition: true })).model : null };
   };
-  const base = await read(head.graphHash);
+  let base = unstored ? { definition: opening, modelHash: input.modelHash, model: (await service.inspectModel({ modelHash: input.modelHash, includeDefinition: true })).model }
+    : await read(head.graphHash);
   // The model the text is written against: the newest revision on the line of the one the graph is bound to. A retry
   // takes the revision its first attempt took, so it repeats that attempt and writes nothing new.
   let against = base.modelHash; let branched = [];
@@ -639,10 +672,11 @@ export async function writePassages(service, raw, { authorOf = null, routeOf = n
   const behind = against !== base.modelHash;
   const world = behind ? { modelHash: against, model: (await service.inspectModel({ modelHash: against, includeDefinition: true })).model } : base;
   // Every refusal comes before anything is written.
-  const dry = passageWriteSuccessor(base.definition, world.model, input, { graphHash: head.graphHash, modelHash: world.modelHash });
+  let dry = passageWriteSuccessor(base.definition, world.model, input, { graphHash: head.graphHash, modelHash: world.modelHash });
   // A text that waits for its author or its route, in a graph where its document is not started yet: the document is
   // started there, so that what the refusal asks for can be recorded against it, in this same graph.
   const startedFor = async (rootId) => {
+    if (unstored) return (await start()).graphHash;
     if (!input.document || input.document.id !== rootId || base.definition.nodes.some((node) => node.id === rootId)) return head.graphHash;
     try {
       return (await startDocument(service, { graphHash: head.graphHash, document: input.document, holder: input.holder }, accessScopes, `${input.requestId}:document`)).graphHash;
@@ -695,6 +729,12 @@ export async function writePassages(service, raw, { authorOf = null, routeOf = n
       if (hold) throw new Error(hold);
     }
   }
+  // Nothing refuses them: the graph is stored, and the passages are built on it as it is read back.
+  if (unstored) {
+    head = { graphHash: (await start()).graphHash, advancedFrom: null };
+    base = await read(head.graphHash);
+    dry = passageWriteSuccessor(base.definition, world.model, input, { graphHash: head.graphHash, modelHash: world.modelHash });
+  }
   const carries = input.passages.some((passage) => passage.changes?.length || passage.concluded?.length);
   const plan = carries ? passageModelChange(world.model, input, dry.entries) : { change: null, notes: [], changed: [], leftOut: [] };
   const leftOut = [...plan.leftOut];
@@ -725,15 +765,18 @@ export async function writePassages(service, raw, { authorOf = null, routeOf = n
   }
   // What someone concluded, as notes about the Event and the person.
   let notesWritten = 0;
-  for (let at = 0; at < plan.notes.length; at += NOTES_PER_WRITE) {
-    const batch = plan.notes.slice(at, at + NOTES_PER_WRITE);
-    try {
-      graphHash = (await recordUnderstanding(service, { graphHash, requestId: at ? `${input.requestId}:notes-${at / NOTES_PER_WRITE + 1}` : `${input.requestId}:notes`, accessScopes, holder: input.holder, notes: batch })).graphHash;
+  const batches = Array.from({ length: Math.ceil(plan.notes.length / NOTES_PER_WRITE) }, (_, index) => plan.notes.slice(index * NOTES_PER_WRITE, (index + 1) * NOTES_PER_WRITE));
+  try {
+    await storeMissing(batches, async (batch, index) => {
+      graphHash = (await recordUnderstanding(service, { graphHash, requestId: index ? `${input.requestId}:notes-${index + 1}` : `${input.requestId}:notes`, accessScopes, holder: input.holder, notes: batch })).graphHash;
       notesWritten += batch.length;
-    } catch (error) {
-      failures.push({ stage: 'notes', message: clip(error.message, 600), fix: `${plan.notes.length - notesWritten} conclusion(s) were not stored: call life_passage_write again with exactly the same input, requestId included, or store them with life_understanding_record (kind interpretation, about event:<id> and referent:<who>).` });
-      break;
-    }
+    });
+  } catch (error) {
+    const missing = plan.notes.length - notesWritten - (error.standing ?? 0);
+    failures.push({ stage: 'notes', message: clip(error.message, 600), fix: requestIdTaken(error)
+      ? `The conclusions that requestId ${input.requestId} recorded before stand, and ${missing} of this call were not stored: send what is new with life_understanding_record under a new requestId, where a note can supersede the one it corrects.`
+      : notesStored(error) ? `The conclusions that requestId ${input.requestId} recorded before stand, and this call added ${addedNow(notesWritten)}: send what is new with life_understanding_record under a new requestId, where a note can supersede the one it corrects.`
+      : `${missing} conclusion(s) were not stored: call life_passage_write again with exactly the same input, requestId included, or store them with life_understanding_record (kind interpretation, about event:<id> and referent:<who>).` });
   }
 
   // Then the passages, on the graph as it now is.
@@ -748,7 +791,9 @@ export async function writePassages(service, raw, { authorOf = null, routeOf = n
   } catch (error) {
     if (!revised && !notesWritten && !rebound) throw failures.length ? new Error(`${error.message} ${failures.map((failure) => `${failure.fix} (${failure.message})`).join(' ')}`) : error;
     return { graphHash, ...(revised || rebound ? { modelHash } : {}), recorded, partial: true,
-      failures: [...failures, { stage: 'passages', message: clip(error.message, 600), fix: `${revised ? 'The model revision and the graph before the passages are stored' : notesWritten ? 'The conclusions are stored' : 'The graph is bound to the newest revision of its model'}, but the passages were not: call life_passage_write again with exactly the same input, requestId included; it writes them and repeats nothing.` }] };
+      failures: [...failures, { stage: 'passages', message: clip(error.message, 600), fix: requestIdTaken(error)
+        ? `The passages that requestId ${input.requestId} wrote before stand, and those of this call were not written: change a stored passage with life_narrative_edit, or write another one with a new requestId.`
+        : `${revised ? 'The model revision and the graph before the passages are stored' : notesWritten ? 'The conclusions are stored' : 'The graph is bound to the newest revision of its model'}, but the passages were not: call life_passage_write again with exactly the same input, requestId included; it writes them and repeats nothing.` }] };
   }
   const passages = built.entries.map((entry) => ({ id: entry.id, words: countProseWords(entry.text) }));
   const long = passages.filter((passage) => passage.words > LONG_PASSAGE_WORDS)
@@ -757,8 +802,10 @@ export async function writePassages(service, raw, { authorOf = null, routeOf = n
   let saved = null;
   if (input.saveTo) {
     try {
-      const result = await saveNarrative(service, { graphHash: stored.graphHash, folder: input.saveTo, accessScopes });
-      saved = { files: `${result.saved.length} in ${result.folder}`, ...(result.kept ? { kept: result.kept } : {}) };
+      // A call sent again returns its first receipt, and the text may have gone on since: its newest revision is saved.
+      const newest = prior ? (await resolveAppendHead(service, stored.graphHash, `${input.requestId}:save`)).graphHash : stored.graphHash;
+      const result = await saveNarrative(service, { graphHash: newest, folder: input.saveTo, accessScopes });
+      saved = { files: `${result.saved.length} in ${result.folder}`, ...(result.removed ? { removed: result.removed } : {}), ...(result.kept ? { kept: result.kept } : {}) };
     } catch (error) {
       failures.push({ stage: 'save', message: clip(error.message, 600), fix: 'The passages are written; the files were not. Save them with life_narrative_save (graphHash, folder).' });
     }
@@ -773,7 +820,7 @@ export async function writePassages(service, raw, { authorOf = null, routeOf = n
     const inRoute = renderedEvents(model, routeEventIds);
     const outside = built.entries.filter((entry) => (entry.tells ?? []).length && !entry.tells.some((eventId) => inRoute.has(eventId)));
     if (outside.length) pointers.push(`${outside.slice(0, 3).map((entry) => `${entry.id} (${entry.tells.join(', ')})`).join('; ')} ${outside.length === 1 ? 'tells' : 'tell'} Events no part of the route renders. If the story has moved, record the route again (life_story_world_record, stage route), so that it stays a consequence of the model.`);
-    const told = renderedEvents(model, (built.successor.edges ?? []).filter((edge) => edge.relation === 'renders' && edge.target?.kind === 'anchor' && edge.target.anchor_kind === 'event').map((edge) => edge.target.anchor_id));
+    const told = renderedEvents(model, eventsTold(built.successor));
     const eventsById = new Map((model.meaning_model.events ?? []).map((event) => [event.id, event]));
     const currentTimes = built.entries.flatMap((entry) => [
       ...(Number.isFinite(entry.worldTime) ? [entry.worldTime] : []),
@@ -798,7 +845,7 @@ export async function writePassages(service, raw, { authorOf = null, routeOf = n
   // The model the graph is now bound to, in every reply: the hash the next model write builds on.
   return { graphHash: stored.graphHash, ...(current.modelHash ? { modelHash: current.modelHash } : {}), ...(head.advancedFrom ? { advancedFrom: head.advancedFrom } : {}),
     ...(behind && rebound ? { rebound: `The graph was bound to ${base.modelHash.slice(0, 12)}, behind its model; it is now bound to ${revised ? 'the revision these passages made' : 'the newest revision'}. life_revision_check with fromModelHash ${base.modelHash} names the passages that what was recorded since reaches.` } : {}),
-    ...(built.documentId || started ? { document: built.documentId ?? input.document.id } : {}), part: built.part, passages,
+    ...(built.documentId || opening ? { document: built.documentId ?? input.document.id } : {}), part: built.part, passages,
     ...(Object.keys(recorded).length ? { recorded } : {}), ...(saved ? { saved } : {}), ...(author || shown.length || jumpsLine ? { world: [...(author ? [authorLine(author, life)] : []), ...shown, ...(jumpsLine ? [jumpsLine] : [])] } : {}),
     ...(missed.length ? { leftOut: missed.length > LEFT_OUT ? [...missed.slice(0, LEFT_OUT - 1), `and ${missed.length - LEFT_OUT + 1} more, each left out for the same kinds of reason`] : missed } : {}),
     ...(failures.length ? { partial: true, failures } : {}), ...(long.length ? { long } : {}), ...(pointers.length ? { pointers } : {}), ...(stretch ? { stretch } : {}) };

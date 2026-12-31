@@ -52,3 +52,27 @@ test('through the real server: the seed registers as given, and a rough model of
   assert.deepEqual([report.processes, report.valued, report.stillEmptyCount], [3, 3, 0]);
   assert.equal(report.schedule.reached, 1);
 });
+
+test('through the real server: with the request id its note asks for, the seed can begin more than one model in a store', async (t) => {
+  assert.match(firstWrite().note, /give the request and the model an id of their own/u);
+  const here = dirname(fileURLToPath(import.meta.url));
+  const client = new Client({ name: 'first-write-test', version: '0.1.0' });
+  const env = { ...process.env, MEANING_MODEL_ADDONS: '' };
+  delete env.LIFE_SIM_STATE_FILE;
+  await client.connect(new StdioClientTransport({ command: process.execPath, args: [join(here, '..', 'src', 'server.ts')], env }));
+  t.after(() => client.close());
+  const begin = async (id) => {
+    const { firstWrite: seed } = (await client.callTool({ name: 'life_model_register', arguments: { requestId: `ask-${id}` } })).structuredContent;
+    // Both ids are given, as the note says; the seed itself is the same each time.
+    assert.deepEqual(seed, firstWrite());
+    seed.arguments.requestId = `begin-${id}`; seed.arguments.model.id = id;
+    return client.callTool({ name: seed.tool, arguments: seed.arguments });
+  };
+  const town = await begin('town');
+  assert.ok(!town.isError);
+  const village = await begin('village');
+  assert.ok(!village.isError, village.content[0].text);
+  assert.notEqual(village.structuredContent.modelHash, town.structuredContent.modelHash);
+  // The same request again answers with the same model.
+  assert.equal((await begin('town')).structuredContent.modelHash, town.structuredContent.modelHash);
+});

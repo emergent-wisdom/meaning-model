@@ -1,4 +1,4 @@
-import { resolveAppendHead } from './graph-head.mjs';
+import { inTurn, resolveAppendHead } from './graph-head.mjs';
 import { descriptionCoverage } from './construction-record.mjs';
 import { createHash, randomInt } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -14,6 +14,7 @@ import { releaseStory, storyReleaseSchema } from './storytelling-release.mjs';
 import { noEventLinkDeclaration } from './narrative-grounding.mjs';
 import { readWorldState, storeWorldRecord, worldInstructions, worldRecordSchema, worldStages, eraQuestions, realismLevels, realismQuestions, drawnSinceQuestions, routeQuestions, partsWithoutChoiceQuestion } from './storytelling-world.mjs';
 import { cutKind, eventDescendants, indexModel, modelQuestions, personStateAt, readDraws, readOpenQuestions, thinkInTheModelInstructions, unplacedEvents } from './model-questions.mjs';
+import { surfaceModes } from './addon-config.mjs';
 import { direct as directStory, directionInstructions, directionSchema, directionState } from './storytelling-director.mjs';
 import { disclosureInstructions, disclosureReviewContext, viewpointAvailability } from './storytelling-disclosure.mjs';
 import { UNCOMMON_BANK_ID, uncommonSeedWords } from './seed-words.mjs';
@@ -36,6 +37,7 @@ const citation = z.object({
 const MAX_INPUT_BYTES = 256 * 1024;
 const MAX_PACKET_BYTES = 256 * 1024;
 import { serveReadableResource, servedText } from './modeling-guidance.mjs';
+import { withAbsentTools } from './tool-guides.mjs';
 
 const RESOURCE_URI = 'life-sim://addon/storytelling';
 const passageInstructions = 'Choose independently revisable prose units when drafting: a beat, exchange, image, turn, paragraph, or coherent cluster may be a passage. Keep material together when one revision would naturally change it together; do not split to meet a paragraph or node quota. Supply optional passages [{id,text,renders?,noLinkReason?}] to scene review and commit when a scene contains several such units. Their ordered texts joined with one blank line must exactly equal the stored draft. Passages default to the selected route part plus scene.renders Event IDs; review this declared scene association, override renders for a more precise mapping, or supply a real noLinkReason for a passage intentionally depicting no Event. An empty renders list requires that reason. Every rendered passage needs one of these declarations. Links declare depiction/dependency, not what a reader or viewpoint knows. The reviewed scene becomes a nonrendered container and the passages become addressable prose leaves. Re-review whenever passage identities, boundaries, Event mappings or no-link reasons change.';
@@ -373,7 +375,9 @@ export class StorytellingAddon {
   async prepareChat(raw) { return prepareStoryChat(this.service, raw); }
   async recordChat(raw) { return recordStoryChat(this.service, raw); }
 
-  async storeLifeTrends(raw) {
+  async storeLifeTrends(raw) { return inTurn(this.service, raw?.graphHash, () => this.#lifeTrends(raw)); }
+
+  async #lifeTrends(raw) {
     bounded(raw, MAX_INPUT_BYTES, 'Life-trends request');
     const input = lifeTrendsInputSchema.parse(raw);
     const head = await resolveAppendHead(this.service, input.graphHash, input.requestId, input.exactRevision);
@@ -440,15 +444,17 @@ export class StorytellingAddon {
     try {
       const modelHash = source?.model_hash ?? view.graph.source?.model_hash ?? null;
       const inspected = modelHash ? await this.service.inspectModel({ modelHash, includeDefinition: true }) : null;
-      const missing = inspected?.model ? developmentFromDossier(input.dossier, inspected.model) : [];
-      if (missing.length) development = { missing, changeQuestions };
+      // Six prepared calls fit a reply; whoever else is not followed is named.
+      const all = inspected?.model ? developmentFromDossier(input.dossier, inspected.model, { limit: Infinity }) : [];
+      const withoutCall = all.slice(6).map(({ characterId, name }) => ({ characterId, name }));
+      if (all.length) development = { missing: all.slice(0, 6), ...(withoutCall.length ? { withoutCall } : {}), changeQuestions };
     } catch { development = null; }
     const reviewStep = 'Use this graphHash and dossierNodeId as lifeTrendsNodeId for life_story_model_depth_review, with a stored focus/outline and relevant context. Record the findings with life_story_model_depth_record, repair any explanatory gaps, then use its graphHash and modelDepthReviewNodeId for scene preparation with characterConnections.';
     return { ...stored, ...(head.advancedFrom ? { advancedFrom: head.advancedFrom } : {}), dossierNodeId: input.nodeId,
       characterIds: input.dossier.characters.map((character) => character.characterId),
       ...(development ? { development } : {}),
       nextStep: development
-        ? `First put the cast's development into the model: nothing about ${development.missing.map((item) => item.name).join(', ')} is followed over time yet, though this dossier traces it. For each of them, carve one dimension the story leans on (development.missing[].dimensions) into its exclusive categories and record it with life_series_record: development.missing[].call is prepared with one reading per phase and the dossier's reasons; fill in what its fill list names (the categories and shares, a new requestId, the previousModelHash your latest write returned, and, where development.missing[].placement is given, whether the readings belong under the character's inner perspective or in their life). ${changeQuestions} Then rebind the story graph to the newest model with life_narrative_rebind and continue. ${reviewStep}`
+        ? `First put the cast's development into the model: nothing about ${development.missing.map((item) => item.name).join(', ')} is followed over time yet as shares (no question about them is read as shares at two dates; dated values are not counted here), though this dossier traces it. For each of them, carve one dimension the story leans on (development.missing[].dimensions) into its exclusive categories and record it with life_series_record: development.missing[].call is prepared with one reading per phase and the dossier's reasons; fill in what its fill list names (the categories and shares, a new requestId, the previousModelHash your latest write returned, and, where development.missing[].placement is given, whether the readings belong under the character's inner perspective or in their life). ${development.withoutCall ? `development.missing has a call for the first 6 of ${6 + development.withoutCall.length}; ${development.withoutCall.map((item) => item.name).join(', ').replace(/, ([^,]*)$/u, ' and $1')} (development.withoutCall) need${development.withoutCall.length === 1 ? 's' : ''} one written the same way. ` : ''}${changeQuestions} Then rebind the story graph to the newest model with life_narrative_rebind and continue. ${reviewStep}`
         : reviewStep,
       worldMutation: false, semanticLifeTrendsVerification: false };
   }
@@ -666,7 +672,7 @@ export class StorytellingAddon {
     const missingStages = worldStages.filter(([key]) => !world[key]).map(([, stage]) => stage);
     if (missingStages.length) worldQuestions.push({ kind: 'world-stage-missing', tool: 'life_story_world_record',
       question: `The world has no ${missingStages.join(', ')} record yet. Who is the author, which world, what makes this story interesting, what do its commitments imply? Investigate whichever the model leads you to, in any order, and record it when the understanding happens.` });
-    worldQuestions.push(...eraQuestions(world.opening?.data ?? null), ...realismQuestions(world.opening?.data ?? null), ...drawnSinceQuestions(view, world));
+    worldQuestions.push(...eraQuestions(world.opening?.data ?? null), ...realismQuestions(world.opening?.data ?? null), ...drawnSinceQuestions(view, world, lifeTrends.dossier.storyRootId));
     if (world.openImplications.length) worldQuestions.push({ kind: 'implications-open', tool: 'life_model_revise',
       question: `Implications still open: ${world.openImplications.map((item) => `${item.commitmentId} (${item.about})`).join('; ')}. What do they imply for this scene?` });
     if (!routePart && world.route) worldQuestions.push({ kind: 'route-part-unnamed', tool: 'life_story_scene_prepare',
@@ -689,7 +695,7 @@ export class StorytellingAddon {
       // The model is a language, so nothing here dictates how a life is expressed: these are questions, not gates.
       const authorRecord = world.authorReader?.data.author ?? null;
       const author = authorRecord ? { id: authorRecord.personId, name: authorRecord.name, lifeModelHash: authorRecord.lifeModelHash } : null;
-      const everything = modelQuestions(model, { people: cast, draws, limit: 500, focus: { scene: scene.id, people: present.map((person) => person.name) }, author, accessScopes: input.accessScopes });
+      const everything = modelQuestions(model, { people: cast, draws, limit: 500, focus: { scene: scene.id, people: present.map((person) => person.name) }, author, accessScopes: input.accessScopes, offered: surfaceModes().has });
       const forThisScene = everything.questions.filter((question) => present.some((person) => question.subject === person.id));
       if (routePart) {
         const index = indexModel(model);
@@ -716,7 +722,7 @@ export class StorytellingAddon {
         question: `The director found ${item.failing.join(', ')} failing${item.modelChangeRequired && item.modelUnchanged ? ', and the model has not changed since' : ''}. ${item.proseChangeRequired ? 'Repair the prose and obtain a fresh draft direction. ' : ''}Record how the relevant repairs answer ${item.nodeId}; do not change the world for a prose-only defect.` });
       // The route's story-wide questions (a principal with no shock in the story, jumps left out); a part without a
       // choice is asked about for this scene's own part above.
-      worldQuestions.push(...routeQuestions(model, world.route?.data ?? null).filter((item) => ['story-shock-missing', 'jumps-unrendered'].includes(item.kind)));
+      worldQuestions.push(...routeQuestions(model, world.route?.data ?? null, { offered: surfaceModes().has }).filter((item) => ['story-shock-missing', 'jumps-unrendered'].includes(item.kind)));
       forThisScene.unshift(...worldQuestions);
       modelContext = {
         states: present.map((person) => ({ name: person.name, ...personStateAt(model, person.id, scene.worldTime, { draws, accessScopes: input.accessScopes }) })),
@@ -1067,8 +1073,8 @@ export function registerStorytellingAddon(server, service, { onlyTools = null } 
     title: 'Develop a scene with the optional storytelling add-on',
     description: 'Establish initial story settings and human involvement separately, reuse explicit delegation, then model the world first (candidate worlds, their opening, implications and a route), then author outlook and character life trends, and prepare, review, and commit scenes within the agreed role.',
     argsSchema: z.object({}),
-  }, async () => ({ messages: [{ role: 'user', content: { type: 'text', text: `${passageInstructions}\n\n` +
-    `${thinkInTheModelInstructions}\n\n${storyIntakeInstructions}\n\nRead ${RESOURCE_URI} and the existing modeling and narrative protocols.\n\n${worldInstructions}\n\n${lifeTrendsInstructions}\n\n${graphAuthoringInstructions}\n\n${authorModelInstructions}\n\n${modelDepthGuidance}\n\n${trajectoryGuidance}\n\nChoose scene disclosure context separately from the overall life model and the author model. Optional life_story_structure_explore uses an everyday seed word to inspire alternative event, character, relationship, or storyline structures; a seed can start a candidate world but never chooses one. Its ideas remain unaccepted; use it when helpful and follow new discoveries recursively. You may store exploratory candidates and drafts with life_story_author_record while model depth remains unresolved; exploration does not require an existing defect. For scene commitment, use life_story_scene_prepare, develop the scene draft, store that exact draft with life_story_author_record, re-prepare against the returned graph revision, then supply a complete cited read-back to life_story_scene_review. Resolve unknowns and conflicts, and use life_story_scene_commit with the exact packet and review hashes. Knowledge assignments and semantic judgments are your responsibility. ${editorialReviewGuidance} Respect ambiguity, atmosphere, breathing room, and delayed payoff without making each paragraph serve a mechanical checklist. World changes use explicit existing revision tools. Other domains do not require this add-on.` } }] }));
+  }, async () => ({ messages: [{ role: 'user', content: { type: 'text', text: withAbsentTools(`${passageInstructions}\n\n` +
+    `${thinkInTheModelInstructions}\n\n${storyIntakeInstructions}\n\nRead ${RESOURCE_URI} and the existing modeling and narrative protocols.\n\n${worldInstructions}\n\n${lifeTrendsInstructions}\n\n${graphAuthoringInstructions}\n\n${authorModelInstructions}\n\n${modelDepthGuidance}\n\n${trajectoryGuidance}\n\nChoose scene disclosure context separately from the overall life model and the author model. Optional life_story_structure_explore uses an everyday seed word to inspire alternative event, character, relationship, or storyline structures; a seed can start a candidate world but never chooses one. Its ideas remain unaccepted; use it when helpful and follow new discoveries recursively. You may store exploratory candidates and drafts with life_story_author_record while model depth remains unresolved; exploration does not require an existing defect. For scene commitment, use life_story_scene_prepare, develop the scene draft, store that exact draft with life_story_author_record, re-prepare against the returned graph revision, then supply a complete cited read-back to life_story_scene_review. Resolve unknowns and conflicts, and use life_story_scene_commit with the exact packet and review hashes. Knowledge assignments and semantic judgments are your responsibility. ${editorialReviewGuidance} Respect ambiguity, atmosphere, breathing room, and delayed payoff without making each paragraph serve a mechanical checklist. World changes use explicit existing revision tools. Other domains do not require this add-on.`) } }] }));
   server.registerPrompt('life_story_structure_explore', {
     title: 'Explore story structures, names or a world\'s law from a word',
     description: 'Ask the invoking LLM for structures or story-fitting names inspired by a random common word or a supplied seed. Use targetKind name when naming new characters or places, and targetKind world_law with the realism level the user chose to build a fantasy or science-fiction world\'s law from a random uncommon word. Create the model and story graph first; record the returned seed and authored alternatives with life_story_author_record.',

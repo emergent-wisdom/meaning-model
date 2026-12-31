@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import * as z from 'zod/v4';
+import { inTurn } from './graph-head.mjs';
 import { narrativeDefinitionDelta } from './narrative-delta.mjs';
 import { recordsQuoting, removedFragments, textRecords } from './prose-drift.mjs';
 import { assertPassageGrounding, declarePassageGrounding } from './narrative-grounding.mjs';
@@ -77,7 +78,11 @@ function completeDefinition(view, graphHash) {
     source: structuredClone(view.graph.source), roots: [...view.roots], nodes, edges: structuredClone(view.edges) };
 }
 
-export async function editNarrativeGraph(service, raw) {
+export function editNarrativeGraph(service, raw) {
+  return inTurn(service, raw?.graphHash, () => storeNarrativeEdit(service, raw));
+}
+
+async function storeNarrativeEdit(service, raw) {
   bounded(raw);
   const input = narrativeEditSchema.parse(raw);
   input.accessScopes = [...new Set(input.accessScopes)].sort();
@@ -138,6 +143,8 @@ export async function editNarrativeGraph(service, raw) {
   };
   const compatible = (record) => {
     const { id, text, title, summary, provenance, ...metadata } = record;
+    // The subject of a passage is the part it was written into: after a move that says nothing of where it lies.
+    if (record.node_type === 'document.passage') delete metadata.subject;
     return digest(metadata);
   };
   const placementMetadata = (record) => {

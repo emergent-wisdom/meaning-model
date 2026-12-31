@@ -50,12 +50,47 @@ export function appendLegendNames(element, entries) {
   element.append(row);
 }
 
-// A process's name: the run's own name for it (display.names in viewer.json), else its id as words, without the first
-// name of the person it belongs to.
+// A process's name: the run's own name for it (display.names in viewer.json), else the one stored with it, else its id as
+// words, without the first name of the person it belongs to.
+const storedLabels = new WeakMap();
+// The name life_events_record stores with a position is only that of who or what stands there, so it is said to be a place,
+// and in which Event. A name a modeler gave a position stays as it is.
+function labelsOf({ processes, meaning_model: meaning }) {
+  const events = new Map((meaning?.events ?? []).map((event) => [`event:${event.id}`, event]));
+  return new Map(processes.map(({ id, scale, support, provenance }) => {
+    if (!scale?.label || scale.semantic_role !== 'position' || !(provenance ?? []).some((line) => / life_events_record by /u.test(line))) return [id, scale?.label];
+    const text = String(events.get((support ?? []).find((record) => events.has(record)))?.boundary ?? ''), end = sentenceEnd(text);
+    return [id, `Where ${scale.label.replace(/^(?:The|An?) /u, (article) => article.toLowerCase())} is${text ? `: ${end > 0 ? text.slice(0, end) : text}` : ''}`];
+  }));
+}
 export function processLabel(data, id) {
   if (data.display?.names?.[id]) return data.display.names[id];
+  const processes = data.inspection?.model?.processes;
+  if (processes && !storedLabels.has(processes)) storedLabels.set(processes, labelsOf(data.inspection.model));
+  if (storedLabels.get(processes)?.get(id)) return storedLabels.get(processes).get(id);
   const parts = String(id).split('.'); const firstNames = new Set((data.people ?? []).map((person) => String(person.name ?? '').split(' ')[0].toLowerCase()));
   return (parts.length > 1 && firstNames.has(parts[0].toLowerCase()) ? parts.slice(1) : parts).join(' ').replace(/_/g, ' ');
+}
+
+// Where the first sentence of a text ends, or -1. A stop before a space or the end ends it, but not the stop of a title or
+// an initial before a name ("Mt. Gox", "J. S. Bach"), of what a number follows or is ("No. 7", "4s. 6d.", "3. The
+// harvest"), nor one after which the text goes on in lower case ("Smith & Co. closes").
+const BEFORE_NAME = /(?:^|[^\p{L}.])(?:Mrs?|Ms|Mx|Messrs|Mme|Mlle|Dr|Prof|Rev|Hon|Fr|St|Ste|Mt|Ft|Gen|Col|Lt|Capt|Sgt|Maj|Cpl|Pvt|Adm|Cmdr|Brig|Gov|Sen|Rep|Pres|Supt|Insp|Det|vs?|cf|ca|e\.g|i\.e|[\p{Lu}\p{Lo}]|\p{Lu}\p{L}*(?:\.\p{L}+)+)$/u;
+// It ends the sentence all the same where the letter belongs to the word before it ("World War I. Germany …", "Ward B.",
+// but not "After the war J. M. Keynes …"), or where a word follows that begins no name ("Baker St. The house …").
+const LETTERED = /(?:^|\P{L})(?:war(?=\s[IVX]$)|ward|wing|building|block|hall|room|gate|pier|platform|terminal|plan|part|act|book|chapter|section|volume|appendix|annex|exhibit|figure|table|group|class|type|phase|stage|level|grade|category|team|company|division|unit|zone|area|sector|site|point|line|route|track|vitamin|hepatitis|model|series|version|option|case)\s\p{Lu}$/iu;
+const INITIALS = (before, after) => /\P{L}\p{Ll}+\s\p{Lu}$/u.test(before) && /^\p{Lu}\.\s/u.test(after);
+const BEGINS_NO_NAME = /^(?:The|It|They|We|She|His|Her|Its|Their|Our|This|That|These|Those|There|Here|And|But|At|From|By|With|For|After|Before|When|While|Where|If)(?!\p{L})/u;
+const goesOn = (before, after) => BEFORE_NAME.test(before) && (!LETTERED.test(before) || INITIALS(before, after)) && (!BEGINS_NO_NAME.test(after) || /(?:^|[^\p{L}.])(?:vs?|cf|ca|e\.g|i\.e)$/u.test(before));
+const BEFORE_NUMBER = /(?:^|[^\p{L}.])(?:Nos?|Nr|Vol|Ch|Op|Art|Fig|pp|approx|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept?|Oct|Nov|Dec)$|(?:^|[^\p{L}.'’])\p{Ll}$/u;
+export function sentenceEnd(text, stops = /[.!?](?=\s|$)/gu) {
+  for (const { 0: stop, index } of text.matchAll(stops)) {
+    const before = text.slice(0, index), after = text.slice(index + 1).trimStart();
+    if (stop === '.' && after && (goesOn(before, after) || (/^\d/u.test(after) && BEFORE_NUMBER.test(before)) || /^\d+$/u.test(before))) continue;
+    if (stop !== ';' && /^\p{Ll}/u.test(after) && !/^\p{Ll}/u.test(text)) continue;
+    return index;
+  }
+  return -1;
 }
 
 // Whose a lens reading is, in words: the holder it sits beneath, or that the model does not say.

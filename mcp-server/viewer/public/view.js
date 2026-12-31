@@ -13,12 +13,12 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { loadData, fillLinks, processLabel, holderText, appendLegendNames } from './common.js';
+import { loadData, fillLinks, processLabel, holderText, appendLegendNames, sentenceEnd } from './common.js';
 import { partsAtTime, measureStoryUnits, firstNamedStoryParts } from './story-time.js';
 import { appendDocumentSpans } from './document-spans.js';
 import { appendDocumentProcesses } from './document-processes.js';
 import { isPlaybackVisible, playbackSpan } from './playback-time.js';
-import { isCalendarTime, dayOrigin, nativeTimeText, nativeDurationText, numericTimeTicks, temporalWindow, calendarDateOf, calendarTimeOf, calendarTickAt } from './temporal-layout.js';
+import { isCalendarTime, dayOrigin, nativeTimeText, nativeDurationText, numericTimeTicks, temporalWindow, calendarDateOf, calendarTimeOf, calendarTickAt, calendarYearOf } from './temporal-layout.js';
 import { recordedCutSegments, visibleRecordedCuts, recordedCutMarker, appendRecordedCut, appendRecordedNumbers, appendTypedScalarSeries, readingNeedsReview } from './recorded-numbers.js';
 import { unopenedProcessEvents } from './process-visibility.js';
 import { createProcessDetail } from './process-detail.js';
@@ -101,7 +101,7 @@ const curation = (() => {
 })();
 const noteMarks = []; // the titles of the notes the model highlighted, beside their lights
 // A name short enough to read in the scene: the first sentence, when it is short.
-const markName = (text, n = 48) => { const s = String(text ?? '').replace(/\s+/gu, ' ').trim(), end = s.search(/[.!?](\s|$)/u); return clip(end > 0 && end < n ? s.slice(0, end) : s, n); };
+const markName = (text, n = 48) => { const s = String(text ?? '').replace(/\s+/gu, ' ').trim(), end = sentenceEnd(s); return clip(end > 0 && end < n ? s.slice(0, end) : s, n); };
 const hasPaths = data.measures.some((measure) => measure.points.length >= 2) || recordedMeasures.length > 0;
 const BASE_SHOW = ['processes', 'threads', 'decisions', 'lovefear', 'causal', 'notes', 'numbers'];
 const ALL_SHOW = [...BASE_SHOW, 'events', 'subsidiary', 'prose'];
@@ -178,7 +178,9 @@ const nativeMeasureById = new Map(recordedMeasures.map((measure) => [measure.id,
 const NAMES = new Proxy({}, { get: (_, id) => nativeMeasureById.get(id)?.label ?? processLabel(data, id) });
 const principals = data.people.filter((person) => person.principal).sort((a, b) => a.order - b.order);
 const first = (person) => person.name.split(' ')[0].toLowerCase();
-const ownerOf = (measure) => boundedMeasure(measure) ? data.people.find((person) => person.id === measure.owner) ?? null : principals.find((person) => measure.id.split('.')[0] === first(person) || measure.frame === `person:${first(person)}`) ?? null;
+// What a person's life is called by: the first word of the name, or all of it where that word is a title or begins someone else's.
+const calledBy = (name) => { const word = name.split(' ')[0]; return /^(?:Mrs?|Ms|Miss|Dr|Sir|Dame|Lady|Lord|The)\.?$/u.test(word) || data.people.filter((person) => first(person) === word.toLowerCase()).length > 1 ? name : word; };
+const ownerOf = (measure) => boundedMeasure(measure) ? data.people.find((person) => person.id === measure.owner) ?? null : principals.find((person) => measure.subject ? person.id === measure.subject : measure.id.split('.')[0] === first(person) || measure.frame === `person:${first(person)}`) ?? null;
 const order = data.display?.order ?? Object.keys(data.display?.names ?? {});
 const measures = [...data.measures, ...recordedMeasures].filter((measure) => measure.points.length >= 2)
   .sort((a, b) => ((order.indexOf(a.id) + 1) || 99) - ((order.indexOf(b.id) + 1) || 99));
@@ -280,7 +282,7 @@ function updateRowSamples(row, construction, cutoff, complete) {
 }
 for (const row of rows) {
   const values = row.measure.points.map((p) => p.v); const unit = String(row.measure.unit ?? '');
-  const hi = Math.max(...values); const lo = Math.min(...values);
+  const hi = values.reduce((a, b) => Math.max(a, b), -Infinity); const lo = values.reduce((a, b) => Math.min(a, b), Infinity);
   row.points = row.measure.points;
   row.range = row.measure.kind === 'cut-answer' ? [0, 1] : row.measure.states ? [0, Math.max(1, row.measure.states.length - 1)]
     : row.measure.scaleBounds ? [row.measure.scaleBounds.minimum, row.measure.scaleBounds.maximum] : row.measure.kind === 'typed-scalar' ? [Math.min(0, lo), Math.max(0, hi)] : /0-10/.test(unit) ? [0, 10] : /0-1|share/.test(unit) ? [0, Math.max(1, hi)] : [Math.min(0, lo), hi];
@@ -378,7 +380,7 @@ const yearText = (year) => (year < 0 ? `${grouped(-year)} BCE` : year === 0 ? '1
 function timeText(t, span = F.s) {
   if (!calendarTime) return nativeTimeText(t, data.timeUnit);
   if (PRESENT - t >= 5000) { const ago = PRESENT - t; const round = ago >= 100000 ? 10000 : ago >= 20000 ? 1000 : 100; return `${grouped(Math.round(ago / round) * round)} years ago`; }
-  if (span > 30 || t < 1) return yearText(Math.round(t));
+  if (span > 30 || t < 1) return yearText(calendarYearOf(t, data.timeUnit)); // the year it falls in, as in the Chart
   const d = dateOf(t); if (span > 1.5) return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
   return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
 }
@@ -387,7 +389,7 @@ const spanText = (a, b) => { if (!calendarTime) return nativeDurationText(b - a,
 // they fit, so the axis reads at every scale, on a log scale too.
 function tickMarks() {
   if (!calendarTime) return numericTimeTicks(F.a, F.b).map((t) => ({ t, text: nativeTimeText(t, data.timeUnit), major: true }));
-  if (isStory() && F.s < 48) { const out = []; for (let year = dateOf(T0).getUTCFullYear(); year <= dateOf(T1).getUTCFullYear(); year += 1) { const t = calendarTickAt(year, 0, 1, data.timeUnit); if (t >= T0 && t <= T1) out.push({ t, text: String(year), major: true }); } return out; }
+  if (isStory() && F.s < 48) { const out = []; for (let year = dateOf(T0).getUTCFullYear(); year <= dateOf(T1).getUTCFullYear(); year += 1) { const t = calendarTickAt(year, 0, 1, data.timeUnit); if (t >= T0 && t <= T1) out.push({ t, text: yearText(year), major: true }); } return out; }
   const out = []; const gap = 7; const taken = [];
   const room = (x) => taken.every((other) => Math.abs(other - x) >= gap);
   const legible = (t, before, after) => Math.min(Math.abs(X(t) - X(before)), Math.abs(X(after) - X(t))) >= gap * 0.9;
@@ -396,7 +398,7 @@ function tickMarks() {
   ages.forEach((age, i) => tryAdd(PRESENT - age, () => `${grouped(age)} years ago`, true, PRESENT - (ages[i - 1] ?? age * 3), PRESENT - (ages[i + 1] ?? age / 3)));
   for (const step of [1000, 500, 100, 50, 10, 5, 1]) { const start = Math.floor(Math.max(F.a, PRESENT - 5000) / step) * step; for (let year = start; year <= Math.ceil(F.b) && out.length < 60; year += step) if (year !== 0) tryAdd(calendarTickAt(year, 0, 1, data.timeUnit), () => yearText(year), step >= 100, calendarTickAt(year - step, 0, 1, data.timeUnit), calendarTickAt(year + step, 0, 1, data.timeUnit)); }
   if (F.s < 12) for (const every of [6, 3, 1]) for (let year = Math.floor(F.a); year <= Math.ceil(F.b); year += 1) for (let month = 0; month < 12; month += every) {
-    const t = calendarTickAt(year, month, 1, data.timeUnit); tryAdd(t, () => (month === 0 ? `${year}` : F.s < 2 ? `${MONTHS[month]} ${year}` : MONTHS[month]), month === 0, calendarTickAt(year, month - every, 1, data.timeUnit), calendarTickAt(year, month + every, 1, data.timeUnit));
+    const t = calendarTickAt(year, month, 1, data.timeUnit); tryAdd(t, () => (month === 0 ? yearText(year) : F.s < 2 ? `${MONTHS[month]} ${yearText(year)}` : MONTHS[month]), month === 0, calendarTickAt(year, month - every, 1, data.timeUnit), calendarTickAt(year, month + every, 1, data.timeUnit));
   }
   if (F.s < 0.4) { const day = 1 / 365.2425; const start = dateOf(F.a); start.setUTCHours(0, 0, 0, 0); const day0 = start.getTime();
     for (const every of [7, 1]) for (let ms = day0; ms <= day0 + F.s * 365.2425 * 86400000 + 86400000; ms += 86400000) {
@@ -480,13 +482,18 @@ const hasTree = treeEvents.length > 0 && Array.isArray(data.processes);
 const byId = new Map(data.events.map((event) => [event.id, event]));
 const treeById = new Map(treeEvents.map((event) => [event.id, event]));
 const referents = new Map((data.referents ?? []).map((referent) => [referent.id, referent]));
-const hueOfOwner = (owner) => { const i = principals.findIndex((person) => person.id === owner); return i >= 0 ? HUES[i % HUES.length] : WORLD; };
+// The colour the key gives: that of the owner's own curves. People without curves take, in their order, the colours no
+// curves have and then those of curves that are no person's; with none left, that of their place among the people.
+const hueOf = new Map(groups.map((group) => [group.id, group.hue])), heldBy = (hue, some) => some.some((group) => group.hue === hue), ofPeople = groups.filter((group) => principals.some(({ id }) => id === group.id));
+const freeHues = [...HUES.filter((hue) => !heldBy(hue, groups)), ...HUES.filter((hue) => heldBy(hue, groups) && !heldBy(hue, ofPeople))];
+principals.forEach(({ id }, i) => { if (!hueOf.has(id)) hueOf.set(id, freeHues.shift() ?? HUES[i % HUES.length]); });
+const hueOfOwner = (owner) => hueOf.get(owner) ?? WORLD;
 const groupKeyOf = (owner) => (principals.some((person) => person.id === owner) ? owner : 'world');
 const DATEY = /\b(1\d{3}|20\d{2}|\d{3,6} (years|BC)|January|February|March|April|May|June|July|August|September|October|November|December|spring|summer|autumn|winter|night|evening|morning|week|Sunday|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|onward|Late|Early|Mid)\b/i;
 function eventName(event) {
   if (event.role === 'world') return 'The world';
-  if (event.role === 'life') { const who = [...referents.values()].find((referent) => referent.life === event.id); if (who?.person) return `${who.name.split(' ')[0]}'s life`; }
-  if (event.role === 'inner') { const who = principals.find((person) => person.id === event.owner); return who ? `${who.name.split(' ')[0]}'s inner life` : 'An inner life'; }
+  if (event.role === 'life') { const who = [...referents.values()].find((referent) => referent.life === event.id); if (who?.person) return `${calledBy(who.name)}'s life`; }
+  if (event.role === 'inner') { const who = principals.find((person) => person.id === event.owner); return who ? `${calledBy(who.name)}'s inner life` : 'An inner life'; }
   if (event.role === 'slow') return `${event.id.split('.').at(-1)}`;
   let text = String(event.label ?? event.id).replace(/\s+/g, ' ').trim();
   const head = text.match(/^([^:]{3,70}):\s+(.+)$/); if (head && DATEY.test(head[1])) text = head[2];
@@ -1003,7 +1010,7 @@ const fearLove = lensList.find((lens) => lens.id === 'fear-love') ?? null;
 const ownRows = rowIndex.owned;
 principals.forEach((person) => {
   const own = ownRows(person);
-  const hue = HUES[principals.indexOf(person) % HUES.length];
+  const hue = hueOfOwner(person.id);
   for (const decision of person.decisions) {
     if (!Number.isFinite(decision.t)) continue;
     const gem = new THREE.Mesh(new THREE.OctahedronGeometry(0.55), new THREE.MeshBasicMaterial({ color: decision.drawn ? '#ffffff' : hue }));
@@ -2064,9 +2071,9 @@ const building = () => opt.mode === 'construction';
 const playbackClock = (born = -Infinity) => ({ construction: building(), overview: atEnd && !playing, now, tau, born });
 const shownByPlay = (t, born) => isPlaybackVisible(t, playbackClock(born));
 const seen = (item, t) => shownByPlay(t, bornAt(item));
-const month = (t) => calendarTime ? dateOf(t).toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : nativeTimeText(t, data.timeUnit);
+const month = (t) => calendarTime && t < 1 ? yearText(calendarYearOf(t, data.timeUnit)) : calendarTime ? dateOf(t).toLocaleString('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' }) : nativeTimeText(t, data.timeUnit);
 // A moment in words: a month and year across history, a year before it, years ago in deep time.
-const momentText = (t) => (!calendarTime || PRESENT - t >= 5000 ? timeText(t) : t < 1000 ? yearText(Math.floor(t)) : month(t));
+const momentText = (t) => (!calendarTime || PRESENT - t >= 5000 ? timeText(t) : t < 1000 ? yearText(calendarYearOf(t, data.timeUnit)) : month(t));
 const setText = (id, text) => { const element = document.getElementById(id); if (element.textContent !== text) element.textContent = text; };
 // Words without their markdown: a heading on a line of its own goes, a heading run into its text keeps its words.
 const plain = (text) => String(text ?? '').replace(/^#{1,4}\s+[^\n]*\n/gm, ' ').replace(/^#{1,4}\s+/gm, '').replace(/[*_]{1,2}([^*_]+)[*_]{1,2}/g, '$1').replace(/\s+/g, ' ').trim();
@@ -2172,7 +2179,7 @@ function apply() {
     const clockInset = calendarTime ? 0.01 : 0;
     setText('clock', isStory() ? month(Math.min(now, T1 - clockInset)) : momentText(Math.min(now, F.b - clockInset)));
     const drawn = (thread) => Math.max(thread.userData.t, F.a);
-    const latest = threads.filter((thread) => thread.userData.t <= now && inView(thread.userData.t, 0.2) && !opt.unimportant?.has(thread.userData.event.id)).sort((a, b) => drawn(b) - drawn(a))[0];
+    const latest = threads.filter((thread) => thread.userData.t <= now && inView(thread.userData.t, 0.2) && (!opt.detailProjection || opt.detailProjection.eventIds.has(thread.userData.event.id)) && !opt.unimportant?.has(thread.userData.event.id)).sort((a, b) => drawn(b) - drawn(a))[0];
     const currentParts = partsNow().map((i) => storyParts[i]);
     const partCaption = currentParts.length === 1 ? `Part ${currentParts[0].n}: ${currentParts[0].title}`
       : currentParts.length ? `Parts ${currentParts.map((part) => part.n).join(', ')}` : '';
@@ -2364,8 +2371,11 @@ const playLabel = calendarTime ? (hasStory ? "The story's years" : "The model's 
 const presetNames = { story: hasStory ? 'Story' : 'Model span', world: calendarTime && hasStory ? 'World history' : 'Full time range' };
 for (const [name, text] of Object.entries(presetNames)) { const button = document.querySelector(`#presets [data-preset="${name}"]`); if (button) button.textContent = text; }
 { const button = document.querySelector('#modes [data-mode="story"]'); if (button) button.textContent = playLabel; }
-const lives = principals.filter((person) => Number.isFinite(person.life?.start) && Number.isFinite(person.life?.end) && person.life.start < person.life.end).map((person) => ({ name: person.name.split(' ')[0], start: person.life.start, end: person.life.end }));
-let lifeTurn = Math.max(0, lives.findIndex((life) => life.name.toLowerCase() === String(params.get('life') ?? '').toLowerCase()));
+const lives = principals.filter((person) => Number.isFinite(person.life?.start) && Number.isFinite(person.life?.end) && person.life.start < person.life.end).map((person) => ({ id: person.id, word: first(person), idWord: person.id.split(/\.person\.|\./u).filter(Boolean).at(-1)?.split(/[_-]/u)[0].toLowerCase(), name: calledBy(person.name), start: person.life.start, end: person.life.end }));
+// An address names a life by that first word, or by the person's id where the word opens someone else's. An older one can
+// hold the first word of the id, from which 0.25.0 made some names.
+const lifeAt = (key) => { const word = String(key ?? '').toLowerCase(), named = lives.findIndex((life) => life.word === word), i = named < 0 ? lives.findIndex((life) => key === life.id || key === `person:${life.id}`) : named; return i < 0 && word ? lives.findIndex((life) => life.idWord === word) : i; };
+let lifeTurn = Math.max(0, lifeAt(params.get('life')));
 const centuries = (() => { const starts = treeEvents.filter((event) => event.depth === 1 && event.reach[0] >= 1000).map((event) => event.reach[0]); return starts.length ? Math.min(...starts) : PRESENT - 600; })();
 const PRESETS = {
   story: () => [T0, T1],
@@ -2818,7 +2828,7 @@ fetch('data/index.json', { cache: 'no-store' }).then((response) => response.json
     // Settings follow the reader to the next run, but not a view the model chose for this one: from such a view the next
     // run opens as it opens, with its own chosen view.
     const current = new URLSearchParams(location.search), chosen = current.get('chosen'), following = chosen && chosen !== 'none' && !current.has('adjusted');
-    const next = following ? new URLSearchParams() : current; next.set('data', select.value); for (const key of ['at', 'pose', 'focus', 'lenses', 'level', 'adjusted', ...(chosen === 'none' ? [] : ['chosen'])]) next.delete(key);
+    const next = following ? new URLSearchParams() : current; next.set('data', select.value); for (const key of ['at', 'pose', 'focus', ...(currentPreset && next.has('focus') ? ['t0', 't1'] : []), 'lenses', 'level', 'adjusted', ...(chosen === 'none' ? [] : ['chosen'])]) next.delete(key);
     location.search = next.toString().replace(/%2C/g, ',').replace(/%3A/g, ':').replace(/\+/g, '%20').replace(/=(&|$)/g, '$1');
   });
 }).catch(() => { /* one run, or none to choose from */ });
@@ -3090,7 +3100,7 @@ function syncPanel() {
   for (const row of document.querySelectorAll('#kinds .toggle')) row.setAttribute('aria-checked', String(row.classList.toggle('on', opt.show.has(row.dataset.key))));
   for (const row of document.querySelectorAll('#lenses .toggle')) row.setAttribute('aria-checked', String(row.classList.toggle('on', opt.lenses.has(row.dataset.lens))));
   for (const key of document.querySelectorAll('#lenses .lens-key')) key.hidden = !opt.lenses.has(key.dataset.lens);
-  document.getElementById('span').textContent = `${timeText(F.a)} – ${timeText(F.b)} · ${spanText(F.a, F.b)}${F.w > 0.5 ? ' · years before the present, on a log scale' : ''}`;
+  document.getElementById('span').textContent = `${[F.a, F.b].map((t) => { const year = Math.round(t); return !calendarTime || F.s <= 30 ? timeText(t) : PRESENT - year >= 5000 ? timeText(year) : yearText(year); }).join(' – ')} · ${spanText(F.a, F.b)}${F.w > 0.5 ? ' · years before the present, on a log scale' : ''}`;
 }
 addEventListener('keydown', (event) => {
   if (event.target.closest?.('input, textarea, select') || event.metaKey || event.ctrlKey) return;
@@ -3136,8 +3146,9 @@ function syncURL(immediate = false) {
     if (!opt.allNoteAttachments) next.set('noteLinks', 'some');
     if (opt.eventLayout === 'nested') next.set('eventLayout', 'nested');
     if (opt.mode !== 'story') next.set('mode', opt.mode); if (opt.speed !== 1) next.set('speed', String(opt.speed));
-    if (currentPreset && currentPreset !== 'story') { next.set('zoom', currentPreset); if (currentPreset === 'life' && lives.length) next.set('life', lives[lifeTurn % lives.length].name.toLowerCase()); }
-    else if (!currentPreset) { const digits = Math.max(0, Math.min(6, Math.ceil(-Math.log10(F.s)) + 3)); next.set('t0', F.a.toFixed(digits)); next.set('t1', F.b.toFixed(digits)); }
+    if (currentPreset && currentPreset !== 'story') { next.set('zoom', currentPreset); if (currentPreset === 'life' && lives.length) { const turn = lifeTurn % lives.length, { id, word } = lives[turn]; next.set('life', [word, id].find((key) => lifeAt(key) === turn) ?? `person:${id}`); } }
+    // The Chart's whole moves the window when an address is opened, so an address that keeps it says which window the reader has.
+    if (!currentPreset || new URLSearchParams(location.search).has('focus')) { const digits = Math.max(0, Math.min(6, Math.ceil(-Math.log10(F.s)) + 3)); next.set('t0', F.a.toFixed(digits)); next.set('t1', F.b.toFixed(digits)); }
     const everything = explicitEverything && isEverything();
     next.set('view', opt.layout); if (!everything && (explicitDepth || opt.depth !== defaultDepth(opt.layout, MAX_DEPTH))) next.set('depth', String(opt.depth));
     if (opt.camera === 'free' && placed && cameraMoved(camera.position, controls.target, placed)) next.set('pose', [...camera.position.toArray(), ...controls.target.toArray()].map((v) => v.toFixed(1)).join(','));
@@ -3153,6 +3164,7 @@ function syncURL(immediate = false) {
     if (!document.getElementById('reader').hidden) next.set('read', document.getElementById('reader').classList.contains('full') ? 'full' : ''); if (!qrPanel.hidden) next.set('qr', '');
     // The Chart's opened process is the Chart's own setting; the time views keep it for when the Chart is shown again.
     const retained = new URLSearchParams(location.search); for (const key of ['record', 'timeView', 'chosen', 'level', 'adjusted', 'within']) if (retained.has(key)) next.set(key, retained.get(key));
+    for (const key of ['focus', 'earth']) if (retained.has(key)) next.set(key, retained.get(key)); // so are the Chart's whole and Space's drawing of the Earth
     const keptQuery = next.toString().replace(/%2C/g, ',').replace(/%3A/g, ':').replace(/\+/g, '%20').replace(/=(&|$)/g, '$1');
     history.replaceState(null, '', `${location.pathname}${keptQuery ? `?${keptQuery}` : ''}`); globalThis.modelViewer?.noteAddress?.();
   };

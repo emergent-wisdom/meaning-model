@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HistoryFileWriter, openHistoryFile } from '../src/history-stream.mjs';
@@ -107,6 +107,18 @@ test('streamed entries reject invalid UTF-8 and files cannot be opened through a
   try { await symlink(path, link); }
   catch (error) { if (process.platform === 'win32' && error.code === 'EPERM') return; throw error; }
   await assert.rejects(openHistoryFile(link), /regular JSON file/);
+});
+
+test('a history can be written into a folder reached through a link', async (t) => {
+  const directory = await folder(t);
+  await mkdir(join(directory, 'real'));
+  try { await symlink(join(directory, 'real'), join(directory, 'link'), 'dir'); }
+  catch (error) { if (process.platform === 'win32' && error.code === 'EPERM') return; throw error; }
+  const writer = await HistoryFileWriter.create(join(directory, 'link', 'history.json'));
+  assert.equal((await readdir(join(directory, 'real'))).length, 2, 'the two waiting parts lie in the folder itself');
+  await writer.abort();
+  assert.deepEqual(await readdir(join(directory, 'real')), []);
+  await assert.rejects(HistoryFileWriter.create(join(directory, 'missing', 'history.json')), /parent directory must already exist/u);
 });
 
 test('streaming writer preserves canonical bytes and checksum, including unusual metadata and negative zero', async (t) => {

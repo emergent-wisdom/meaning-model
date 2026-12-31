@@ -55,6 +55,19 @@ function calendarSpan(text, present) {
   // A range: "1914-1945", "1914 to 1945", "300 bce to 100 ce", "30,000 years ago to 10,000 years ago".
   const parts = text.split(/\s*(?:-|\bto\b|\buntil\b|\band\b|\bthrough\b)\s*/u).filter(Boolean);
   if (parts.length === 2) {
+    // "30,000 to 10,000 years ago", "10-20 thousand years ago": said once, after the second number, it belongs to both. A
+    // year stays a year beside a few years ("1990 to 5 years ago", "2010 to 20 years ago"), and where it comes before the
+    // other moment and is no round count, or far above the second ("1492 to 500 years ago", "1800 to 150 years ago").
+    const number = `^${NUMBER}( ?(?:thousand|million|billion|k|m))?`, late = new RegExp(`${number}( years? ago)$`, 'u').exec(parts[1]), early = late && new RegExp(`${number}$`, 'u').exec(parts[0]);
+    const typed = numberOf(parts[0]), back = late ? present - ago(parts[1], present) : NaN;
+    const isYear = /^\d{4}$/u.test(parts[0]) && typed <= present && (back < 100 || (typed < present - back && (typed % 50 !== 0 || typed > back * 10)));
+    if (early && !isYear) {
+      // Its thousand or million too, unless the first number is written in full ("500,000 to 1 million years ago", but not
+      // "2,500 to 540 million years ago") or lies not far below the second moment ("500 to 2 thousand years ago").
+      const from = numberOf(early[1]), to = numberOf(late[1]), size = late[2] ? SCALE[late[2].trim()] : 1;
+      const whole = from >= 1000 ? size !== 1e6 || from >= to * 100 : from >= (to * size) / 5 && from < to * size;
+      parts[0] += `${early[2] || !late[2] || whole ? '' : late[2]}${late[3]}`;
+    }
     // Each end is a moment "years ago" (labelled as typed) or a calendar year (labelled as the views label years).
     const ends = parts.map((part) => {
       const before = ago(part, present);

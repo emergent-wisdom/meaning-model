@@ -896,10 +896,29 @@ impl OptionalModelProfile for DecisionProfile {
                     decision_scale(&self.id, Some(&option.id), role),
                 ));
             }
+            // What the option's two laws below give for these values: both feedbacks start at 0.
+            let considered = self.modes.deliberative_weight * option.perceived_value;
+            let mut attraction = considered
+                + self.modes.habitual_weight * option.habit_strength
+                + self.modes.impulsive_weight * option.impulse_bias;
+            let mut avoidance = -considered;
+            for motive in &self.motives {
+                let weight = motive
+                    .option_weights
+                    .get(&option.id)
+                    .copied()
+                    .unwrap_or(0.0);
+                match motive.kind {
+                    DecisionMotiveKind::Fear => avoidance += weight * motive.intensity,
+                    DecisionMotiveKind::Want | DecisionMotiveKind::Drive => {
+                        attraction += weight * motive.intensity
+                    }
+                }
+            }
             for (id, initial, bounds, role) in [
                 (
                     attraction_id.clone(),
-                    0.5,
+                    stable_logistic(attraction),
                     NumericBounds {
                         minimum: 0.0,
                         maximum: 1.0,
@@ -908,7 +927,7 @@ impl OptionalModelProfile for DecisionProfile {
                 ),
                 (
                     avoidance_id.clone(),
-                    0.5,
+                    stable_logistic(avoidance),
                     NumericBounds {
                         minimum: 0.0,
                         maximum: 1.0,

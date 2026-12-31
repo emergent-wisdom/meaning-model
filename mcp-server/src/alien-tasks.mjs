@@ -5,6 +5,7 @@ import { ontologyGaps, uncombinedPairs } from './alien-diagnose.mjs';
 import { grammarReadingInstructions } from './construction-principles.mjs';
 import { AXIS_TEXT, PURE_AXES, PURE_CARDS, probeAt } from './alien-verify.mjs';
 import { describeModel, runTable, RUN_LIMITS, summaryText } from './alien-runs.mjs';
+import { textStart } from './paging.mjs';
 
 // Role tasks with information partitioned by construction, following Ontology of the
 // Alien: a target-blind Builder, a purpose-blind but target-aware Solver, a compiler
@@ -121,7 +122,7 @@ Labels take up to ${CONCEPT_LIMITS.label.toLocaleString('en-US')} characters, op
 const ENGINE_VOCABULARY = `THE ENGINE'S VOCABULARY
 A model is a set of processes and laws.
 - A process: {id, unit, value_type: {kind: "scalar", bounds: {minimum, maximum}}, initial_value: {kind: "scalar", value}, provenance: [short strings], support: [short strings]}. A fixed input also has update_mode: "static". Ids use letters, digits, dot, underscore and hyphen.
-- A law: {id, operator, provenance: [short strings]}, optionally activation: "gated" (it runs only after an occurrence activates it).
+- A law: {id, operator, provenance: [short strings]}, optionally activation: "gated" (it runs only in a step in which an occurrence activates it; one that should keep running needs an occurrence that fires "while_true").
   - evolution: {role: "evolution", target: <process id>, derivative: <expression>}: the target changes at that rate per time unit.
   - relation: {role: "relation", target: <process id>, value: <expression>}: the target is computed from other processes.
   - occurrence: {role: "occurrence", trigger, effects: [{target, mode: "set" or "add", value: <expression>}], activates: [gated law ids]}. Triggers: {kind: "threshold", expression, comparison: "greater_or_equal", "greater_than", "less_or_equal" or "less_than", threshold: <number>, firing: "on_enter" (once, on crossing) or "while_true" (at every step)}, {kind: "hazard", rate: <expression>} (at random, at that rate), or {kind: "always"}. Occurrence laws cannot be gated.
@@ -232,7 +233,7 @@ async function modelSummary(service, modelHash) {
   const { model } = await service.inspectModel({ modelHash, includeDefinition: true });
   const meaning = model.meaning_model ?? {};
   const cap = (items, render) => items.slice(0, 200).map(render).join('\n') || '(none)';
-  const short = (value) => (value && value.length > 240 ? `${value.slice(0, 237)}...` : value ?? '');
+  const short = (value) => (value && value.length > 240 ? `${textStart(value, 237)}...` : value ?? '');
   return { modelId: model.id, text: [
     `Model ${model.id} (time unit ${model.time_unit}). Cite records as kind:id.`,
     `Processes:\n${cap(model.processes ?? [], (item) => `- process:${item.id}${item.unit ? ` [${item.unit}]` : ''}${item.scale?.semantic_role ? `: ${short(item.scale.semantic_role)}` : ''}`)}`,
@@ -280,7 +281,12 @@ function avoidConceptText(search, commissions, ontology) {
   return `\n\nCommissioned avoidance (${ontology === 'worlds' ? 'world regimes' : 'mechanism families'}):\n${concepts.map((item) => `- ${item.id}: ${item.label}; ${item.operator}`).join('\n')}\n${ontology === 'worlds' ? 'Classify the world honestly. If it returns to an avoided regime, report that fact; do not invent a different classification to satisfy the commission.' : 'Seek a different operative relation; an avoid list is a direction to explore, not evidence of novelty.'}`;
 }
 
-export async function buildTask(service, { role, graphHash, searchRootId, accessScopes, inputs: rawInputs = {}, search: provided = null }) {
+// The words the search's other draw slots hold, in a world or in a prepared builder task.
+const wordsOfOtherSlots = (search, slot) => new Set([...search.worlds.map((world) => world.data.seed),
+  ...search.tasks.filter((task) => task.data.role === 'builder').map((task) => task.data.material.seed)]
+  .filter((seed) => seed.drawIndex !== null && seed.drawIndex !== slot).map((seed) => seed.word.toLowerCase()));
+
+export async function buildTask(service, { role, graphHash, searchRootId, accessScopes, inputs: rawInputs = {}, search: provided = null, plainDraw = false }) {
   const schema = taskInputSchemas[role];
   if (!schema) throw new Error(`Unknown alien task role ${role}. Roles: ${TASK_ROLES.join(', ')}.`);
   const search = provided ?? await readSearch(service, { graphHash, searchRootId, accessScopes });
@@ -321,7 +327,7 @@ export async function buildTask(service, { role, graphHash, searchRootId, access
     if (slot === null) { slot = 0; while (used.has(slot) || reserved.has(slot)) slot += 1; }
     if (used.has(slot)) throw new Error(`Draw slot ${slot} already holds world ${used.get(slot)}; choose a free slot or omit it.`);
     const seed = inputs.seedWord ? { word: inputs.seedWord, source: 'caller', bankId: null, bankSize: null, position: null, drawIndex: slot, salt: null }
-      : drawSeed(searchRootId, slot, inputs.seedSalt);
+      : drawSeed(searchRootId, slot, inputs.seedSalt, plainDraw ? undefined : wordsOfOtherSlots(search, slot));
     const operators = [...(commission?.data.operators ?? []), ...inputs.operators];
     const oracle = operators.some((item) => item.kind === 'oracle_premise');
     const departures = operators.length ? `\n\nAlso build these departures into the world:\n${operators.map((item) => `- ${operatorText[item.kind]}: ${item.statement}`).join('\n')}` : '';
@@ -733,7 +739,10 @@ End your answer with one JSON object: status (verified, falsified or unknown: wh
 // records and new records cite a stored task instead.
 export async function verifyTaskRef(service, { taskRef, searchRootId, accessScopes, roles }) {
   if (!taskRef || !roles.includes(taskRef.role)) throw new Error(`This record needs a task from life_alien_task with role ${roles.join(' or ')}.`);
-  const task = await buildTask(service, { role: taskRef.role, graphHash: taskRef.graphHash, searchRootId, accessScopes, inputs: taskRef.inputs });
+  const prepared = { role: taskRef.role, graphHash: taskRef.graphHash, searchRootId, accessScopes, inputs: taskRef.inputs };
+  let task = await buildTask(service, prepared);
+  // A builder task prepared when two slots could draw the same word holds its slot's plain draw.
+  if (task.taskHash !== taskRef.taskHash && taskRef.role === 'builder') task = await buildTask(service, { ...prepared, plainDraw: true });
   if (task.taskHash !== taskRef.taskHash) throw new Error('taskRef does not match the task the server prepared at that graph revision; cite the stored task with taskNodeId instead.');
   return task;
 }

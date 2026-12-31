@@ -162,6 +162,34 @@ test('placing a lens puts each record\'s reading beneath the lens\'s holder, abo
   assert.equal(again.graphMutation, false); assert.equal(service.calls.length, 1);
 });
 
+test('the readings of two people whose names shorten to the same id are each held beneath their own root', async () => {
+  const holders = { stage: 'Анна', aim: 'Борис' };
+  const held = { graph: view.graph, edges: Object.keys(holders).map((id) => ({ ...view.edges[0], source: { kind: 'node', node_id: `lens.${id}` } })),
+    nodes: Object.entries(holders).map(([id, holder]) => ({ ...view.nodes[0], id: `lens.${id}`, holder, text: JSON.stringify({ schema: 'meaning-model-understanding-note/v1', kind: 'lens', text: id, data: { ...lens, id } }) })) };
+  const place = async (definition, lensIds, records = 'all') => {
+    const service = { ...fake(definition), queryNarrativeGraph: async () => held };
+    const result = await placeReadings(service, { graphHash: 'b'.repeat(64), requestId: lensIds.join('-'), accessScopes: ['author'], lensIds, records, worldRoot: {} });
+    return { rootsAdded: result.rootsAdded, model: service.calls[0].model };
+  };
+  const rootsOf = ({ model: { meaning_model: { events, event_relations: relations } } }) => Object.fromEntries(Object.keys(holders).map((id) => [id,
+    [...new Set(relations.filter((relation) => relation.kind === 'contains' && relation.target_event_id.startsWith(`reading.${id}.`)).map((relation) => events.find((event) => event.id === relation.source_event_id).boundary))]]));
+  const expected = { stage: ['What Анна understands of this model'], aim: ['What Борис understands of this model'] };
+  assert.deepEqual(rootsOf(await place(model, ['stage', 'aim'])), expected, 'placed in one call');
+  const first = await place(model, ['stage'], 'open'); assert.deepEqual(first.rootsAdded, ['understanding.modeler'], 'the first keeps the id it always had');
+  const second = await place(first.model, ['aim'], 'open'); assert.deepEqual(rootsOf(second), expected, 'placed one after the other');
+  // A reading that is placed later goes under the root its holder has.
+  const { meaning_model: mm } = second.model; const kept = (item) => !/reading\..*choice2$/u.test(item.id);
+  const again = await place({ ...second.model, meaning_model: { ...mm, events: mm.events.filter(kept), event_relations: mm.event_relations.filter(kept) } }, ['stage', 'aim']);
+  assert.deepEqual([again.rootsAdded, rootsOf(again)], [[], expected]);
+  // Earlier versions held both beneath the first one's root. Those readings stay where they are, and only new ones go beneath the second's.
+  const shared = structuredClone(second.model); const both = shared.meaning_model; const own = both.context_roots.map((root) => root.event_id).find((id) => id.startsWith('understanding.modeler.'));
+  both.context_roots = both.context_roots.filter((root) => root.event_id !== own); both.events = both.events.filter((event) => event.id !== own && !/^reading\.aim\..*choice2$/u.test(event.id));
+  both.event_relations = both.event_relations.filter((relation) => !/reading\.aim\..*choice2$/u.test(relation.id)).map((relation) => (relation.source_event_id === own ? { ...relation, id: `contains.understanding.modeler.${relation.target_event_id}`, source_event_id: 'understanding.modeler' } : relation));
+  const goneOn = await place(shared, ['stage', 'aim']); const holding = goneOn.model.meaning_model.event_relations.filter((relation) => relation.kind === 'contains' && relation.target_event_id.startsWith('reading.aim.'));
+  assert.deepEqual(Object.fromEntries(holding.map((relation) => [relation.target_event_id, relation.source_event_id])), { 'reading.aim.ana.choice1': 'understanding.modeler', 'reading.aim.ana.p1': 'understanding.modeler', 'reading.aim.ana.choice2': own });
+  assert.equal(holding.length, 3, 'each reading has one root');
+});
+
 test('a reading on its record is asked to be placed, and a Cut the lens did not make stays where it is', async () => {
   const [first] = lensOpenQuestions(view, model);
   assert.equal(first.kind, 'lens-unplaced'); assert.equal(first.tool, 'life_lens_place'); assert.match(first.question, /1 lens reading sits on the record it reads/u);

@@ -40,10 +40,12 @@ export const alienSeedWords = uncommonSeedWords;
 
 // The draw depends on the search and a slot, so preparing the same task twice draws the
 // same word and each slot draws its own. A salt draws again; the world record keeps the
-// salt, so a re-draw is visible.
-export function drawSeed(searchRootId, drawIndex, salt = null) {
+// salt, so a re-draw is visible. A word that another slot holds is stepped over, to the next free one in the bank.
+export function drawSeed(searchRootId, drawIndex, salt = null, taken = new Set()) {
   const bytes = createHash('sha256').update(JSON.stringify(['alien-seed/v1', searchRootId, drawIndex, salt])).digest();
-  const position = bytes.readUInt32BE(0) % alienSeedWords.length;
+  const size = alienSeedWords.length; const drawn = bytes.readUInt32BE(0) % size;
+  const steps = alienSeedWords.findIndex((_, step) => !taken.has(alienSeedWords[(drawn + step) % size].toLowerCase()));
+  const position = (drawn + Math.max(0, steps)) % size;
   return { word: alienSeedWords[position], source: 'bank', bankId: UNCOMMON_BANK_ID, bankSize: alienSeedWords.length, position, drawIndex, salt };
 }
 
@@ -79,11 +81,17 @@ export function targetTerms(problem) {
   return [...new Set([...explicit, ...derived])].sort();
 }
 
+// One plain word is found in any of its forms. A phrase, a term with a hyphen, an apostrophe or another sign, and a term
+// in a script written without spaces never stand as one word of the text, so they are looked for as written.
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
+const oneWord = (term) => /^[\p{L}\p{N}]+$/u.test(term) && !UNSPACED.test(term);
+const straight = (text) => text.replaceAll('’', "'");
+
 export function findTargetLeaks(text, terms) {
   if (!text) return [];
-  const lower = text.toLowerCase();
+  const lower = straight(text.toLowerCase());
   const stems = new Set(words(text).map(stem));
-  return terms.filter((term) => (/\s/u.test(term) ? lower.includes(term) : stems.has(stem(term)))).sort();
+  return terms.filter((term) => (oneWord(term) ? stems.has(stem(term)) : lower.includes(straight(term)))).sort();
 }
 
 function parsePayload(node) {
@@ -183,6 +191,9 @@ export async function storeRecords(service, search, { requestId, authorId, acces
     addEdges.push({ id: `${search.understandingRootId}.search`, source: endpoint(search.understandingRootId), target: endpoint(search.searchRootId),
       family: 'semantic', relation: 'about', access_scopes: scopes, provenance });
   }
+  // Sibling order comes from the revision this batch creates, or follows the last record where an earlier batch, such as
+  // an import of many worlds, wrote more records than one revision has room for: so it never collides.
+  const firstOrder = search.view.edges.reduce((order, edge) => (edge.relation === 'contains' && edge.source?.node_id === search.understandingRootId && edge.order >= order ? edge.order + 1 : order), (search.step + 1) * 16);
   for (const [index, record] of records.entries()) {
     const payload = { schema: RECORD_SCHEMA, kind: record.kind, data: record.data, ...(record.task ? { task: record.task } : {}),
       searchClock: { rootId: search.understandingRootId, unit: 'search_step', at: search.step, index } };
@@ -193,9 +204,8 @@ export async function storeRecords(service, search, { requestId, authorId, acces
       evidence_type: record.evidenceType ?? 'creative_hypothesis', holder: authorId, subject: search.searchRootId, value_time: search.step });
     const edge = (suffix, target, family, relation, extra = {}) => ({ id: `${record.nodeId}.${suffix}`, source: endpoint(record.nodeId), target,
       family, relation, access_scopes: scopes, provenance, ...extra });
-    // Sibling order comes from the revision this batch creates, so it never collides with a record written at search start.
     addEdges.push({ id: `${record.nodeId}.placement`, source: endpoint(search.understandingRootId), target: endpoint(record.nodeId),
-      family: 'structural', relation: 'contains', order: (search.step + 1) * 16 + index, access_scopes: scopes, provenance });
+      family: 'structural', relation: 'contains', order: firstOrder + index, access_scopes: scopes, provenance });
     addEdges.push(edge('search', endpoint(search.searchRootId), 'semantic', 'about'));
     for (const [linkIndex, link] of (record.links ?? []).entries()) addEdges.push(edge(`link.${linkIndex}`, endpoint(link.targetNodeId), link.family ?? 'semantic', link.relation));
     for (const [anchorIndex, anchor] of (record.anchors ?? []).entries()) {

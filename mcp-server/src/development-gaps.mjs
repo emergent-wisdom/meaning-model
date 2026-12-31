@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { birthOfLife } from './process-root.mjs';
 
 // The development a work leans on, followed over time: which people have nothing about them read at two dated times,
@@ -7,7 +8,13 @@ import { birthOfLife } from './process-root.mjs';
 // across scales, as a pattern of questions rather than a shape every process must follow.
 export const changeQuestions = 'At each event that moves it, ask what was developing before; who anticipated or prepared for it, if anyone (without a record of what they expected, anticipation is unknown, so never invent a probability for it); what changed, and for whom; and how each affected process responded over the relevant later timescales, whether it recovered, settled into something new, kept deteriorating or ended.';
 
-const slug = (text) => String(text).toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 38) || 'x';
+// Part of an id, made from a text. Where letters are lost on the way, or the end is cut off, it carries a mark made
+// from the whole text, so that two people never share an id.
+const slug = (text) => {
+  const whole = String(text).toLowerCase().replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '');
+  if (whole && whole.length <= 38 && !/[^\x00-\x7f]/u.test(text)) return whole;
+  return [whole.slice(0, 29), createHash('sha256').update(String(text)).digest('hex').slice(0, 8)].filter(Boolean).join('-');
+};
 
 // The structure the helpers below read: Events by id, each Event's containing Event, the referent each lifecycle Event
 // belongs to, and the declared context roots.
@@ -57,7 +64,7 @@ export const innerHolders = (model) => new Set(innerRoots(model).keys());
 // placed from the start of the character's life; an absolute time is taken as it is only when its unit is the model's.
 // Anything else stays unresolved for the agent to place.
 const YEARS_PER = { year: 1, month: 1 / 12, week: 7 / 365.25, day: 1 / 365.25, hour: 1 / 8766 };
-const unitOf = (text) => /(year|month|week|day|hour)/iu.exec(String(text ?? ''))?.[1]?.toLowerCase() ?? null;
+export const unitOf = (text) => /(year|month|week|day|hour)/iu.exec(String(text ?? ''))?.[1]?.toLowerCase() ?? null;
 function clockFor(character, model, born) {
   const from = unitOf(character.lifeTimeUnit); const to = unitOf(model?.time_unit);
   if (/birth|age/iu.test(character.lifeTimeUnit)) {

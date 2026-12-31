@@ -251,6 +251,14 @@ pub fn summarize_model_trajectory(
     }
     let coverage_start = chronological[0].time;
     let coverage_end = chronological[chronological.len() - 1].time;
+    // The path's own end is a step count times a step, which can round to just beside the end the caller writes out.
+    let tolerance = f64::EPSILON * 16.0 * coverage_start.abs().max(coverage_end.abs()).max(1.0);
+    if spec.start_time < coverage_start && coverage_start - spec.start_time <= tolerance {
+        spec.start_time = coverage_start;
+    }
+    if spec.end_time > coverage_end && spec.end_time - coverage_end <= tolerance {
+        spec.end_time = coverage_end;
+    }
     if spec.start_time < coverage_start || spec.end_time > coverage_end {
         return Err(error(format!(
             "trajectory-summary interval [{}, {}] lies outside retained coverage [{coverage_start}, {coverage_end}]",
